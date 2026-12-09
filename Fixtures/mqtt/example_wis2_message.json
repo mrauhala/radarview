@@ -1,0 +1,59 @@
+{
+ "topic": "origin/a/wis2/eu-eumetnet-weather-radar/data/recommended/weather/experimental/weather-radar",
+ "payload": {
+  "id": "7e113b05-adb7-4373-92aa-f70d9630ea4b",
+  "type": "Feature",
+  "conformsTo": [
+   "http://wis.wmo.int/spec/wnm/1/conf/core"
+  ],
+  "geometry": {
+   "type": "Point",
+   "coordinates": [
+    23.439759,
+    69.218605
+   ]
+  },
+  "properties": {
+   "datetime": "2026-12-08T18:27:55Z",
+   "producer": "no.met",
+   "data_id": "wis2/eu-eumetnet-weather-radar/data/recommended/weather/experimental/weather-radar/0-578-0-norsg_20261208T182755Z_DBZH",
+   "wigos_station_identifier": "0-578-0-norsg",
+   "standard_name": "DBZH",
+   "hamsl": 604.1,
+   "level": 25.8,
+   "format": "ODIM",
+   "metadata_id": "urn:wmo:md:eu-eumetnet-weather-radar:weather-radar",
+   "radar_meta": {
+    "object": "PVOL",
+    "elangle": 25.8,
+    "nbins": 280,
+    "rstart": 0.0,
+    "rscale": 250.0,
+    "nrays": 360,
+    "a1gate": 291,
+    "product": "SCAN",
+    "beamwH": 0.94
+   },
+   "integrity": {
+    "method": "sha512",
+    "value": "RARvkzHqBrnqM5rneQLSEib44I2TIVsnZgjtRHRKz2crsvab6RqXNoJmN6f/BqH7rMPuFGVW05qwUUdv0ncRbg=="
+   },
+   "pubtime": "2026-12-08T18:29:29Z"
+  },
+  "links": [
+   {
+    "href": "https://creativecommons.org/licenses/by/4.0/",
+    "rel": "license",
+    "type": "text/html",
+    "title": "CC BY 4.0 Creative Commons license"
+   },
+   {
+    "href": "https://object-store.os-api.cci1.ecmwf.int/openradar-24h-backup/2026/12/08/NO/norsg/PVOL/norsg@20261208T1825@0.5_1.0_2.6_5.2_8.6_13.0_18.6_25.8_35.0_90.0@DBZH.h5",
+    "rel": "canonical",
+    "type": "application/x-odim",
+    "title": "Data download link.",
+    "length": 312935
+   }
+  ]
+ }
+}

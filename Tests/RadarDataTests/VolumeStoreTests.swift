@@ -1,0 +1,259 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import RadarData
+
+private func reference(_ host: String, _ name: String, site: String = "fivih", byteCount: Int? = nil) -> VolumeReference {
+    let url = URL(string: "https://\(host)/2026/12/08/\(site)/\(name)") ?? URL(fileURLWithPath: "/")
+    return VolumeReference(sourceID: "fmi", siteID: site, nominalTime: Date(timeIntervalSince1970: 0), url: url,
+                           byteCount: byteCount)
+}
+
+/// Files in `directory` (recursively) whose name starts with a dot: in-flight or leftover temporary files.
+private func hiddenFiles(in directory: URL) -> [String] {
+    let enumerator = FileManager.default.enumerator(atPath: directory.path)
+    var names: [String] = []
+    while let path = enumerator?.nextObject() as? String {
+        if (path as NSString).lastPathComponent.hasPrefix(".") { names.append(path) }
+    }
+    return names
+}
+
+private final class ProgressLog: Sendable {
+    private let values = Mutex<[Double]>([])
+    func add(_ value: Double) { values.withLock { $0.append(value) } }
+    var all: [Double] { values.withLock { $0 } }
+}
+
+@Suite struct VolumeStoreTests {
+    @Test func localFilesAreReturnedUnchanged() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("202612081810_fivih_PVOL.h5")
+        try Data([1, 2, 3]).write(to: file)
+        let store = VolumeStore(cacheDirectory: directory.appendingPathComponent("cache"),
+                                session: MockURLProtocol.session())
+        let local = VolumeReference.local(file)
+        #expect(try await store.localURL(for: local) == file)
+        #expect(await store.isCached(local))
+        #expect(!(await store.isCached(.local(directory.appendingPathComponent("missing.h5")))))
+    }
+
+    @Test func downloadsIntoTheCacheLayoutAndHitsAfterwards() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let body = testBytes(100_000)
+        let (host, log) = MockURLProtocol.register { _ in .body(body, chunks: 7) }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081810_fivih_PVOL.h5")
+        #expect(!(await store.isCached(ref)))
+
+        let progress = ProgressLog()
+        let url = try await store.localURL(for: ref) { progress.add($0) }
+        #expect(url == directory.appendingPathComponent("fmi/fivih/202612081810_fivih_PVOL.h5"))
+        #expect(try Data(contentsOf: url) == body)
+        #expect(await store.isCached(ref))
+        #expect(progress.all.last == 1)
+        #expect(progress.all.count >= 2)
+        #expect(zip(progress.all, progress.all.dropFirst()).allSatisfy { $0 <= $1 })
+        #expect(progress.all.allSatisfy { (0...1).contains($0) })
+        #expect(log.requests.first?.value(forHTTPHeaderField: "User-Agent") == RadarHTTP.userAgent)
+
+        // Second call: no network.
+        let again = try await store.localURL(for: ref)
+        #expect(again == url)
+        #expect(log.count == 1)
+        #expect(hiddenFiles(in: directory).isEmpty)
+    }
+
+    @Test func concurrentRequestsShareOneDownload() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let body = testBytes(50_000)
+        let (host, log) = MockURLProtocol.register { _ in .body(body, chunks: 5, delay: .milliseconds(40)) }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081815_fivih_PVOL.h5")
+        let logs = (0..<8).map { _ in ProgressLog() }
+
+        let urls = try await withThrowingTaskGroup(of: URL.self) { group in
+            for progress in logs {
+                group.addTask { try await store.localURL(for: ref) { progress.add($0) } }
+            }
+            return try await group.reduce(into: [URL]()) { $0.append($1) }
+        }
+        #expect(urls.count == 8)
+        #expect(Set(urls).count == 1)
+        #expect(log.count == 1)
+        #expect(try Data(contentsOf: urls[0]) == body)
+        #expect(logs.allSatisfy { $0.all.last == 1 })
+    }
+
+    @Test func partialDownloadsAreNeverVisible() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let body = testBytes(40_000)
+        let gate = Gate()
+        let (host, _) = MockURLProtocol.register { _ in
+            var response = MockResponse.body(body, chunks: 4)
+            response.gate = gate
+            response.gateIndex = 2
+            return response
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081820_fivih_PVOL.h5")
+        let destination = store.cacheURL(for: ref)
+
+        let download = Task { try await store.localURL(for: ref) }
+        // Half the bytes have arrived and the transfer is held: only a hidden temporary file exists.
+        let partial = await waitUntil {
+            let hidden = hiddenFiles(in: directory)
+            guard hidden.count == 1 else { return false }
+            let size = (try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(hidden[0]).path)[.size]) as? Int
+            return size == 20_000
+        }
+        #expect(partial)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+        #expect(!(await store.isCached(ref)))
+
+        gate.release()
+        let url = try await download.value
+        #expect(url == destination)
+        #expect(try Data(contentsOf: url) == body)
+        #expect(hiddenFiles(in: directory).isEmpty)
+    }
+
+    @Test func failedTransferLeavesNothingBehind() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, _) = MockURLProtocol.register { _ in
+            var response = MockResponse.body(testBytes(30_000), chunks: 3)
+            response.failAfterChunks = 1
+            return response
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081825_fivih_PVOL.h5")
+        await #expect(throws: (any Error).self) { _ = try await store.localURL(for: ref) }
+        #expect(!FileManager.default.fileExists(atPath: store.cacheURL(for: ref).path))
+        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+    }
+
+    @Test func notFoundIsADescriptiveError() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, _) = MockURLProtocol.register { _ in
+            .text("<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>",
+                  status: 404)
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "209912310000_fivih_PVOL.h5")
+        do {
+            _ = try await store.localURL(for: ref)
+            Issue.record("expected a 404 error")
+        } catch let error as RadarDataError {
+            guard case let .httpStatus(code, url, detail) = error else {
+                Issue.record("unexpected error \(error)")
+                return
+            }
+            #expect(code == 404)
+            #expect(url == ref.url)
+            #expect(detail.contains("NoSuchKey"))
+            #expect(error.localizedDescription.contains("404"))
+        }
+        #expect(!(await store.isCached(ref)))
+        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+    }
+
+    @Test func cancellationStopsTheDownload() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = Gate()   // never released: the transfer stalls after the first chunk
+        let (host, log) = MockURLProtocol.register { _ in
+            var response = MockResponse.body(testBytes(100_000), chunks: 10)
+            response.gate = gate
+            response.gateIndex = 1
+            return response
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081830_fivih_PVOL.h5")
+
+        let task = Task { try await store.localURL(for: ref) }
+        #expect(await waitUntil { !hiddenFiles(in: directory).isEmpty })
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        // The transfer itself was stopped and its temporary file removed.
+        #expect(await waitUntil { log.stopCount == 1 })
+        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+        #expect(!(await store.isCached(ref)))
+        #expect(!gate.isOpen)
+    }
+
+    @Test func oneCancelledWaiterDoesNotStopTheOthers() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let body = testBytes(20_000)
+        let (host, log) = MockURLProtocol.register { _ in .body(body, chunks: 10, delay: .milliseconds(30)) }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "202612081835_fivih_PVOL.h5")
+
+        let first = Task { try await store.localURL(for: ref) }
+        let second = Task { try await store.localURL(for: ref) }
+        #expect(await waitUntil { !hiddenFiles(in: directory).isEmpty })
+        first.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await first.value }
+        let url = try await second.value
+        #expect(try Data(contentsOf: url) == body)
+        #expect(log.count == 1)
+    }
+
+    @Test func evictsLeastRecentlyUsed() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (host, _) = MockURLProtocol.register { _ in .body(testBytes(1000)) }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session(), byteLimit: 2500)
+        let a = reference(host, "202612081800_fivih_PVOL.h5")
+        let b = reference(host, "202612081805_fivih_PVOL.h5")
+        let c = reference(host, "202612081810_fivih_PVOL.h5", site: "fikor")
+
+        let urlA = try await store.localURL(for: a)
+        let urlB = try await store.localURL(for: b)
+        // Make the ages unambiguous: a is older than b.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -100)], ofItemAtPath: urlA.path)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -50)], ofItemAtPath: urlB.path)
+        // A cache hit on a makes b the least recently used.
+        _ = try await store.localURL(for: a)
+
+        let urlC = try await store.localURL(for: c)
+        #expect(FileManager.default.fileExists(atPath: urlA.path))
+        #expect(!FileManager.default.fileExists(atPath: urlB.path))
+        #expect(FileManager.default.fileExists(atPath: urlC.path))
+        #expect(await store.isCached(a))
+        #expect(!(await store.isCached(b)))
+    }
+
+    @Test func staleTemporaryFilesAreSweptAndFreshOnesKept() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let site = directory.appendingPathComponent("fmi/fivih", isDirectory: true)
+        try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
+        let stale = site.appendingPathComponent(".x.h5.1234.part")
+        let fresh = site.appendingPathComponent(".y.h5.5678.part")
+        try Data([0]).write(to: stale)
+        try Data([0]).write(to: fresh)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -7200)], ofItemAtPath: stale.path)
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session(), byteLimit: 0)
+        await store.trim()
+        #expect(!FileManager.default.fileExists(atPath: stale.path))
+        #expect(FileManager.default.fileExists(atPath: fresh.path))
+    }
+
+    @Test func unsafeNamesStayInsideTheCache() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let url = URL(string: "https://example.test/a/..") ?? URL(fileURLWithPath: "/")
+        let weird = VolumeReference(sourceID: "../..", siteID: "/etc", nominalTime: Date(), url: url)
+        let path = store.cacheURL(for: weird).standardizedFileURL.path
+        #expect(path.hasPrefix(directory.standardizedFileURL.path + "/"))
+        #expect(!store.cacheURL(for: weird).lastPathComponent.hasPrefix("."))
+    }
+}

@@ -1,0 +1,96 @@
+#!/bin/bash
+# Builds RadarView and assembles build/RadarView.app (ad-hoc signed).
+#
+#   Scripts/bundle.sh [debug|release]
+#
+# SwiftPM resource bundles (compiled Metal library, basemap) are copied into Contents/Resources, where the
+# generated Bundle.module accessors look first (Bundle.main.resourceURL).
+set -euo pipefail
+
+config="${1:-debug}"
+case "$config" in
+    debug | release) ;;
+    *) echo "usage: $0 [debug|release]" >&2; exit 2 ;;
+esac
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+scratch="${RADARVIEW_SCRATCH:-$root/.build-app}"
+cd "$root"
+
+swift build --scratch-path "$scratch" -c "$config" --product RadarView
+bin="$(swift build --scratch-path "$scratch" -c "$config" --show-bin-path)"
+
+app="$root/build/RadarView.app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/RadarView" "$app/Contents/MacOS/RadarView"
+
+found=0
+for bundle in "$bin"/RadarView_*.bundle; do
+    [ -d "$bundle" ] || continue
+    cp -R "$bundle" "$app/Contents/Resources/"
+    found=$((found + 1))
+done
+if [ "$found" -eq 0 ]; then
+    echo "error: no resource bundles in $bin" >&2
+    exit 1
+fi
+# The basemaps: the coarse file, the fine tier of place names (read after the first frame) and the high-detail
+# coast and lake tiles (memory-mapped at run time).
+for file in basemap.bin basemap-places.bin basemap-detail.bin; do
+    if ! find "$app/Contents/Resources" -name "$file" -size +0 | grep -q .; then
+        echo "error: $file missing from the app bundle" >&2
+        exit 1
+    fi
+done
+
+version="$(git -C "$root" describe --tags --always 2>/dev/null || echo 0.1)"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>net.radarview.app</string>
+    <key>CFBundleName</key><string>RadarView</string>
+    <key>CFBundleDisplayName</key><string>RadarView</string>
+    <key>CFBundleExecutable</key><string>RadarView</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>${version}</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.weather</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSRequiresAquaSystemAppearance</key><false/>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.hdfgroup.hdf5</string>
+            <key>UTTypeDescription</key><string>HDF5 file</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>h5</string><string>hdf5</string><string>hdf</string></array>
+            </dict>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>ODIM HDF5 radar volume</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.hdfgroup.hdf5</string></array>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>h5</string><string>hdf5</string><string>hdf</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep -s - "$app"
+echo "$app"

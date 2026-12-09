@@ -1,0 +1,87 @@
+{
+ "links": [
+  {
+   "href": "https://opendata.fmi.fi/edr/collections/opendata/locations",
+   "rel": "self",
+   "type": "application/geo+json"
+  },
+  {
+   "href": "https://opendata.fmi.fi/edr/collections/opendata",
+   "rel": "collection",
+   "type": "application/json"
+  }
+ ],
+ "features": [
+  {
+   "id": "100683",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     25.5492,
+     60.3037
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "WIGOS Station Identifier": "0-20000-0-02994",
+    "datetime": "2014-06-19T00:00:00Z/2026-12-09T09:46:24Z",
+    "detail": "Id is fmisid",
+    "name": "Porvoo Kilpilahti satama"
+   }
+  },
+  {
+   "id": "100908",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     21.3748,
+     59.7791
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "WIGOS Station Identifier": "0-20000-0-02981",
+    "datetime": "2006-09-13T00:00:00Z/2026-12-09T09:46:24Z",
+    "detail": "Id is fmisid",
+    "name": "Parainen Utö"
+   }
+  },
+  {
+   "id": "101118",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     23.6226,
+     61.4194
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "WIGOS Station Identifier": "0-246-0-101118",
+    "datetime": "2019-11-19T00:00:00Z/2026-12-09T09:46:24Z",
+    "detail": "Id is fmisid",
+    "name": "Tampere-Pirkkala lentoasema"
+   }
+  },
+  {
+   "id": "101311",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     23.7539,
+     61.5176
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "WIGOS Station Identifier": "0-20000-0-02943",
+    "datetime": "1989-05-29T00:00:00Z/2026-12-09T09:46:24Z",
+    "detail": "Id is fmisid",
+    "name": "Tampere Siilinkari"
+   }
+  }
+ ],
+ "numberMatched": 4,
+ "numberReturned": 4,
+ "type": "FeatureCollection"
+}

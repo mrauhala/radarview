@@ -1,0 +1,5 @@
+module CDeflate [system] {
+    header "shim.h"
+    link "deflate"
+    export *
+}

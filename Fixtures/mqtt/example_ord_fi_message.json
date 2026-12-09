@@ -1,0 +1,99 @@
+{
+ "topic": "ORD/fi.fmi/0-246-0-fivih/VRADH",
+ "payload": {
+  "type": "Feature",
+  "geometry": {
+   "type": "Point",
+   "coordinates": {
+    "lat": 60.5561900138855,
+    "lon": 24.49559200555086
+   }
+  },
+  "properties": {
+   "summary": "Radar data from OPERA network.",
+   "license": "CC BY 4.0 Creative Commons license",
+   "Conventions": "CF-1.8",
+   "naming_authority": "fi.fmi",
+   "platform": "0-246-0-fivih",
+   "platform_name": "[fivih] Vihti",
+   "level": "0.7",
+   "period": "PT1M",
+   "period_int": 60,
+   "camsl": 18100,
+   "function": "scan",
+   "datetime": "2026-12-08T18:27:22Z",
+   "format": "ODIM",
+   "radar_meta": {
+    "object": "SCAN",
+    "elangle": 0.7,
+    "nbins": 748,
+    "rstart": 0.0,
+    "rscale": 250.0,
+    "nrays": 360,
+    "a1gate": 131,
+    "product": "SCAN",
+    "frequency": 5603597850.46729,
+    "beamwH": 0.9399999305605888,
+    "beamwV": 0.9099999256432056
+   },
+   "hamsl": 181.0,
+   "content": {
+    "encoding": "utf-8",
+    "size": 1,
+    "value": "0",
+    "standard_name": "VRADH",
+    "unit": "%"
+   },
+   "data_id": "urn:uuid:29789c49-fafb-40aa-a061-b8fb3316c244",
+   "timeseries_id": "a8ed4109f6a610fe8a752730f2612445",
+   "pubtime": "2026-12-08T18:28:35+00:00"
+  },
+  "links": [
+   {
+    "href": "https:/eumetnet.eu/",
+    "rel": "canonical",
+    "type": "text/html",
+    "title": "EUMETNET Website"
+   },
+   {
+    "href": "https://www.eumetnet.eu/observations/weather-radar-network/",
+    "rel": "canonical",
+    "type": "text/html",
+    "title": "OPERA Website"
+   },
+   {
+    "href": "https://api.meteogate.eu/eu-eumetnet-weather-radar/docs",
+    "rel": "service-desc",
+    "type": "application/vnd.oai.openapi+json;version=3.0",
+    "title": "Open Radar Data API"
+   },
+   {
+    "href": "wss://radar.meteogate.eu/ordmqtt",
+    "rel": "items",
+    "type": "application/prs.coverage+json",
+    "title": "Open Radar Data Notification Service"
+   },
+   {
+    "href": "wss://radar.meteogate.eu/wis2mqtt",
+    "rel": "items",
+    "type": "application/geo+json",
+    "title": "Open Radar Data WIS2 Notification Service"
+   },
+   {
+    "href": "https://creativecommons.org/licenses/by/4.0/",
+    "rel": "license",
+    "type": "text/html",
+    "title": "CC BY 4.0 Creative Commons license"
+   },
+   {
+    "href": "https://s3.r1.cloud.eumetsat.int/openradar-24h/2026/12/08/FI/fivih/SCAN/fivih@20261208T1825@0.7@DBZH_TH_VRADH.h5",
+    "rel": "items",
+    "type": "application/x-odim",
+    "title": "Data download link.",
+    "length": 293025
+   }
+  ],
+  "version": "v4.0",
+  "id": "urn:uuid:29789c49-fafb-40aa-a061-b8fb3316c244"
+ }
+}

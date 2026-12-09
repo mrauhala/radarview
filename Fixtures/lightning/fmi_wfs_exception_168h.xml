@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ExceptionReport xmlns="http://www.opengis.net/ows/1.1"
+		 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  version="2.0.0" xml:lang="eng">
+
+
+  <Exception exceptionCode="OperationProcessingFailed">
+    <ExceptionText>Too long time interval requested!</ExceptionText>
+    <ExceptionText>No more than 168.000000 hours allowed.</ExceptionText>
+    <ExceptionText>URI: /wfs?bbox=23.18%2C61.25%2C23.64%2C61.48&amp;endtime=2026-08-18T00%3A00%3A00Z&amp;parameters=multiplicity%2Cpeak_current%2Ccloud_indicator%2Cellipse_major&amp;request=getFeature&amp;service=WFS&amp;starttime=2026-08-10T00%3A00%3A00Z&amp;storedquery_id=fmi%3A%3Aobservations%3A%3Alightning%3A%3Amultipointcoverage&amp;version=2.0.0</ExceptionText>
+    
+  </Exception>
+
+</ExceptionReport>

@@ -1,0 +1,689 @@
+import Foundation
+
+/// One storm cell: a connected 3D region of reflectivity ≥ threshold, with its statistics.
+/// Heights are metres above MSL; plane coordinates (x east, y north, m) are relative to the radar.
+public struct StormCell: Sendable, Identifiable {
+    /// Rank within its volume (0 = highest severity score).
+    public var id: Int
+    public var time: Date
+    public var threshold: Double
+    /// Gate membership, run-length encoded per sweep (draw an outline on any sweep).
+    public var mask: CellMask
+    public var gateCount: Int
+    /// km³. `volume` assigns each elevation group the elevation interval half-way to its neighbours (the gaps
+    /// between beams are filled by the nearest sweep); `beamVolume` counts only the half-power beams (a lower
+    /// bound when the elevation gaps exceed the beam width).
+    public var volume: Double
+    public var beamVolume: Double
+    /// Horizontal area of the member gates per sweep index, km².
+    public var areaBySweep: [Int: Double]
+    /// Area of the cell's 2D footprint (column projection), km².
+    public var footprintArea: Double
+    public var maxReflectivity: Double
+    public var maxLocation: CellPoint
+    /// Mass-weighted centroid (weights: gate volume × Z^(4/7), i.e. liquid water content, as SCIT).
+    public var centroid: CellPoint
+    /// Echo tops over the cell's footprint (highest over the footprint), keyed by threshold (dBZ); NaN where
+    /// no gate reaches the threshold. `echoTopsOpen[t]` is true when that top came from the highest sweep
+    /// covering the point (the echo may extend higher).
+    public var echoTops: [Double: Double]
+    public var echoTopsOpen: [Double: Bool]
+    /// Highest column VIL over the footprint (kg m⁻²), and VIL density there (g m⁻³).
+    public var vil: Double
+    public var vilDensity: Double
+    /// Highest POH over the footprint when a freezing level was given.
+    public var probabilityOfHail: Double?
+    /// Dual-polarisation statistics over the member gates, where the sweep has the quantity.
+    public var dualPolarisation: DualPolarisationStatistics?
+    /// Lat/lon box of the member gate centres, and the beam-centre height range.
+    public var boundingBox: (south: Double, north: Double, west: Double, east: Double)
+    public var heightRange: ClosedRange<Double>
+    /// Elevations (degrees) with member gates, and all elevations that took part in the analysis.
+    public var elevations: [Double]
+    public var scanElevations: [Double]
+    /// Footprint as 1 km plane-grid cells (`CellMask.footprintKey`), sorted; used by the tracker.
+    public var footprint: [Int64]
+    /// The value the cells are ranked by (see `CellSegmentation.Ranking`).
+    public var severityScore: Double
+}
+
+public struct CellPoint: Sendable, Hashable {
+    public var position: LatLon
+    /// Plane coordinates relative to the radar (m).
+    public var x: Double
+    public var y: Double
+    /// m above MSL.
+    public var height: Double
+    /// The gate, when the point is one (sweep index, ray, bin); -1 otherwise.
+    public var sweepIndex: Int
+    public var ray: Int
+    public var bin: Int
+}
+
+public struct DualPolarisationStatistics: Sendable, Hashable {
+    public var meanZDR: Double?
+    public var maxZDR: Double?
+    public var meanKDP: Double?
+    public var maxKDP: Double?
+    public var minRHOHV: Double?
+    /// Member gates that had a value of each quantity.
+    public var zdrGates: Int
+    public var kdpGates: Int
+    public var rhohvGates: Int
+}
+
+/// Cell membership as runs of bins along rays: `[binStart, binEnd)` of `ray` in sweep `sweepIndex`.
+public struct CellMask: Sendable, Hashable {
+    public struct Run: Sendable, Hashable {
+        public var sweepIndex: Int
+        public var ray: Int
+        public var binStart: Int
+        public var binEnd: Int
+    }
+    /// Sorted by sweep, ray, bin.
+    public var runs: [Run]
+
+    public func runs(sweep: Int) -> [Run] { runs.filter { $0.sweepIndex == sweep } }
+    public func contains(sweep: Int, ray: Int, bin: Int) -> Bool {
+        runs.contains { $0.sweepIndex == sweep && $0.ray == ray && bin >= $0.binStart && bin < $0.binEnd }
+    }
+
+    /// 1 km plane-grid key of plane coordinates (m).
+    @inlinable public static func footprintKey(x: Double, y: Double) -> Int64 {
+        let i = Int64((x / 1000).rounded(.down)), j = Int64((y / 1000).rounded(.down))
+        return (i + 1_000_000) * 2_000_000 + (j + 1_000_000)
+    }
+}
+
+/// 3D storm-cell segmentation by thresholded region growing in native polar geometry — the radar analogue of
+/// medical region growing (SCIT, Johnson et al. 1998, WAF 13, 263–276, and TITAN, Dixon & Wiener 1993,
+/// JTECH 10, 785–797, segment the same way on other grids).
+///
+/// **Connectivity.** Within a sweep, gates are 8-connected (rays wrap on full circles). Between sweeps, two
+/// gates are connected when their horizontal footprints overlap — azimuth intervals overlap and ground-range
+/// intervals overlap — and their sweeps are in the same or adjacent elevation groups (`ElevationGroups`:
+/// birdbath excluded, duplicated elevations split by range so each point is represented once).
+///
+/// **Modes.** `segment` finds every cell ≥ threshold with at least `minimumVolume`; `grow` grows the one cell
+/// containing a seed (lat/lon or gate) — cheap enough to re-run while the user drags the threshold.
+///
+/// **Ranking** (`Ranking`, default `.vil`): a simple ordering, not a warning; the score is the chosen statistic.
+///
+/// **Caveats to show:** thresholds (35–40 dBZ default 35) are reflectivity values from the literature, not
+/// tuned for C-band attenuation; cells touching through weak bridges merge (raise the threshold); statistics
+/// depend on which sweeps exist (FMI's volume types differ — use `Options.sweeps` to compare like with like,
+/// and `StormCell.scanElevations` records what was used).
+public struct CellSegmentation: Sendable {
+    public enum Ranking: String, Sendable, Hashable, Codable {
+        case vil, maxReflectivity, echoTop45, volume
+    }
+
+    public struct Options: Sendable, Hashable {
+        public var threshold: Double = 35
+        public var quantity: Quantity = .dbzh
+        /// Smallest cell kept by `segment`, km³ (`volume`).
+        public var minimumVolume: Double = 2
+        public var minimumGates: Int = 3
+        public var ranking: Ranking = .vil
+        /// Only these sweep indices (like-with-like over a loop); nil = all.
+        public var sweeps: Set<Int>? = nil
+        public var echoTopThresholds: [Double] = [18, 30, 45, 50]
+        /// Echo-top guards, as `ColumnProducts.Options` (the GPU rule): a neighbour along the ray at the
+        /// threshold, and a 20 km MSL ceiling.
+        public var echoTopRequiresSupport: Bool = true
+        public var echoTopCeiling: Double? = 20_000
+        public var vilCap: Double? = 56
+        /// Freezing level (m MSL) for POH.
+        public var freezingLevel: Double? = nil
+        /// Spacing of the local column grid used for footprint, tops and VIL (m).
+        public var columnGridSpacing: Double = 500
+        public var beamWidth: Double? = nil
+        public var beam: BeamGeometry = .standard
+        public var zdrQuantity: Quantity = .zdr
+        public var kdpQuantity: Quantity = .kdp
+        public var rhohvQuantity: Quantity = .rhohv
+
+        public init() {}
+    }
+
+    struct Layer {
+        let sweepIndex: Int
+        let group: Int
+        let geometry: SweepGeometry
+        let plane: PlaneBuffer
+        let encoding: MomentEncoding
+        let binLo: Int
+        let binHi: Int
+        let base: Int
+        let elevation: Double
+        /// Per bin: ground distance of the centre (m), ground length (m), centre height MSL (m),
+        /// Voronoi and beam volume factors (km³ per radian of ray width).
+        var groundCentre: [Double]
+        var groundLength: [Double]
+        var height: [Double]
+        var voronoiFactor: [Double]
+        var beamFactor: [Double]
+        var partners: [Partner]
+    }
+
+    struct Partner {
+        let layer: Int
+        /// Per ray of this layer: first overlapping ray of the partner and how many.
+        let rayStart: [Int32]
+        let rayCount: [UInt8]
+        /// Per bin of this layer: overlapping bins [lo, hi] of the partner, lo > hi when none.
+        let binLo: [Int32]
+        let binHi: [Int32]
+    }
+
+    public let volume: RadarVolume
+    public let options: Options
+    let layers: [Layer]
+    let totalGates: Int
+    let columnGeometry: ColumnGeometry
+    let origin: LatLon
+
+    /// Prepares the geometry (a few ms); reuse for several thresholds and seeds on the same volume.
+    public init(volume: RadarVolume, options: Options = Options()) throws {
+        self.volume = volume
+        self.options = options
+        origin = LatLon(volume.site)
+        columnGeometry = try ColumnGeometry(volume: volume, quantity: options.quantity, beamWidth: options.beamWidth,
+                                            sweeps: options.sweeps, beam: options.beam)
+        let groups = columnGeometry.groups
+        let beam = options.beam
+        let beamWidthRadians = columnGeometry.beamWidth * .pi / 180
+        let groupElevations = groups.groups.map { $0[0].elevation }
+        var layers: [Layer] = []
+        var base = 0
+        for (g, group) in groups.groups.enumerated() {
+            // Elevation interval represented by the group: half-way to the neighbours, beam edge at the ends.
+            let e = groupElevations[g]
+            let lower = g > 0 ? (groupElevations[g - 1] + e) / 2 : e - columnGeometry.beamWidth / 2
+            let upper = g + 1 < groupElevations.count ? (groupElevations[g + 1] + e) / 2 : e + columnGeometry.beamWidth / 2
+            let span = (upper - lower) * .pi / 180
+            for m in group {
+                guard let active = groups.activeRange(sweepIndex: m.sweepIndex),
+                      let moment = volume.sweeps[m.sweepIndex].moments[options.quantity] else { continue }
+                let sweep = volume.sweeps[m.sweepIndex]
+                let geometry = SweepGeometry(sweep)
+                let lo = max(0, Int(((active.lowerBound - sweep.rangeStart) / sweep.rangeStep).rounded()))
+                let hi = min(sweep.binCount, Int(((active.upperBound - sweep.rangeStart) / sweep.rangeStep).rounded()))
+                guard lo < hi else { continue }
+                var gc = [Double](repeating: 0, count: sweep.binCount), gl = gc, h = gc, vf = gc, bf = gc
+                for b in 0..<sweep.binCount {
+                    let r = geometry.rangeCenter(bin: b)
+                    gc[b] = beam.groundDistance(range: r, elevation: sweep.elevation)
+                    gl[b] = beam.groundDistance(range: r + sweep.rangeStep / 2, elevation: sweep.elevation)
+                        - beam.groundDistance(range: max(0, r - sweep.rangeStep / 2), elevation: sweep.elevation)
+                    h[b] = beam.heightAboveAntenna(range: r, elevation: sweep.elevation) + volume.site.height
+                    let rk = r / 1000, dr = sweep.rangeStep / 1000
+                    vf[b] = rk * rk * dr * span
+                    bf[b] = rk * rk * dr * beamWidthRadians
+                }
+                layers.append(Layer(sweepIndex: m.sweepIndex, group: g, geometry: geometry, plane: moment.plane,
+                                    encoding: moment.encoding, binLo: lo, binHi: hi, base: base,
+                                    elevation: sweep.elevation, groundCentre: gc, groundLength: gl, height: h,
+                                    voronoiFactor: vf, beamFactor: bf, partners: []))
+                base += sweep.rayCount * sweep.binCount
+            }
+        }
+        totalGates = base
+        // Partners. Layer a connects to layer b at a ground distance when the beams overlap (|Δel| ≤ beam
+        // width), or when no group between them covers that distance (b is the next sweep up or down there:
+        // sweeps that end short of the maximum range, e.g. a 0.4° sweep to 124 km, must not cut the column).
+        let coverage = layers.map { l in (l.group, l.groundCentre[l.binLo], l.groundCentre[l.binHi - 1]) }
+        let width = columnGeometry.beamWidth
+        let snapshot = layers
+        let partnerSlots = ConcurrentSlots<[Partner]>(count: layers.count)
+        parallelFor(snapshot.count) { a in
+            var partners: [Partner] = []
+            for b in snapshot.indices where b != a {
+                let ga = snapshot[a].group, gb = snapshot[b].group
+                let overlapping = abs(snapshot[a].elevation - snapshot[b].elevation) <= width * 1.01
+                let lower = min(ga, gb), upper = max(ga, gb)
+                let blocked: (Double) -> Bool = { ground in
+                    if overlapping || upper - lower <= 1 { return false }
+                    return coverage.contains { $0.0 > lower && $0.0 < upper && ground >= $0.1 && ground <= $0.2 }
+                }
+                if let partner = Self.makePartner(from: snapshot[a], to: snapshot[b], index: b, beam: beam, blocked: blocked) {
+                    partners.append(partner)
+                }
+            }
+            partnerSlots.set(a, partners)
+        }
+        let partnerLists = partnerSlots.values()
+        for a in layers.indices { layers[a].partners = partnerLists[a] }
+        self.layers = layers
+    }
+
+    static func makePartner(from a: Layer, to b: Layer, index: Int, beam: BeamGeometry,
+                            blocked: (Double) -> Bool) -> Partner? {
+        let ga = a.geometry, gb = b.geometry
+        var rayStart = [Int32](repeating: 0, count: ga.rays)
+        var rayCount = [UInt8](repeating: 0, count: ga.rays)
+        for i in 0..<ga.rays {
+            let half = ga.azimuthWidth[i] / 2 * 0.98
+            guard let j0 = gb.ray(azimuth: ga.azimuthCenter[i] - half) ?? gb.ray(azimuth: ga.azimuthCenter[i]),
+                  let j1 = gb.ray(azimuth: ga.azimuthCenter[i] + half) ?? gb.ray(azimuth: ga.azimuthCenter[i]) else { continue }
+            var n = j1 - j0
+            if n < 0 { n += gb.rays }
+            rayStart[i] = Int32(j0)
+            rayCount[i] = UInt8(min(n + 1, 8))
+        }
+        // Same group (duplicate elevation split by range): let footprints touch across the range boundary.
+        let slack = a.group == b.group ? max(a.geometry.rangeStep, b.geometry.rangeStep) * 0.51 : 0
+        var binLo = [Int32](repeating: 1, count: ga.bins), binHi = [Int32](repeating: 0, count: ga.bins)
+        var any = false
+        for bin in a.binLo..<a.binHi {
+            if blocked(a.groundCentre[bin]) { continue }
+            let r = ga.rangeCenter(bin: bin)
+            let s0 = beam.groundDistance(range: max(0, r - ga.rangeStep / 2), elevation: a.elevation) - slack
+            let s1 = beam.groundDistance(range: r + ga.rangeStep / 2, elevation: a.elevation) + slack
+            guard let r0 = beam.slantRange(groundDistance: max(0, s0), elevation: b.elevation),
+                  let r1 = beam.slantRange(groundDistance: s1, elevation: b.elevation) else { continue }
+            let lo = max(b.binLo, Int(((r0 - gb.rangeStart) / gb.rangeStep).rounded(.down)))
+            let hi = min(b.binHi - 1, Int(((r1 - gb.rangeStart) / gb.rangeStep).rounded(.up)) - 1)
+            if lo <= hi {
+                binLo[bin] = Int32(lo)
+                binHi[bin] = Int32(hi)
+                any = true
+            }
+        }
+        guard any else { return nil }
+        return Partner(layer: index, rayStart: rayStart, rayCount: rayCount, binLo: binLo, binHi: binHi)
+    }
+
+    // MARK: Threshold test
+
+    @inline(__always) static func thresholdCode(_ threshold: Double, _ encoding: MomentEncoding) -> UInt16 {
+        let c = ((threshold - encoding.offset) / encoding.gain - 1e-9).rounded(.up)
+        return UInt16(min(65534, max(1, c)))
+    }
+
+    // MARK: Segmentation
+
+    /// Every cell with reflectivity ≥ `threshold` (default `options.threshold`) and volume ≥ `minimumVolume`,
+    /// sorted by severity score (descending); `id` is the rank.
+    public func segment(threshold: Double? = nil) -> [StormCell] {
+        let t = threshold ?? options.threshold
+        var parent = [Int32](repeating: -1, count: totalGates)
+        // Mark and union within each layer (layers are disjoint index ranges: parallel).
+        parent.withUnsafeMutableBufferPointer { p in
+            parallelFor(layers.count) { li in
+                let layer = layers[li]
+                let code = Self.thresholdCode(t, layer.encoding)
+                let folded = layer.encoding.rangeFoldedCode ?? MomentEncoding.nodataCode
+                let samples = layer.plane.samples
+                let bins = layer.geometry.bins, rays = layer.geometry.rays
+                for ray in 0..<rays {
+                    for bin in layer.binLo..<layer.binHi {
+                        let c = samples[ray * bins + bin]
+                        if c >= code && c != MomentEncoding.nodataCode && c != folded {
+                            let g = layer.base + ray * bins + bin
+                            p[g] = Int32(g)
+                        }
+                    }
+                }
+                func find(_ x: Int) -> Int {
+                    var x = x
+                    while Int(p[x]) != x { p[x] = p[Int(p[x])]; x = Int(p[x]) }
+                    return x
+                }
+                func union(_ a: Int, _ b: Int) {
+                    let ra = find(a), rb = find(b)
+                    if ra != rb { p[max(ra, rb)] = Int32(min(ra, rb)) }
+                }
+                for ray in 0..<rays {
+                    let previous = layer.geometry.neighbourRay(ray, -1)
+                    for bin in layer.binLo..<layer.binHi {
+                        let g = layer.base + ray * bins + bin
+                        if p[g] < 0 { continue }
+                        if bin > layer.binLo, p[g - 1] >= 0 { union(g, g - 1) }
+                        if let previous, previous != ray {
+                            let pb = layer.base + previous * bins
+                            for d in -1...1 {
+                                let b2 = bin + d
+                                if b2 >= layer.binLo && b2 < layer.binHi && p[pb + b2] >= 0 { union(g, pb + b2) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Between layers (serial; only gates above the threshold).
+        func find(_ x: Int) -> Int {
+            var x = x
+            while Int(parent[x]) != x { parent[x] = parent[Int(parent[x])]; x = Int(parent[x]) }
+            return x
+        }
+        for layer in layers {
+            let bins = layer.geometry.bins
+            // Both directions: partner tables are built from each side's gate footprints and differ slightly.
+            for partner in layer.partners {
+                let other = layers[partner.layer]
+                let otherBins = other.geometry.bins
+                for ray in 0..<layer.geometry.rays {
+                    let n = Int(partner.rayCount[ray])
+                    if n == 0 { continue }
+                    let start = Int(partner.rayStart[ray])
+                    for bin in layer.binLo..<layer.binHi {
+                        let g = layer.base + ray * bins + bin
+                        if parent[g] < 0 { continue }
+                        let lo = Int(partner.binLo[bin]), hi = Int(partner.binHi[bin])
+                        if lo > hi { continue }
+                        for k in 0..<n {
+                            let r2 = (start + k) % other.geometry.rays
+                            for b2 in lo...hi {
+                                let h = other.base + r2 * otherBins + b2
+                                if parent[h] < 0 { continue }
+                                let ra = find(g), rb = find(h)
+                                if ra != rb { parent[max(ra, rb)] = Int32(min(ra, rb)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Collect members per root.
+        var membersByRoot: [Int: [Int32]] = [:]
+        for g in 0..<totalGates where parent[g] >= 0 {
+            membersByRoot[find(g), default: []].append(Int32(g))
+        }
+        let candidates = membersByRoot.values.filter { $0.count >= options.minimumGates }
+        // Cheap volume filter before the full statistics.
+        let kept = candidates.filter { quickVolume($0) >= options.minimumVolume }
+        var label = [Int32](repeating: -1, count: totalGates)
+        for (k, members) in kept.enumerated() { for g in members { label[Int(g)] = Int32(k) } }
+        let slots = ConcurrentSlots<StormCell>(count: kept.count)
+        let labels = label
+        parallelFor(kept.count) { k in
+            slots.set(k, statistics(members: kept[k], label: labels, labelValue: Int32(k), threshold: t))
+        }
+        var cells = slots.values()
+        cells.sort { ($0.severityScore, $0.maxReflectivity) > ($1.severityScore, $1.maxReflectivity) }
+        for i in cells.indices { cells[i].id = i }
+        return cells
+    }
+
+    /// The cell containing `seed` (lat/lon) at `threshold`: the lowest sweep's gate above the point if it is ≥
+    /// threshold, else the lowest gate ≥ threshold in the column, else the nearest gate ≥ threshold within
+    /// `searchRadius` metres on the lowest sweeps. Nil when there is none.
+    public func grow(seed: LatLon, threshold: Double? = nil, searchRadius: Double = 3000) -> StormCell? {
+        let t = threshold ?? options.threshold
+        let (distance, azimuth) = origin.distanceAndAzimuth(to: seed)
+        var best: (gate: Int, distance: Double)? = nil
+        for layer in layers.sorted(by: { $0.elevation < $1.elevation }) {
+            guard let r = options.beam.slantRange(groundDistance: distance, elevation: layer.elevation),
+                  let bin = layer.geometry.bin(slantRange: r), bin >= layer.binLo, bin < layer.binHi,
+                  let ray = layer.geometry.ray(azimuth: azimuth) else { continue }
+            let code = Self.thresholdCode(t, layer.encoding)
+            let bins = layer.geometry.bins
+            // Search a small polar window around the point.
+            let rayRadius = max(0, Int((searchRadius / max(distance, 1) * 180 / .pi / layer.geometry.typicalRayWidth).rounded(.up)))
+            let binRadius = Int((searchRadius / layer.geometry.rangeStep).rounded(.up))
+            for dr in -min(rayRadius, 20)...min(rayRadius, 20) {
+                guard let rr = layer.geometry.neighbourRay(ray, dr) else { continue }
+                for b in max(layer.binLo, bin - binRadius)...min(layer.binHi - 1, bin + binRadius) {
+                    let c = layer.plane[rr, b]
+                    guard c >= code && c != MomentEncoding.nodataCode && !layer.encoding.isRangeFolded(c) else { continue }
+                    let ground = layer.groundCentre[b]
+                    let a = layer.geometry.azimuthCenter[rr] * .pi / 180
+                    let x = ground * sin(a), y = ground * cos(a)
+                    let (sx, sy) = (distance * sin(azimuth * .pi / 180), distance * cos(azimuth * .pi / 180))
+                    let d = ((x - sx) * (x - sx) + (y - sy) * (y - sy)).squareRoot()
+                    if d <= searchRadius && d < (best?.distance ?? .infinity) {
+                        best = (layer.base + rr * bins + b, d)
+                    }
+                }
+            }
+            if let best, best.distance <= (layer.geometry.rangeStep + distance * layer.geometry.typicalRayWidth * .pi / 180) {
+                break   // a gate at the point itself on the lowest possible sweep
+            }
+        }
+        guard let seedGate = best?.gate else { return nil }
+        return grow(gate: seedGate, threshold: t)
+    }
+
+    /// The cell containing gate (`sweepIndex`, `ray`, `bin`), nil when that gate is below the threshold or not
+    /// part of the analysis.
+    public func grow(sweepIndex: Int, ray: Int, bin: Int, threshold: Double? = nil) -> StormCell? {
+        guard let layer = layers.first(where: { $0.sweepIndex == sweepIndex && bin >= $0.binLo && bin < $0.binHi }),
+              ray >= 0, ray < layer.geometry.rays else { return nil }
+        return grow(gate: layer.base + ray * layer.geometry.bins + bin, threshold: threshold ?? options.threshold)
+    }
+
+    func layerIndex(of gate: Int) -> Int {
+        var lo = 0, hi = layers.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if layers[mid].base <= gate { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+
+    @inline(__always) func isOn(_ gate: Int, layer: Layer, code: UInt16) -> Bool {
+        let local = gate - layer.base
+        let bin = local % layer.geometry.bins
+        guard bin >= layer.binLo && bin < layer.binHi else { return false }
+        let c = layer.plane.samples[local]
+        return c >= code && c != MomentEncoding.nodataCode && !layer.encoding.isRangeFolded(c)
+    }
+
+    func grow(gate seed: Int, threshold: Double) -> StormCell? {
+        let codes = layers.map { Self.thresholdCode(threshold, $0.encoding) }
+        let seedLayer = layerIndex(of: seed)
+        guard isOn(seed, layer: layers[seedLayer], code: codes[seedLayer]) else { return nil }
+        var visited = [Bool](repeating: false, count: totalGates)
+        var queue: [Int32] = [Int32(seed)]
+        visited[seed] = true
+        var head = 0
+        while head < queue.count {
+            let g = Int(queue[head]); head += 1
+            let li = layerIndex(of: g)
+            let layer = layers[li]
+            let bins = layer.geometry.bins
+            let local = g - layer.base
+            let ray = local / bins, bin = local % bins
+            func visit(_ h: Int, _ lj: Int) {
+                if visited[h] { return }
+                if isOn(h, layer: layers[lj], code: codes[lj]) {
+                    visited[h] = true
+                    queue.append(Int32(h))
+                }
+            }
+            for dr in -1...1 {
+                guard let rr = layer.geometry.neighbourRay(ray, dr) else { continue }
+                for db in -1...1 where !(dr == 0 && db == 0) {
+                    let b2 = bin + db
+                    if b2 < layer.binLo || b2 >= layer.binHi { continue }
+                    visit(layer.base + rr * bins + b2, li)
+                }
+            }
+            for partner in layer.partners {
+                let n = Int(partner.rayCount[ray])
+                let lo = Int(partner.binLo[bin]), hi = Int(partner.binHi[bin])
+                if n == 0 || lo > hi { continue }
+                let other = layers[partner.layer]
+                for k in 0..<n {
+                    let r2 = (Int(partner.rayStart[ray]) + k) % other.geometry.rays
+                    for b2 in lo...hi { visit(other.base + r2 * other.geometry.bins + b2, partner.layer) }
+                }
+            }
+        }
+        var label = [Int32](repeating: -1, count: totalGates)
+        for g in queue { label[Int(g)] = 0 }
+        var cell = statistics(members: queue, label: label, labelValue: 0, threshold: threshold)
+        cell.id = 0
+        return cell
+    }
+
+    // MARK: Statistics
+
+    func quickVolume(_ members: [Int32]) -> Double {
+        var v = 0.0
+        for g in members {
+            let li = layerIndex(of: Int(g))
+            let layer = layers[li]
+            let local = Int(g) - layer.base
+            let ray = local / layer.geometry.bins, bin = local % layer.geometry.bins
+            v += layer.voronoiFactor[bin] * layer.geometry.azimuthWidth[ray] * .pi / 180
+        }
+        return v
+    }
+
+    func statistics(members: [Int32], label: [Int32], labelValue: Int32, threshold: Double) -> StormCell {
+        let sorted = members.sorted()
+        var runs: [CellMask.Run] = []
+        var volume = 0.0, beamVolume = 0.0
+        var areaBySweep: [Int: Double] = [:]
+        var maxZ = -Double.infinity
+        var maxPoint = CellPoint(position: origin, x: 0, y: 0, height: 0, sweepIndex: -1, ray: -1, bin: -1)
+        var wSum = 0.0, wx = 0.0, wy = 0.0, wh = 0.0
+        var south = 90.0, north = -90.0, west = 180.0, east = -180.0
+        var minH = Double.infinity, maxH = -Double.infinity
+        var elevations = Set<Double>()
+        var minX = Double.infinity, maxX = -Double.infinity, minY = Double.infinity, maxY = -Double.infinity
+        var zdrSum = 0.0, zdrMax = -Double.infinity, zdrN = 0
+        var kdpSum = 0.0, kdpMax = -Double.infinity, kdpN = 0
+        var rhoMin = Double.infinity, rhoN = 0
+        var anyDualPol = false
+        var currentLayer = -1
+        var zdr: Moment? = nil, kdp: Moment? = nil, rho: Moment? = nil
+        var areaByLayer = [Double](repeating: 0, count: layers.count)
+        var li = 0
+        for g in sorted {
+            while li + 1 < layers.count && layers[li + 1].base <= Int(g) { li += 1 }
+            let layer = layers[li]
+            if li != currentLayer {
+                currentLayer = li
+                let sweep = volume_sweep(layer.sweepIndex)
+                zdr = sweep.moments[options.zdrQuantity]
+                kdp = sweep.moments[options.kdpQuantity]
+                rho = sweep.moments[options.rhohvQuantity]
+                if zdr != nil || kdp != nil || rho != nil { anyDualPol = true }
+            }
+            let bins = layer.geometry.bins
+            let local = Int(g) - layer.base
+            let ray = local / bins, bin = local % bins
+            // Runs.
+            if let last = runs.last, last.sweepIndex == layer.sweepIndex, last.ray == ray, last.binEnd == bin {
+                runs[runs.count - 1].binEnd = bin + 1
+            } else {
+                runs.append(CellMask.Run(sweepIndex: layer.sweepIndex, ray: ray, binStart: bin, binEnd: bin + 1))
+            }
+            let width = layer.geometry.azimuthWidth[ray] * .pi / 180
+            let gateVolume = layer.voronoiFactor[bin] * width
+            volume += gateVolume
+            beamVolume += layer.beamFactor[bin] * width
+            let ground = layer.groundCentre[bin]
+            areaByLayer[li] += ground * width * layer.groundLength[bin] / 1e6
+            let dbz = layer.encoding.value(layer.plane.samples[local]) ?? threshold
+            let a = layer.geometry.azimuthCenter[ray] * .pi / 180
+            let x = ground * sin(a), y = ground * cos(a)
+            let h = layer.height[bin]
+            if dbz > maxZ {
+                maxZ = dbz
+                maxPoint = CellPoint(position: origin.point(x: x, y: y), x: x, y: y, height: h,
+                                     sweepIndex: layer.sweepIndex, ray: ray, bin: bin)
+            }
+            let w = gateVolume * pow(10, min(dbz, 56) / 10 * 4 / 7)
+            wSum += w; wx += w * x; wy += w * y; wh += w * h
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+            minH = min(minH, h); maxH = max(maxH, h)
+            if let m = zdr, let v = m.encoding.value(m.plane.samples[local]) { zdrSum += v; zdrMax = max(zdrMax, v); zdrN += 1 }
+            if let m = kdp, let v = m.encoding.value(m.plane.samples[local]) { kdpSum += v; kdpMax = max(kdpMax, v); kdpN += 1 }
+            if let m = rho, let v = m.encoding.value(m.plane.samples[local]) { rhoMin = min(rhoMin, v); rhoN += 1 }
+        }
+        for (k, area) in areaByLayer.enumerated() where area > 0 {
+            areaBySweep[layers[k].sweepIndex, default: 0] += area
+            elevations.insert(layers[k].elevation)
+        }
+        // Bounding box from the plane extremes (corners).
+        for (x, y) in [(minX, minY), (minX, maxY), (maxX, minY), (maxX, maxY)] where x.isFinite && y.isFinite {
+            let p = origin.point(x: x, y: y)
+            south = min(south, p.latitude); north = max(north, p.latitude)
+            west = min(west, p.longitude); east = max(east, p.longitude)
+        }
+        let cx = wSum > 0 ? wx / wSum : 0, cy = wSum > 0 ? wy / wSum : 0, ch = wSum > 0 ? wh / wSum : 0
+        let centroid = CellPoint(position: origin.point(x: cx, y: cy), x: cx, y: cy, height: ch,
+                                 sweepIndex: -1, ray: -1, bin: -1)
+
+        // Column statistics on a local grid around the cell.
+        let spacing = max(100, options.columnGridSpacing)
+        let margin = spacing * 2
+        let grid = GroundGrid(spacing: spacing, x: (minX - margin)...(maxX + margin), y: (minY - margin)...(maxY + margin))
+        let plan = ColumnPlan(geometry: columnGeometry, grid: grid)
+        var columnOptions = ColumnProducts.Options()
+        columnOptions.quantity = options.quantity
+        columnOptions.echoTopThresholds = Array(Set(options.echoTopThresholds + [18, 45])).sorted()
+        columnOptions.vilCap = options.vilCap
+        columnOptions.freezingLevel = options.freezingLevel
+        columnOptions.echoTopRequiresSupport = options.echoTopRequiresSupport
+        columnOptions.echoTopCeiling = options.echoTopCeiling
+        let columns = plan.evaluate(volume: volume_all(), options: columnOptions)
+        // Footprint: grid points whose column contains a member gate.
+        let groupCount = plan.groupCount
+        var layerOfMember: [Int: Int] = [:]
+        for (mi, sweepIndex) in plan.memberSweeps.enumerated() {
+            if let li = layers.firstIndex(where: { $0.sweepIndex == sweepIndex }) { layerOfMember[mi] = li }
+        }
+        var footprintPoints: [Int] = []
+        for p in 0..<grid.count {
+            for gi in 0..<groupCount {
+                let local = plan.gate[p * groupCount + gi]
+                if local < 0 { continue }
+                guard let li = layerOfMember[Int(plan.member[p * groupCount + gi])] else { continue }
+                if label[layers[li].base + Int(local)] == labelValue { footprintPoints.append(p); break }
+            }
+        }
+        var tops: [Double: Double] = [:], open: [Double: Bool] = [:]
+        for field in columns.echoTops where options.echoTopThresholds.contains(where: { abs($0 - field.threshold) < 1e-9 }) {
+            var best = -Double.infinity, bestOpen = false
+            for p in footprintPoints {
+                let v = Double(field.top[p])
+                if !v.isNaN && v > best { best = v; bestOpen = field.upperBound[p].isNaN }
+            }
+            tops[field.threshold] = best.isFinite ? best : .nan
+            open[field.threshold] = best.isFinite ? bestOpen : false
+        }
+        var vil = 0.0, vild = Double.nan
+        var poh: Double? = columns.probabilityOfHail == nil ? nil : 0
+        for p in footprintPoints {
+            let v = Double(columns.vil[p])
+            if !v.isNaN && v > vil {
+                vil = v
+                vild = Double(columns.vilDensity[p])
+            }
+            if let ph = columns.probabilityOfHail, !ph[p].isNaN { poh = max(poh ?? 0, Double(ph[p])) }
+        }
+        var footprintKeys = Set<Int64>()
+        for p in footprintPoints {
+            footprintKeys.insert(CellMask.footprintKey(x: grid.x(column: p % grid.nx), y: grid.y(row: p / grid.nx)))
+        }
+        let dual = anyDualPol ? DualPolarisationStatistics(
+            meanZDR: zdrN > 0 ? zdrSum / Double(zdrN) : nil, maxZDR: zdrN > 0 ? zdrMax : nil,
+            meanKDP: kdpN > 0 ? kdpSum / Double(kdpN) : nil, maxKDP: kdpN > 0 ? kdpMax : nil,
+            minRHOHV: rhoN > 0 ? rhoMin : nil, zdrGates: zdrN, kdpGates: kdpN, rhohvGates: rhoN) : nil
+        let et45 = tops[45] ?? .nan
+        let score: Double
+        switch options.ranking {
+        case .vil: score = vil
+        case .maxReflectivity: score = maxZ
+        case .echoTop45: score = et45.isNaN ? 0 : et45
+        case .volume: score = volume
+        }
+        return StormCell(id: 0, time: self.volume.nominalTime, threshold: threshold, mask: CellMask(runs: runs),
+                         gateCount: members.count, volume: volume, beamVolume: beamVolume, areaBySweep: areaBySweep,
+                         footprintArea: Double(footprintPoints.count) * spacing * spacing / 1e6,
+                         maxReflectivity: maxZ, maxLocation: maxPoint, centroid: centroid, echoTops: tops,
+                         echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh,
+                         dualPolarisation: dual, boundingBox: (south, north, west, east),
+                         heightRange: minH <= maxH ? minH...maxH : 0...0, elevations: elevations.sorted(),
+                         scanElevations: Array(Set(layers.map(\.elevation))).sorted(),
+                         footprint: footprintKeys.sorted(), severityScore: score)
+    }
+
+    private func volume_sweep(_ index: Int) -> Sweep { volume.sweeps[index] }
+    private func volume_all() -> RadarVolume { volume }
+}

@@ -1,0 +1,181 @@
+import Foundation
+import RadarCore
+import RadarModel
+import RadarRender
+import Synchronization
+
+/// The cells of one volume and their outlines.
+nonisolated struct CellFrame: Sendable {
+    var key: String
+    var time: Date
+    var cells: [StormCell]
+    /// Closed outline rings of each cell's 1 km footprint (lat/lon), index-aligned with `cells`.
+    var outlines: [[[GeoPoint]]]
+    /// The sweeps segmented (nil: all).
+    var sweeps: Set<Int>?
+    /// `CellAnalyzer.fingerprint` of the volume segmented.
+    var fingerprint: String
+    /// The freezing level POH was computed with (nil: POH undefined).
+    var freezingLevel: Double?
+    var milliseconds: Double
+}
+
+/// Cells of the loaded time series of one radar, tracked.
+nonisolated struct CellAnalysis: Sendable {
+    var site: String
+    var threshold: Double
+    var likeWithLike: Bool
+    /// Time order.
+    var frames: [CellFrame]
+    var tracking: CellTracker.Result
+    /// Elevations of the like-with-like sweep set (empty when off).
+    var commonElevations: [Double]
+    /// Segmentation time of the frames computed in this run (the others came from the cache), and tracking time.
+    var segmentationMilliseconds: Double
+    var segmentedFrames: Int
+    var trackingMilliseconds: Double
+
+    func frameIndex(key: String) -> Int? { frames.firstIndex { $0.key == key } }
+
+    func track(id: Int) -> CellTracker.Track? { tracking.tracks.first { $0.id == id } }
+
+    /// Track id of cell `c` of frame `f`.
+    func trackID(frame f: Int, cell c: Int) -> Int? {
+        guard tracking.trackIDs.indices.contains(f), tracking.trackIDs[f].indices.contains(c) else { return nil }
+        return tracking.trackIDs[f][c]
+    }
+
+    /// The cell of track `id` in frame `f`.
+    func cellIndex(track id: Int, frame f: Int) -> Int? {
+        guard tracking.trackIDs.indices.contains(f) else { return nil }
+        return tracking.trackIDs[f].firstIndex(of: id)
+    }
+}
+
+/// Segmentation (`CellSegmentation`) of each volume, cached per (volume, threshold, sweep set), and tracking
+/// (`CellTracker`) over the frames. Synchronous: run it in a detached task.
+nonisolated enum CellAnalyzer {
+    static let thresholds: [Double] = [35, 40, 45]
+
+    static func cacheKey(_ key: String, fingerprint: String, threshold: Double, sweeps: Set<Int>?, freezingLevel: Double?) -> String {
+        "\(key)|\(fingerprint)|\(threshold)|" + (sweeps.map { $0.sorted().map(String.init).joined(separator: ",") } ?? "all")
+            + "|" + (freezingLevel.map { String(Int($0.rounded())) } ?? "-")
+    }
+
+    /// Changes when a volume under the same key gets new data (a live volume growing sweep by sweep): the sweep count
+    /// and the reflectivity planes' addresses (the derived moments added later share them).
+    static func fingerprint(_ volume: RadarVolume) -> String {
+        var hasher = Hasher()
+        for sweep in volume.sweeps {
+            hasher.combine(sweep.moments[.dbzh].map { Int(bitPattern: $0.plane.baseAddress) } ?? 0)
+        }
+        return "\(volume.sweeps.count).\(UInt(bitPattern: hasher.finalize()))"
+    }
+
+    /// - Parameter freezingLevels: the freezing level (m MSL) per volume key for POH (`FreezingLevel.level`: the
+    ///   user's value, else a confident bright-band estimate); POH is undefined for volumes without one.
+    static func run(volumes: [(key: String, volume: RadarVolume)], threshold: Double, likeWithLike: Bool,
+                    freezingLevels: [String: Double] = [:],
+                    cache: [String: CellFrame]) -> (analysis: CellAnalysis, computed: [String: CellFrame]) {
+        let ordered = volumes.sorted { ($0.volume.nominalTime, $0.key) < ($1.volume.nominalTime, $1.key) }
+        let common = likeWithLike && ordered.count > 1 ? CellTracker.commonSweeps(ordered.map(\.volume)) : nil
+        let slots = Mutex<[Int: CellFrame]>([:])
+        let reused = Mutex(0)
+        DispatchQueue.concurrentPerform(iterations: ordered.count) { k in
+            let (key, volume) = ordered[k]
+            let sweeps = common?[k]
+            let fingerprint = fingerprint(volume)
+            let cacheKey = cacheKey(key, fingerprint: fingerprint, threshold: threshold, sweeps: sweeps,
+                                    freezingLevel: freezingLevels[key])
+            if let hit = cache[cacheKey] {
+                slots.withLock { $0[k] = hit }
+                reused.withLock { $0 += 1 }
+                return
+            }
+            let t = ContinuousClock.now
+            var o = CellSegmentation.Options()
+            o.threshold = threshold
+            o.sweeps = sweeps
+            o.freezingLevel = freezingLevels[key]
+            let cells = (try? CellSegmentation(volume: volume, options: o).segment()) ?? []
+            let origin = LatLon(volume.site)
+            let outlines = cells.map { outline(footprint: $0.footprint, origin: origin) }
+            let frame = CellFrame(key: key, time: volume.nominalTime, cells: cells, outlines: outlines, sweeps: sweeps,
+                                  fingerprint: fingerprint, freezingLevel: freezingLevels[key],
+                                  milliseconds: t.duration(to: .now).milliseconds)
+            slots.withLock { $0[k] = frame }
+        }
+        let byIndex = slots.withLock { $0 }
+        let frames = ordered.indices.compactMap { byIndex[$0] }
+        var computed: [String: CellFrame] = [:]
+        var segmentation = 0.0
+        for f in frames {
+            let k = cacheKey(f.key, fingerprint: f.fingerprint, threshold: threshold, sweeps: f.sweeps, freezingLevel: f.freezingLevel)
+            if cache[k] == nil {
+                computed[k] = f
+                segmentation += f.milliseconds
+            }
+        }
+        let tracking = CellTracker.track(frames: frames.map(\.cells))
+        let elevations: [Double]
+        if let common, let first = ordered.first, let set = common.first {
+            elevations = set.map { first.volume.sweeps[$0].elevation }.sorted()
+        } else {
+            elevations = []
+        }
+        let site = ordered.first.map { $0.volume.site.id.isEmpty ? $0.volume.site.name : $0.volume.site.id } ?? ""
+        return (CellAnalysis(site: site, threshold: threshold, likeWithLike: likeWithLike, frames: frames, tracking: tracking,
+                             commonElevations: elevations, segmentationMilliseconds: segmentation,
+                             segmentedFrames: computed.count, trackingMilliseconds: tracking.milliseconds), computed)
+    }
+
+    /// Outline rings of a footprint of 1 km plane-grid cells (`CellMask.footprintKey`) around `origin`: the
+    /// boundary edges of the cell set chained into closed rings, collinear vertices dropped, corners cut once
+    /// (Chaikin) so the 1 km steps read as a contour rather than a staircase.
+    static func outline(footprint: [Int64], origin: LatLon) -> [[GeoPoint]] {
+        struct V: Hashable { var i: Int64; var j: Int64 }
+        let cells = Set(footprint.map { V(i: $0 / 2_000_000 - 1_000_000, j: $0 % 2_000_000 - 1_000_000) })
+        guard !cells.isEmpty else { return [] }
+        var next: [V: [V]] = [:]
+        func edge(_ a: V, _ b: V) { next[a, default: []].append(b) }
+        for c in cells {
+            let (i, j) = (c.i, c.j)
+            if !cells.contains(V(i: i, j: j - 1)) { edge(V(i: i, j: j), V(i: i + 1, j: j)) }
+            if !cells.contains(V(i: i + 1, j: j)) { edge(V(i: i + 1, j: j), V(i: i + 1, j: j + 1)) }
+            if !cells.contains(V(i: i, j: j + 1)) { edge(V(i: i + 1, j: j + 1), V(i: i, j: j + 1)) }
+            if !cells.contains(V(i: i - 1, j: j)) { edge(V(i: i, j: j + 1), V(i: i, j: j)) }
+        }
+        var rings: [[GeoPoint]] = []
+        while let start = next.keys.min(by: { ($0.j, $0.i) < ($1.j, $1.i) }) {
+            var ring: [V] = [start]
+            var current = start
+            while var outs = next[current], let to = outs.popLast() {
+                next[current] = outs.isEmpty ? nil : outs
+                if to == start { break }
+                ring.append(to)
+                current = to
+                if ring.count > 100_000 { break }
+            }
+            // Drop collinear vertices.
+            var corners: [V] = []
+            for (k, v) in ring.enumerated() {
+                let a = ring[(k + ring.count - 1) % ring.count], b = ring[(k + 1) % ring.count]
+                if (v.i - a.i) * (b.j - v.j) != (v.j - a.j) * (b.i - v.i) { corners.append(v) }
+            }
+            guard corners.count >= 3 else { continue }
+            var smooth: [SIMD2<Double>] = []
+            for (k, v) in corners.enumerated() {
+                let p = SIMD2(Double(v.i), Double(v.j)) * 1000
+                let n = corners[(k + 1) % corners.count]
+                let q = SIMD2(Double(n.i), Double(n.j)) * 1000
+                smooth.append(p + (q - p) * 0.25)
+                smooth.append(p + (q - p) * 0.75)
+            }
+            rings.append(smooth.map { p in
+                let ll = origin.point(x: p.x, y: p.y)
+                return GeoPoint(latitude: ll.latitude, longitude: ll.longitude)
+            })
+        }
+        return rings
+    }
+}

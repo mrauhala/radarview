@@ -1,0 +1,511 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     9.315660033646026,
+     49.5944338661502
+    ]
+   },
+   "properties": {
+    "name": "OPERA",
+    "detail": "https://oscar.wmo.int/surface/rest/api/search/station?wigosId=0-20010-0-OPERA",
+    "parameter-name": [
+     "ACRR:comp",
+     "DBZH:comp",
+     "RATE:comp"
+    ],
+    "timeseries-link": "https://api.meteogate.eu/eu-eumetnet-weather-radar/collections/observations/items?platform=0-20010-0-OPERA&format=ODIM"
+   },
+   "id": "0-20010-0-OPERA"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     24.49559200555086,
+     60.5561900138855
+    ]
+   },
+   "properties": {
+    "name": "[fivih] Vihti",
+    "detail": "https://oscar.wmo.int/surface/rest/api/search/station?wigosId=0-246-0-fivih",
+    "parameter-name": [
+     "DBZH:scan",
+     "TH:scan",
+     "VRADH:scan"
+    ],
+    "timeseries-link": "https://api.meteogate.eu/eu-eumetnet-weather-radar/collections/observations/items?platform=0-246-0-fivih&format=ODIM"
+   },
+   "id": "0-246-0-fivih"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     1.8347,
+     50.13595
+    ]
+   },
+   "properties": {
+    "name": "[frabb] Abbeville",
+    "detail": "https://oscar.wmo.int/surface/rest/api/search/station?wigosId=0-250-0-frabb",
+    "parameter-name": [
+     "DBZH:scan",
+     "TH:scan",
+     "VRADH:scan"
+    ],
+    "timeseries-link": "https://api.meteogate.eu/eu-eumetnet-weather-radar/collections/observations/items?platform=0-250-0-frabb&format=ODIM"
+   },
+   "id": "0-250-0-frabb"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     12.101779,
+     48.174705
+    ]
+   },
+   "properties": {
+    "name": "[deisn]",
+    "detail": "https://oscar.wmo.int/surface/rest/api/search/station?wigosId=0-276-0-deisn",
+    "parameter-name": [
+     "DBZH:scan",
+     "TH:scan",
+     "VRADH:scan"
+    ],
+    "timeseries-link": "https://api.meteogate.eu/eu-eumetnet-weather-radar/collections/observations/items?platform=0-276-0-deisn&format=ODIM"
+   },
+   "id": "0-276-0-deisn"
+  }
+ ],
+ "parameters": {
+  "ACRR:comp": {
+   "type": "Parameter",
+   "description": {
+    "en": "ACRR composite, product parameter: 0.0"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/ACRR",
+    "label": {
+     "en": "ACRR"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "comp",
+    "duration": "PT1H"
+   },
+   "metocean:standard_name": "ACRR",
+   "metocean:level": 0.0,
+   "metocean:format": "ODIM"
+  },
+  "CCORH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity CCORH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/CCORH",
+    "label": {
+     "en": "CCORH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "CCORH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "DBZH:comp": {
+   "type": "Parameter",
+   "description": {
+    "en": "DBZH composite, product parameter: 0.0"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/DBZH",
+    "label": {
+     "en": "DBZH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "comp",
+    "duration": "PT10M"
+   },
+   "metocean:standard_name": "DBZH",
+   "metocean:level": 0.0,
+   "metocean:format": "ODIM"
+  },
+  "DBZH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity DBZH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/DBZH",
+    "label": {
+     "en": "DBZH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "DBZH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "LDR:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity LDR"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/LDR",
+    "label": {
+     "en": "LDR"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "LDR",
+   "metocean:level": 8.5,
+   "metocean:format": "ODIM"
+  },
+  "PHIDP:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity PHIDP"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/PHIDP",
+    "label": {
+     "en": "PHIDP"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "PHIDP",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "RATE:comp": {
+   "type": "Parameter",
+   "description": {
+    "en": "RATE composite, product parameter: 0.0"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/RATE",
+    "label": {
+     "en": "RATE"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "comp",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "RATE",
+   "metocean:level": 0.0,
+   "metocean:format": "ODIM"
+  },
+  "RHOHV:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity RHOHV"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/RHOHV",
+    "label": {
+     "en": "RHOHV"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "RHOHV",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "SQIH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity SQIH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/SQIH",
+    "label": {
+     "en": "SQIH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "SQIH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "TH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity TH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/TH",
+    "label": {
+     "en": "TH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "TH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "VRAD:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity VRAD"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/VRAD",
+    "label": {
+     "en": "VRAD"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "VRAD",
+   "metocean:level": 9.0,
+   "metocean:format": "ODIM"
+  },
+  "VRADH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity VRADH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/VRADH",
+    "label": {
+     "en": "VRADH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "VRADH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "WRAD:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity WRAD"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/WRAD",
+    "label": {
+     "en": "WRAD"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "WRAD",
+   "metocean:level": 8.5,
+   "metocean:format": "ODIM"
+  },
+  "WRADH:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity WRADH"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/WRADH",
+    "label": {
+     "en": "WRADH"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "WRADH",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  },
+  "ZDR:scan": {
+   "type": "Parameter",
+   "description": {
+    "en": "Elevation scan, ODIM quantity ZDR"
+   },
+   "observedProperty": {
+    "id": "https://vocab.nerc.ac.uk/standard_name/ZDR",
+    "label": {
+     "en": "ZDR"
+    }
+   },
+   "unit": {
+    "label": {
+     "en": "%"
+    },
+    "symbol": {
+     "value": "%",
+     "type": "https://qudt.org/vocab/unit/PERCENT"
+    }
+   },
+   "metocean:measurementType": {
+    "method": "scan",
+    "duration": "PT1M"
+   },
+   "metocean:standard_name": "ZDR",
+   "metocean:level": 90.0,
+   "metocean:format": "ODIM"
+  }
+ }
+}

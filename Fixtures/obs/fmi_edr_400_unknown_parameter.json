@@ -1,0 +1,5 @@
+{
+  "title" : "An error occurred",
+  "status" : 400,
+  "detail" : "Unknown parameter-name value(s) 'pr_pt10m_acc' for collection 'opendata', see the parameter_names of the collection metadata"
+}

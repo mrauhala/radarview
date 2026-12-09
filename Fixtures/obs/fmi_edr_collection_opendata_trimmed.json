@@ -1,0 +1,256 @@
+{
+ "id": "opendata",
+ "title": "Title for collection opendata",
+ "description": "Description for collection opendata",
+ "links": [
+  {
+   "href": "https://opendata.fmi.fi/edr/collections/opendata",
+   "hreflang": "en",
+   "rel": "self",
+   "type": "application/json"
+  },
+  {
+   "href": "https://en.ilmatieteenlaitos.fi/open-data-licence",
+   "hreflang": "en",
+   "rel": "license",
+   "type": "text/html"
+  }
+ ],
+ "output_formats": [
+  "CoverageJSON",
+  "GeoJSON"
+ ],
+ "keywords": [
+  "opendata"
+ ],
+ "crs": [
+  "OGC:CRS84"
+ ],
+ "data_queries": {
+  "area": {
+   "link": {
+    "title": "Area query",
+    "href": "https://opendata.fmi.fi/edr/collections/opendata/area",
+    "hreflang": "en",
+    "rel": "data",
+    "type": "application/vnd.cov+json",
+    "variables": {
+     "query_type": "area"
+    }
+   }
+  },
+  "radius": {
+   "link": {
+    "title": "Radius query",
+    "href": "https://opendata.fmi.fi/edr/collections/opendata/radius",
+    "hreflang": "en",
+    "rel": "data",
+    "type": "application/vnd.cov+json",
+    "variables": {
+     "query_type": "radius",
+     "within_units": [
+      "m",
+      "km",
+      "mi"
+     ]
+    }
+   }
+  }
+ },
+ "extent": {
+  "spatial": {
+   "crs": "OGC:CRS84",
+   "bbox": [
+    [
+     18,
+     59,
+     33,
+     70
+    ]
+   ]
+  },
+  "temporal": {
+   "interval": [
+    [
+     "2026-12-08T09:52:00Z",
+     "2026-12-09T09:52:00Z"
+    ]
+   ],
+   "trs": "Gregorian",
+   "values": [
+    "R144/2026-12-08T09:52:00Z/PT10M"
+   ]
+  }
+ },
+ "parameter_names": {
+  "p0_pt1m_avg": {
+   "id": "p0_pt1m_avg",
+   "description": "Pressure",
+   "label": "p0_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "p0_pt1m_avg"
+   },
+   "unit": {
+    "label": "hPa",
+    "symbol": "hPa"
+   }
+  },
+  "pa_pt1m_avg": {
+   "id": "pa_pt1m_avg",
+   "description": "Pressure (msl)",
+   "label": "pa_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "pa_pt1m_avg"
+   },
+   "unit": {
+    "label": "hPa",
+    "symbol": "hPa"
+   }
+  },
+  "pri_pt10m_avg": {
+   "id": "pri_pt10m_avg",
+   "description": "Precipitation intensity",
+   "label": "pri_pt10m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "pri_pt10m_avg"
+   },
+   "unit": {
+    "label": "mm/h",
+    "symbol": "mm/h"
+   }
+  },
+  "rh_pt10m_avg": {
+   "id": "rh_pt10m_avg",
+   "description": "Relative humidity",
+   "label": "rh_pt10m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "rh_pt10m_avg"
+   },
+   "unit": {
+    "label": "%",
+    "symbol": "%"
+   }
+  },
+  "rh_pt1m_avg": {
+   "id": "rh_pt1m_avg",
+   "description": "Relative humidity",
+   "label": "rh_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "rh_pt1m_avg"
+   },
+   "unit": {
+    "label": "%",
+    "symbol": "%"
+   }
+  },
+  "ta_pt10m_avg": {
+   "id": "ta_pt10m_avg",
+   "description": "Air temperature",
+   "label": "ta_pt10m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "ta_pt10m_avg"
+   },
+   "unit": {
+    "label": "degC",
+    "symbol": "degC"
+   }
+  },
+  "ta_pt1m_avg": {
+   "id": "ta_pt1m_avg",
+   "description": "Air temperature",
+   "label": "ta_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "ta_pt1m_avg"
+   },
+   "unit": {
+    "label": "degC",
+    "symbol": "degC"
+   }
+  },
+  "td_pt1m_avg": {
+   "id": "td_pt1m_avg",
+   "description": "Dew-point temperature",
+   "label": "td_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "td_pt1m_avg"
+   },
+   "unit": {
+    "label": "degC",
+    "symbol": "degC"
+   }
+  },
+  "vis_pt1m_avg": {
+   "id": "vis_pt1m_avg",
+   "description": "Horizontal visibility",
+   "label": "vis_pt1m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "vis_pt1m_avg"
+   },
+   "unit": {
+    "label": "m",
+    "symbol": "m"
+   }
+  },
+  "wd_pt10m_avg": {
+   "id": "wd_pt10m_avg",
+   "description": "Wind direction",
+   "label": "wd_pt10m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "wd_pt10m_avg"
+   },
+   "unit": {
+    "label": "deg",
+    "symbol": "deg"
+   }
+  },
+  "wg_pt10m_max": {
+   "id": "wg_pt10m_max",
+   "description": "Gust speed",
+   "label": "wg_pt10m_max",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "wg_pt10m_max"
+   },
+   "unit": {
+    "label": "m/s",
+    "symbol": "m/s"
+   }
+  },
+  "wg_pt1h_max": {
+   "id": "wg_pt1h_max",
+   "description": "Greatest gust speed",
+   "label": "wg_pt1h_max",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "wg_pt1h_max"
+   },
+   "unit": {
+    "label": "m/s",
+    "symbol": "m/s"
+   }
+  },
+  "ws_pt10m_avg": {
+   "id": "ws_pt10m_avg",
+   "description": "Wind speed",
+   "label": "ws_pt10m_avg",
+   "type": "Parameter",
+   "observedProperty": {
+    "label": "ws_pt10m_avg"
+   },
+   "unit": {
+    "label": "m/s",
+    "symbol": "m/s"
+   }
+  }
+ }
+}

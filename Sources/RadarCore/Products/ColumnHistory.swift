@@ -1,0 +1,231 @@
+import Foundation
+import RadarModel
+
+/// The history of a column: per volume and per sweep, a statistic (max or 90th percentile) of a quantity over the
+/// gates whose centres lie within a radius of a point, with the beam-centre height and position of the maximum.
+/// The time–height view of a growing cell: echo appearing aloft before it reaches the lowest beam marks a new
+/// updraft (`firstEchoAloft`).
+///
+/// Method (as the case-study script `column.py`, so its tables can be reproduced):
+/// - Gate centres: ray centre azimuth (measured azimuths when the file has them), bin centre slant range, ground
+///   distance and beam-centre height from the 4/3-earth model (`BeamGeometry`), height above sea level (antenna
+///   height added). A gate belongs to the column when its centre lies within `radius` of the point, measured in the
+///   radar's azimuthal-equidistant plane (within metres of the script's flat-earth 111.2 km/° rule at these scales).
+/// - Values: no echo (undetect) and no data are not values; the statistic is over the gates with a value. `max`
+///   also gives the gate's position, ground range and beam-centre height; `p90` is the 90th percentile.
+/// - Every PPI sweep is reported (birdbath scans excluded), with its gate length, Nyquist velocity and PRFs, so
+///   sweeps that share an elevation (FMI's 500 m long-range and 250 m short-range scans, a dual-PRF 0.7° added to
+///   some volumes only) are told apart: `sameElevationAs` names the earlier sweep of that elevation (±0.1°). The
+///   script kept only the first of them; tables built from different sweep types are not like with like.
+///
+/// Limits: the beam-centre height is not the height of the echo (the beam is about 1 km wide at 60 km); gaps
+/// between elevations are unsampled; the lowest beam rises with range (the cone of silence hides the column near
+/// the radar).
+public enum ColumnHistory {
+    public enum Statistic: String, Sendable, CaseIterable {
+        case max, p90
+    }
+
+    public struct Options: Sendable {
+        public var quantity: Quantity = .dbzh
+        public var statistic: Statistic = .max
+        public var beam: BeamGeometry = .standard
+        /// Ray i centred at (i + ½) · 360° / rays, as scripts that ignore ODIM `startazA`/`stopazA` assume, instead
+        /// of the sweep's measured azimuths. For comparing with such scripts; the measured azimuths are right.
+        public var nominalAzimuths = false
+        public init() {}
+    }
+
+    /// One sweep of one volume over the column.
+    public struct SweepSample: Sendable {
+        public var sweepIndex: Int
+        public var elevation: Double
+        /// Gate length (m), Nyquist velocity (m/s) and PRFs of the sweep.
+        public var gateLength: Double
+        public var nyquist: Double?
+        public var highPRF: Double?
+        public var lowPRF: Double?
+        public var startTime: Date?
+        /// Gates within the radius, those with a value, and those measured as no echo.
+        public var gates: Int
+        public var valueGates: Int
+        public var noEchoGates: Int
+        /// The statistic over the gates with a value (nil: no value in the column).
+        public var value: Double?
+        /// The largest value, its gate centre, beam-centre height (m MSL) and ground range from the radar (m).
+        public var maximum: Double?
+        public var maximumLocation: LatLon?
+        public var maximumHeight: Double?
+        public var maximumGroundRange: Double?
+        /// Beam-centre height (m MSL) at the point itself, and over the column's gates.
+        public var centreHeight: Double
+        public var heightRange: ClosedRange<Double>?
+        /// An earlier sweep of this volume at the same elevation (±0.1°), if any.
+        public var sameElevationAs: Int?
+    }
+
+    /// Samples of every PPI sweep carrying `options.quantity` (elevation order), within `radius` (m) of `centre`.
+    public static func sample(volume: RadarVolume, centre: LatLon, radius: Double, options: Options = Options()) -> [SweepSample] {
+        let site = LatLon(volume.site)
+        let c = site.planeCoordinates(of: centre)
+        let d = (c.x * c.x + c.y * c.y).squareRoot()
+        let centreAzimuth = atan2(c.x, c.y) * 180 / .pi
+        let order = volume.sweeps.indices.filter { volume.sweeps[$0].elevation < 88 && volume.sweeps[$0].moments[options.quantity] != nil }
+            .sorted { (volume.sweeps[$0].elevation, $0) < (volume.sweeps[$1].elevation, $1) }
+        var result: [SweepSample] = []
+        for s in order {
+            let sweep = volume.sweeps[s]
+            guard let moment = sweep.moments[options.quantity] else { continue }
+            let geometry = SweepGeometry(sweep)
+            let e = sweep.elevation
+            let groundOfCentre = d
+            let centreSlant = options.beam.slantRange(groundDistance: groundOfCentre, elevation: e) ?? groundOfCentre
+            var sample = SweepSample(
+                sweepIndex: s, elevation: e, gateLength: sweep.rangeStep, nyquist: sweep.nyquistVelocity, highPRF: sweep.highPRF,
+                lowPRF: sweep.lowPRF, startTime: sweep.startTime, gates: 0, valueGates: 0, noEchoGates: 0,
+                centreHeight: options.beam.heightAboveAntenna(range: centreSlant, elevation: e) + volume.site.height)
+            sample.sameElevationAs = result.first { abs($0.elevation - e) <= 0.1 }?.sweepIndex
+            // Bins whose ground distance can fall within the circle.
+            let rays = min(moment.plane.rays, geometry.azimuthCenter.count), bins = moment.plane.bins
+            let minGround = max(0, d - radius), maxGround = d + radius
+            let firstBin = max(0, options.beam.slantRange(groundDistance: minGround, elevation: e).flatMap { geometry.bin(slantRange: $0) } ?? 0)
+            let lastBin = min(bins - 1, options.beam.slantRange(groundDistance: maxGround, elevation: e)
+                .map { Int((($0 - geometry.rangeStart) / geometry.rangeStep).rounded(.up)) } ?? (bins - 1))
+            guard firstBin <= lastBin else {
+                result.append(sample)
+                continue
+            }
+            // Rays within the circle's angular half-width (all of them when the radar is inside or near it).
+            let halfWidth = d > radius ? asin(min(1, radius / d)) * 180 / .pi + geometry.typicalRayWidth : 180
+            var values: [Double] = []
+            var best: (value: Double, ray: Int, bin: Int)?
+            var lowest = Double.infinity, highest = -Double.infinity
+            for ray in 0..<rays {
+                let az = options.nominalAzimuths ? (Double(ray) + 0.5) * 360 / Double(rays) : geometry.azimuthCenter[ray]
+                var delta = abs(az - centreAzimuth).truncatingRemainder(dividingBy: 360)
+                if delta > 180 { delta = 360 - delta }
+                guard delta <= halfWidth else { continue }
+                let sinA = sin(az * .pi / 180), cosA = cos(az * .pi / 180)
+                for bin in firstBin...lastBin {
+                    let r = geometry.rangeCenter(bin: bin)
+                    let g = options.beam.groundDistance(range: r, elevation: e)
+                    let dx = g * sinA - c.x, dy = g * cosA - c.y
+                    guard dx * dx + dy * dy <= radius * radius else { continue }
+                    sample.gates += 1
+                    let h = options.beam.heightAboveAntenna(range: r, elevation: e) + volume.site.height
+                    lowest = min(lowest, h)
+                    highest = max(highest, h)
+                    let code = moment.plane[ray, bin]
+                    guard let v = moment.encoding.value(code) else {
+                        if code == MomentEncoding.undetectCode { sample.noEchoGates += 1 }
+                        continue
+                    }
+                    values.append(v)
+                    if v > (best?.value ?? -.infinity) { best = (v, ray, bin) }
+                }
+            }
+            if sample.gates > 0 { sample.heightRange = lowest...highest }
+            sample.valueGates = values.count
+            if let best {
+                let r = geometry.rangeCenter(bin: best.bin)
+                let g = options.beam.groundDistance(range: r, elevation: e)
+                // Where the gate was counted: the same azimuth convention as the selection above.
+                let az = options.nominalAzimuths ? (Double(best.ray) + 0.5) * 360 / Double(rays) : geometry.azimuthCenter[best.ray]
+                sample.maximum = best.value
+                sample.maximumGroundRange = g
+                sample.maximumHeight = options.beam.heightAboveAntenna(range: r, elevation: e) + volume.site.height
+                sample.maximumLocation = site.destination(azimuth: az, distance: g)
+                switch options.statistic {
+                case .max: sample.value = best.value
+                case .p90: sample.value = percentile(values, 0.9)
+                }
+            }
+            result.append(sample)
+        }
+        return result
+    }
+
+    /// The `p` quantile (0…1) by linear interpolation between order statistics.
+    public static func percentile(_ values: [Double], _ p: Double) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let x = p * Double(sorted.count - 1)
+        let i = Int(x.rounded(.down)), f = x - Double(i)
+        return i + 1 < sorted.count ? sorted[i] * (1 - f) + sorted[i + 1] * f : sorted[i]
+    }
+
+    // MARK: First echo aloft
+
+    /// One volume's column for `firstEchoAloft`: its time and the sampled sweeps.
+    public struct Column: Sendable {
+        public var time: Date
+        public var sweeps: [SweepSample]
+        public init(time: Date, sweeps: [SweepSample]) {
+            self.time = time
+            self.sweeps = sweeps
+        }
+    }
+
+    /// Echo that appeared aloft before it reached the lowest beam (a new updraft's first echo).
+    public struct FirstEchoAloft: Sendable {
+        /// The first volume with echo ≥ threshold aloft while the lowest beam had none, the height (m MSL, beam
+        /// centre at the point) and value of that echo, and the elevation that saw it.
+        public var time: Date
+        public var height: Double
+        public var value: Double
+        public var elevation: Double
+        /// The volume before it (echo aloft below the threshold then), when there is one.
+        public var previousTime: Date?
+        /// The lowest beam's value at `time` (nil: no echo there).
+        public var lowestBeamValueAtFirst: Double?
+        /// The first later volume whose lowest beam reached the threshold (nil: not within the columns given),
+        /// the lowest beam's height (m MSL) and value then, and the delay.
+        public var lowestBeamTime: Date?
+        public var lowestBeamHeight: Double?
+        public var lowestBeamValue: Double?
+        public var delay: TimeInterval? { lowestBeamTime.map { $0.timeIntervalSince(time) } }
+    }
+
+    /// Finds echo appearing aloft before the lowest beam: the first column (time order) in which a sweep whose
+    /// beam centre at the point is at least `minimumHeightAboveLowest` above the lowest beam's has a value ≥
+    /// `threshold`, while the lowest beam's value is below it, and the column before it (if any) had no such echo
+    /// aloft. Then the first later column whose lowest beam reaches `threshold`. The lowest beam is the lowest
+    /// elevation in each volume (its own height). Nil when echo was aloft already in the first column (it may have
+    /// started earlier), when it reached the lowest beam first or at the same time, or when nothing reached the threshold.
+    ///
+    /// `minimumContrast` (dB): the echo aloft must exceed the lowest beam's value then by at least this much (no echo
+    /// at the lowest beam always does). 15 dB separates a new updraft (echo aloft over a nearly empty low level) from
+    /// the advancing, tilted edge of an existing core, where the low beam lags only a little; 0 turns it off.
+    public static func firstEchoAloft(_ columns: [Column], threshold: Double, minimumHeightAboveLowest: Double = 2000,
+                                      minimumContrast: Double = 15) -> FirstEchoAloft? {
+        let ordered = columns.sorted { $0.time < $1.time }
+        func lowest(_ c: Column) -> SweepSample? { c.sweeps.min { ($0.elevation, $0.sweepIndex) < ($1.elevation, $1.sweepIndex) } }
+        func aloft(_ c: Column) -> SweepSample? {
+            guard let low = lowest(c) else { return nil }
+            return c.sweeps.filter { $0.centreHeight >= low.centreHeight + minimumHeightAboveLowest && ($0.value ?? -.infinity) >= threshold }
+                .min { $0.centreHeight < $1.centreHeight }
+        }
+        for (k, column) in ordered.enumerated() {
+            guard let low = lowest(column) else { continue }
+            let lowReached = (low.value ?? -.infinity) >= threshold
+            if lowReached { return nil }  // the lowest beam first (or both at once): not echo aloft first
+            guard let up = aloft(column) else { continue }
+            // Already aloft in the first column: it may have started before; not a first echo.
+            guard k > 0 else { return nil }
+            // Aloft only a little stronger than below: the edge of a core already there, not a new updraft.
+            if let v = low.value, (up.value ?? threshold) - v < minimumContrast { return nil }
+            var result = FirstEchoAloft(time: column.time, height: up.centreHeight, value: up.value ?? threshold,
+                                        elevation: up.elevation, previousTime: ordered[k - 1].time, lowestBeamValueAtFirst: low.value)
+            for later in ordered[(k + 1)...] {
+                if let l = lowest(later), let v = l.value, v >= threshold {
+                    result.lowestBeamTime = later.time
+                    result.lowestBeamHeight = l.centreHeight
+                    result.lowestBeamValue = v
+                    break
+                }
+            }
+            return result
+        }
+        return nil
+    }
+}

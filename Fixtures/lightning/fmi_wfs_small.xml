@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<wfs:FeatureCollection
+  timeStamp="2026-12-09T09:44:19Z"
+  numberMatched="1"
+  numberReturned="1"
+  xmlns:wfs="http://www.opengis.net/wfs/2.0"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:om="http://www.opengis.net/om/2.0"
+  xmlns:ompr="http://inspire.ec.europa.eu/schemas/ompr/3.0"
+  xmlns:omso="http://inspire.ec.europa.eu/schemas/omso/3.0"
+  xmlns:gml="http://www.opengis.net/gml/3.2"
+  xmlns:gmd="http://www.isotc211.org/2005/gmd"
+  xmlns:gco="http://www.isotc211.org/2005/gco"
+  xmlns:swe="http://www.opengis.net/swe/2.0"
+  xmlns:gmlcov="http://www.opengis.net/gmlcov/1.0"
+  xmlns:sam="http://www.opengis.net/sampling/2.0"
+  xmlns:sams="http://www.opengis.net/samplingSpatial/2.0"
+  xmlns:target="http://xml.fmi.fi/namespace/om/atmosphericfeatures/1.1">
+
+  <wfs:member>
+    <omso:GridSeriesObservation gml:id="WFS-urOySRAf9YFgESn9QiQ7DJBLwb2JTowsIWbbpdOt.Lnl5dsPTTv3c3TrZpz6Om7TuzunW3rs6aeG_Tu6Y9_bLyw58sLSxZc.ndU07ctqr.FQweLr4TWxb.u7Jp3Z4W_xgVyPwvQoXG6BaBOQBSOB6Fa9GboAPQrXo3C9TkAxsfLnWpFoU47p00ZNXDOy7slTTty2qv4VDB8qwhN7bl6Zd9DDyw7cvTLy51sbeuzpp4bNOPT081scMuHXfx9eXLLu6VvY9m_rkv6d2TTjw9N_KtrLs2aeHPLf24dW_k3OfTfyy5OPXLy839OSuELNt0unW_Fzy8u2Hpp37ubp1s059HTdp3Z3Trb12dNPDfp3dMe_tl5Yc.VodNO3La37stY1WpDA">
+           <om:phenomenonTime>
+        <gml:TimePeriod gml:id="time1-1">
+          <gml:beginPosition>2026-08-16T13:30:00Z</gml:beginPosition>
+          <gml:endPosition>2026-08-16T13:45:00Z</gml:endPosition>
+        </gml:TimePeriod>
+      </om:phenomenonTime>
+      <om:resultTime>
+        <gml:TimeInstant gml:id="time-1-1">
+          <gml:timePosition>2026-08-16T13:45:00Z</gml:timePosition>
+        </gml:TimeInstant>
+      </om:resultTime>
+
+     <om:procedure xlink:href="http://xml.fmi.fi/inspire/process/lightning"/>
+     <om:observedProperty  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=multiplicity,peak_current,cloud_indicator,ellipse_major&amp;language=eng"/>
+                 <om:featureOfInterest>
+                <sams:SF_SpatialSamplingFeature gml:id="enn-s-1-">
+          <sam:sampledFeature>
+                   <target:SurfaceWeatherTargetArea gml:id="area-1">
+                        <target:geometry>
+                            <gml:Polygon gml:id="polygon-1" srsName="http://www.opengis.net/def/crs/EPSG/0/4258" srsDimension="2">
+                                <gml:exterior>
+                                    <gml:LinearRing>
+                                        <gml:coordinates>
+                                            61.25 23.18
+                                            61.48 23.18
+                                            61.48 23.64
+                                            61.25 23.64
+                                            61.25 23.18
+                                        </gml:coordinates>
+                                    </gml:LinearRing>
+                                </gml:exterior>
+                            </gml:Polygon>
+                        </target:geometry>
+                        <target:observableProperty  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=multiplicity,peak_current,cloud_indicator,ellipse_major&amp;language=eng"/>
+                    </target:SurfaceWeatherTargetArea>
+ 	   	</sam:sampledFeature>
+                <sams:shape />
+            </sams:SF_SpatialSamplingFeature>
+        </om:featureOfInterest>
+
+
+           <om:result>
+        <gmlcov:MultiPointCoverage gml:id="mpcv1-1">
+          <gml:domainSet>
+            <gmlcov:SimpleMultiPoint gml:id="mp1-1" srsName="http://xml.fmi.fi/gml/crs/compoundCRS.php?crs=4258&amp;time=unixtime" srsDimension="3">
+              <gmlcov:positions>
+61.37910 23.44250 1786887061
+61.39230 23.39460 1786887062
+61.33350 23.44180 1786887073
+61.30730 23.56760 1786887073
+61.30440 23.44760 1786887073
+61.29300 23.54720 1786887073
+61.39410 23.42950 1786887142
+61.40830 23.37560 1786887142
+61.43950 23.31570 1786887142
+61.36260 23.43650 1786887248
+61.42260 23.32590 1786887350
+61.42140 23.32200 1786887351
+                </gmlcov:positions>
+            </gmlcov:SimpleMultiPoint>
+          </gml:domainSet>
+          <gml:rangeSet>
+            <gml:DataBlock>
+              <gml:rangeParameters/>
+              <gml:doubleOrNilReasonTupleList>
+2 -2 0 3.4
+0 -6 0 0.5
+1 -6 1 5.2
+1 -1 1 4.1
+1 -2 1 2.6
+1 2 1 2.6
+1 3 1 3
+1 6 1 0.6
+1 -6 0 1.3
+1 -2 0 3.5
+0 -13 0 0.4
+0 -13 0 0.3
+                </gml:doubleOrNilReasonTupleList>
+            </gml:DataBlock>
+          </gml:rangeSet>
+          <gml:coverageFunction>
+            <gml:CoverageMappingRule>
+              <gml:ruleDefinition>Linear</gml:ruleDefinition>
+            </gml:CoverageMappingRule>
+          </gml:coverageFunction>
+          <gmlcov:rangeType>
+            <swe:DataRecord>
+              <swe:field name="multiplicity"  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=multiplicity&amp;language=eng"/>
+              <swe:field name="peak_current"  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=peak_current&amp;language=eng"/>
+              <swe:field name="cloud_indicator"  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=cloud_indicator&amp;language=eng"/>
+              <swe:field name="ellipse_major"  xlink:href="https://opendata.fmi.fi/meta?observableProperty=forecast&amp;param=ellipse_major&amp;language=eng"/>
+              </swe:DataRecord>
+          </gmlcov:rangeType>
+        </gmlcov:MultiPointCoverage>
+      </om:result>
+
+    </omso:GridSeriesObservation>
+  </wfs:member>
+</wfs:FeatureCollection>
