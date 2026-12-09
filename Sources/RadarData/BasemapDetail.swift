@@ -388,6 +388,13 @@ public struct BasemapDetail: Sendable {
                 guard columns > 0, rows > 0, columns <= 1 << 16, rows <= 1 << 16 else {
                     throw RadarDataError.basemap(reason: "level \(index): bad grid \(columns)×\(rows)")
                 }
+                let origin = (lon: Double(try reader.f32(e + 16)), lat: Double(try reader.f32(e + 20)))
+                let tile = (width: Double(try reader.f32(e + 24)), height: Double(try reader.f32(e + 28)))
+                // Tile sizes divide view extents into tile numbers: a zero, tiny or non-finite size would trap there.
+                guard origin.lon.isFinite, origin.lat.isFinite, tile.width.isFinite, tile.height.isFinite,
+                      tile.width >= 1e-6, tile.height >= 1e-6 else {
+                    throw RadarDataError.basemap(reason: "level \(index): bad tile geometry")
+                }
                 // The whole tile table must be inside the file; each record is checked when it is read.
                 _ = try reader.span(tableOffset, count: columns * rows, stride: 16)
                 var level = Level(

@@ -253,7 +253,8 @@ extension FMILightningParser.Member {
                 let v = values[k * width + index]
                 return v.isFinite ? v : nil
             }
-            let multiplicity = value(iMult).map { Int($0.rounded()) }
+            // From the network: a multiplicity outside 0…1000 (or 1e20) is missing, not a trap in Int(_:).
+            let multiplicity = value(iMult).flatMap { $0 >= 0 && $0 <= 1000 ? Int(exactly: $0.rounded()) : nil }
             strokes.append(LightningStroke(time: Date(timeIntervalSince1970: time), latitude: lat, longitude: lon,
                                            peakCurrent: value(iCurrent), multiplicity: multiplicity,
                                            isCloudToGround: value(iCloud).map { $0.rounded() == 0 } ?? false,

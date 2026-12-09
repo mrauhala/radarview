@@ -140,6 +140,11 @@ extension ViewerModel {
 
     /// The credits of what the map overlays show (exported images add them to their credit line).
     var overlayCredits: [String] {
+        lightningCredits + environmentCredits
+    }
+
+    /// The lightning overlay's credit while it is shown with data.
+    var lightningCredits: [String] {
         guard lightning.shown, let data = lightning.data, data.coverage.hasData else { return [] }
         return [data.attribution]
     }
@@ -273,9 +278,14 @@ extension ViewerModel {
         notify([.scene, .info])
     }
 
-    /// Waits for the fetch in flight, if any (renders that must include the strokes).
+    /// Waits for the fetch in flight, if any (renders that must include the strokes). Polled rather than awaited, so a
+    /// caller that is cancelled (a revoked MCP call) returns at once instead of waiting out a slow fetch; every end
+    /// of a fetch clears or replaces `lightning.task`.
     func lightningSettled() async {
-        await lightning.task?.value
+        guard let task = lightning.task else { return }
+        while lightning.task == task, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     /// The layer viewport `i` draws (plan views; nil while the overlay is off).

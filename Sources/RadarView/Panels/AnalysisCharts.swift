@@ -93,7 +93,7 @@ enum AnalysisCharts {
 
     static func drawCellTable(_ ctx: CGContext, rect: CGRect, rows: [CellRow], selected: Int?) {
         fill(ctx, rect, background)
-        label(ctx, "Cells, most severe first (\(rows.count))", at: CGPoint(x: rect.minX + 8, y: rect.minY + 10), size: 11, bold: true)
+        label(ctx, "Cells by VIL, " + CellSegmentation.rankingTieBreaks + " (\(rows.count))", at: CGPoint(x: rect.minX + 8, y: rect.minY + 10), size: 11, bold: true)
         var x = rect.minX + 6
         var positions: [CGFloat] = []
         for c in CellPanel.columns {
@@ -247,16 +247,19 @@ enum AnalysisCharts {
         func hp(_ w: WindVector) -> CGPoint { CGPoint(x: c.x + CGFloat(w.u) * scale, y: c.y - CGFloat(w.v) * scale) }
         ctx.setStrokeColor(grid)
         ctx.setLineWidth(1)
+        let levels = profile.levels.filter { $0.height - siteHeight <= 12_000 }
+        // Ring labels on the diagonal the trace and the storm motion leave clear.
+        let (sx, sy) = ringLabelQuadrant(levels.map(\.wind), motion: motion)
         var ring = 10.0
         while ring <= maxSpeed {
             let r = CGFloat(ring) * scale
             ctx.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-            label(ctx, "\(Int(ring))", at: CGPoint(x: c.x + r * 0.707 + 2, y: c.y - r * 0.707), size: 8, color: dim)
+            label(ctx, "\(Int(ring))", at: CGPoint(x: c.x + sx * (r * 0.707 + 2), y: c.y - sy * r * 0.707), size: 8, color: dim,
+                  align: sx > 0 ? 0 : 1)
             ring += 10
         }
         stroke(ctx, [CGPoint(x: box.minX, y: c.y), CGPoint(x: box.maxX, y: c.y)], frame, width: 1)
         stroke(ctx, [CGPoint(x: c.x, y: box.minY), CGPoint(x: c.x, y: box.maxY)], frame, width: 1)
-        let levels = profile.levels.filter { $0.height - siteHeight <= 12_000 }
         for (a, b) in zip(levels, levels.dropFirst()) {
             stroke(ctx, [hp(a.wind), hp(b.wind)], heightColor(a.height - siteHeight), width: 2)
         }
@@ -299,6 +302,14 @@ enum AnalysisCharts {
             if entry.time == current {
                 fill(ctx, CGRect(x: x - dx / 2, y: th.minY, width: dx, height: th.height), CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06))
             }
+            // Where this volume's scan stops (its highest sweep at the VAD's outer range): a column ending there is
+            // the scan strategy, not the wind.
+            if let scanTop = entry.profile.scanTop, scanTop - siteHeight < top {
+                let sy = y(scanTop - siteHeight)
+                ctx.setLineDash(phase: 0, lengths: [3, 2])
+                stroke(ctx, [CGPoint(x: x - dx * 0.4, y: sy), CGPoint(x: x + dx * 0.4, y: sy)], dim, width: 1)
+                ctx.setLineDash(phase: 0, lengths: [])
+            }
             var lastY = CGFloat.infinity
             for l in entry.profile.levels where l.height - siteHeight >= 0 && l.height - siteHeight <= top {
                 let py = y(l.height - siteHeight)
@@ -313,6 +324,21 @@ enum AnalysisCharts {
                   color: dim, align: 0.5)
         }
         label(ctx, "time–height (barbs: knots, pennant 50, barb 10)", at: CGPoint(x: th.minX, y: th.maxY + 24), size: 9, color: dim)
+        // The key to the dashes, above the plot's right end (the line below is full).
+        if shown.contains(where: { ($0.profile.scanTop ?? .infinity) - siteHeight < top }) {
+            label(ctx, "┄ top of the scan", at: CGPoint(x: th.maxX, y: th.minY - 8), size: 8.5, color: dim, align: 1)
+        }
+    }
+
+    /// The hodograph quadrant for the ring labels, as signs of (u, v): the one with the fewest trace points, never the
+    /// storm motion's; north-east when free (ties: NE, NW, SE, SW).
+    static func ringLabelQuadrant(_ winds: [WindVector], motion: WindVector?) -> (CGFloat, CGFloat) {
+        let quadrants: [(CGFloat, CGFloat)] = [(1, 1), (-1, 1), (1, -1), (-1, -1)]
+        func inside(_ w: WindVector, _ q: (CGFloat, CGFloat)) -> Bool { CGFloat(w.u) * q.0 >= 0 && CGFloat(w.v) * q.1 >= 0 }
+        let scored = quadrants.map { q in
+            (q, winds.filter { inside($0, q) }.count + (motion.map { inside($0, q) ? 1000 : 0 } ?? 0))
+        }
+        return scored.min { $0.1 < $1.1 }?.0 ?? (1, 1)
     }
 
     /// A wind barb: the staff points to where the wind comes from; pennant 50 kt, barb 10 kt, half barb 5 kt.

@@ -18,6 +18,10 @@ import RadarModel
 ///   some volumes only) are told apart: `sameElevationAs` names the earlier sweep of that elevation (±0.1°). The
 ///   script kept only the first of them; tables built from different sweep types are not like with like.
 ///
+/// - A terrain-following sweep (DWD's precipitation scan, `Sweep.isTerrainFollowing`) is sampled like any other,
+///   but each gate's ground distance and height use its own ray's measured elevation (`Sweep.rayElevation`), and
+///   `elevation` is the one of the ray over the point: the declared elevation is only a placeholder there.
+///
 /// Limits: the beam-centre height is not the height of the echo (the beam is about 1 km wide at 60 km); gaps
 /// between elevations are unsampled; the lowest beam rises with range (the cone of silence hides the column near
 /// the radar).
@@ -39,6 +43,7 @@ public enum ColumnHistory {
     /// One sweep of one volume over the column.
     public struct SweepSample: Sendable {
         public var sweepIndex: Int
+        /// Degrees: the sweep's elevation; on a terrain-following sweep, the measured elevation of the ray over the point.
         public var elevation: Double
         /// Gate length (m), Nyquist velocity (m/s) and PRFs of the sweep.
         public var gateLength: Double
@@ -77,7 +82,14 @@ public enum ColumnHistory {
             let sweep = volume.sweeps[s]
             guard let moment = sweep.moments[options.quantity] else { continue }
             let geometry = SweepGeometry(sweep)
-            let e = sweep.elevation
+            // A terrain-following sweep (DWD's precipitation scan) changes elevation with azimuth: its declared
+            // elevation is a placeholder, so every gate's height comes from its own ray's measured elevation.
+            let terrainFollowing = sweep.isTerrainFollowing
+            func elevation(ray: Int?) -> Double {
+                guard terrainFollowing, let ray else { return sweep.elevation }
+                return sweep.rayElevation(ray)
+            }
+            let e = elevation(ray: geometry.ray(azimuth: centreAzimuth))
             let groundOfCentre = d
             let centreSlant = options.beam.slantRange(groundDistance: groundOfCentre, elevation: e) ?? groundOfCentre
             var sample = SweepSample(
@@ -85,13 +97,17 @@ public enum ColumnHistory {
                 lowPRF: sweep.lowPRF, startTime: sweep.startTime, gates: 0, valueGates: 0, noEchoGates: 0,
                 centreHeight: options.beam.heightAboveAntenna(range: centreSlant, elevation: e) + volume.site.height)
             sample.sameElevationAs = result.first { abs($0.elevation - e) <= 0.1 }?.sweepIndex
-            // Bins whose ground distance can fall within the circle.
+            // Bins whose ground distance can fall within the circle (per ray on a terrain-following sweep).
             let rays = min(moment.plane.rays, geometry.azimuthCenter.count), bins = moment.plane.bins
             let minGround = max(0, d - radius), maxGround = d + radius
-            let firstBin = max(0, options.beam.slantRange(groundDistance: minGround, elevation: e).flatMap { geometry.bin(slantRange: $0) } ?? 0)
-            let lastBin = min(bins - 1, options.beam.slantRange(groundDistance: maxGround, elevation: e)
-                .map { Int((($0 - geometry.rangeStart) / geometry.rangeStep).rounded(.up)) } ?? (bins - 1))
-            guard firstBin <= lastBin else {
+            func binWindow(_ e: Double) -> ClosedRange<Int>? {
+                let firstBin = max(0, options.beam.slantRange(groundDistance: minGround, elevation: e).flatMap { geometry.bin(slantRange: $0) } ?? 0)
+                let lastBin = min(bins - 1, options.beam.slantRange(groundDistance: maxGround, elevation: e)
+                    .map { Int((($0 - geometry.rangeStart) / geometry.rangeStep).rounded(.up)) } ?? (bins - 1))
+                return firstBin <= lastBin ? firstBin...lastBin : nil
+            }
+            let sweepWindow = binWindow(e)
+            guard terrainFollowing || sweepWindow != nil else {
                 result.append(sample)
                 continue
             }
@@ -105,14 +121,16 @@ public enum ColumnHistory {
                 var delta = abs(az - centreAzimuth).truncatingRemainder(dividingBy: 360)
                 if delta > 180 { delta = 360 - delta }
                 guard delta <= halfWidth else { continue }
+                let er = elevation(ray: ray)
+                guard let window = terrainFollowing ? binWindow(er) : sweepWindow else { continue }
                 let sinA = sin(az * .pi / 180), cosA = cos(az * .pi / 180)
-                for bin in firstBin...lastBin {
+                for bin in window {
                     let r = geometry.rangeCenter(bin: bin)
-                    let g = options.beam.groundDistance(range: r, elevation: e)
+                    let g = options.beam.groundDistance(range: r, elevation: er)
                     let dx = g * sinA - c.x, dy = g * cosA - c.y
                     guard dx * dx + dy * dy <= radius * radius else { continue }
                     sample.gates += 1
-                    let h = options.beam.heightAboveAntenna(range: r, elevation: e) + volume.site.height
+                    let h = options.beam.heightAboveAntenna(range: r, elevation: er) + volume.site.height
                     lowest = min(lowest, h)
                     highest = max(highest, h)
                     let code = moment.plane[ray, bin]
@@ -128,12 +146,13 @@ public enum ColumnHistory {
             sample.valueGates = values.count
             if let best {
                 let r = geometry.rangeCenter(bin: best.bin)
-                let g = options.beam.groundDistance(range: r, elevation: e)
+                let er = elevation(ray: best.ray)
+                let g = options.beam.groundDistance(range: r, elevation: er)
                 // Where the gate was counted: the same azimuth convention as the selection above.
                 let az = options.nominalAzimuths ? (Double(best.ray) + 0.5) * 360 / Double(rays) : geometry.azimuthCenter[best.ray]
                 sample.maximum = best.value
                 sample.maximumGroundRange = g
-                sample.maximumHeight = options.beam.heightAboveAntenna(range: r, elevation: e) + volume.site.height
+                sample.maximumHeight = options.beam.heightAboveAntenna(range: r, elevation: er) + volume.site.height
                 sample.maximumLocation = site.destination(azimuth: az, distance: g)
                 switch options.statistic {
                 case .max: sample.value = best.value
@@ -184,6 +203,9 @@ public enum ColumnHistory {
         public var lowestBeamHeight: Double?
         public var lowestBeamValue: Double?
         public var delay: TimeInterval? { lowestBeamTime.map { $0.timeIntervalSince(time) } }
+        /// The sweep that saw the first echo, and the column's largest value in each of the next volumes.
+        public var sweepIndex: Int = -1
+        public var laterMaxima: [Double] = []
     }
 
     /// Finds echo appearing aloft before the lowest beam: the first column (time order) in which a sweep whose
@@ -196,8 +218,12 @@ public enum ColumnHistory {
     /// `minimumContrast` (dB): the echo aloft must exceed the lowest beam's value then by at least this much (no echo
     /// at the lowest beam always does). 15 dB separates a new updraft (echo aloft over a nearly empty low level) from
     /// the advancing, tilted edge of an existing core, where the low beam lags only a little; 0 turns it off.
+    ///
+    /// `minimumGrowth` (dB, 0 = off): the echo must grow over the next two volumes: the column's largest value does
+    /// not fall in the next volume and is at least this much above the first echo's in one of the next two (a
+    /// passing fragment or a sidelobe does not grow). Without a later volume there is no finding.
     public static func firstEchoAloft(_ columns: [Column], threshold: Double, minimumHeightAboveLowest: Double = 2000,
-                                      minimumContrast: Double = 15) -> FirstEchoAloft? {
+                                      minimumContrast: Double = 15, minimumGrowth: Double = 0) -> FirstEchoAloft? {
         let ordered = columns.sorted { $0.time < $1.time }
         func lowest(_ c: Column) -> SweepSample? { c.sweeps.min { ($0.elevation, $0.sweepIndex) < ($1.elevation, $1.sweepIndex) } }
         func aloft(_ c: Column) -> SweepSample? {
@@ -216,6 +242,13 @@ public enum ColumnHistory {
             if let v = low.value, (up.value ?? threshold) - v < minimumContrast { return nil }
             var result = FirstEchoAloft(time: column.time, height: up.centreHeight, value: up.value ?? threshold,
                                         elevation: up.elevation, previousTime: ordered[k - 1].time, lowestBeamValueAtFirst: low.value)
+            result.sweepIndex = up.sweepIndex
+            result.laterMaxima = ordered[(k + 1)...].prefix(2).map { c in c.sweeps.compactMap(\.value).max() ?? -.infinity }
+            if minimumGrowth > 0 {
+                let start = column.sweeps.compactMap(\.value).max() ?? result.value
+                guard let next = result.laterMaxima.first, next >= start,
+                      result.laterMaxima.contains(where: { $0 >= start + minimumGrowth }) else { return nil }
+            }
             for later in ordered[(k + 1)...] {
                 if let l = lowest(later), let v = l.value, v >= threshold {
                     result.lowestBeamTime = later.time

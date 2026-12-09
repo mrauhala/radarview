@@ -102,9 +102,11 @@ extension Renderer {
             return nil   // rings around one radar of several would mislead
         } else if let layer = viewport.layers.first, let sweep = layer.sweep {
             let site = layer.volume.volume.site
+            // A terrain-following sweep has no one height per ring (its elevation varies with azimuth): range only.
             key = RangeRingGeometry.Key(latitude: site.latitude, longitude: site.longitude, antennaHeight: site.height,
                                         elevation: sweep.elevation, maxRange: sweep.maxRange,
-                                        spacing: RangeRingGeometry.spacing(forViewExtent: extent))
+                                        spacing: RangeRingGeometry.spacing(forViewExtent: extent),
+                                        showsHeight: !sweep.isTerrainFollowing)
         } else if let layer = viewport.volumeLayers.first {
             // CAPPI / MAX: ground range from the radar, no beam height.
             let volume = layer.volume.volume

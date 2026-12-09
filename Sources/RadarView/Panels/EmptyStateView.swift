@@ -15,7 +15,7 @@ final class EmptyStateView: NSView {
         detail.font = .systemFont(ofSize: 12)
         detail.textColor = .secondaryLabelColor
         detail.alignment = .center
-        let hint = NSTextField(labelWithString: "or drop ODIM HDF5 files (.h5) here")
+        let hint = NSTextField(labelWithString: "or drop ODIM HDF5 (.h5) or NEXRAD Level II files here")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         loadLatestButton.keyEquivalent = "\r"

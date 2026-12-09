@@ -499,7 +499,10 @@ actor TileChunkCache<Item: Codable & Sendable> {
         let k = key(tile, chunk, variant)
         if let entry = memory[k] {
             if entry.isFinal || now.timeIntervalSince(entry.stored) < liveTTL { return entry.items }
+            // Expired: out of the eviction order too, or the refetched entry would be listed twice and evicted at
+            // the older position.
             memory[k] = nil
+            order.removeAll { $0 == k }
         }
         guard chunk.end <= now.addingTimeInterval(-finalAge), let url = fileURL(tile: tile, chunk: chunk, variant: variant),
               let items = await Self.read(url) else { return nil }
@@ -522,6 +525,9 @@ actor TileChunkCache<Item: Codable & Sendable> {
             order.removeFirst(drop)
         }
     }
+
+    /// Entries in memory and in the eviction order (always equal; tests).
+    var memoryCounts: (entries: Int, order: Int) { (memory.count, order.count) }
 
     private struct File: Codable {
         var version: Int

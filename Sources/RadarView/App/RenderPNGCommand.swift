@@ -74,12 +74,15 @@ enum RenderPNGCommand {
                let nearest = model.timeline.min(by: { abs($0.time.timeIntervalSince(t)) < abs($1.time.timeIntervalSince(t)) }) {
                 model.showVolume(key: nearest.key)
             }
+            // The environment first (synchronously): the analysis takes its freezing level, motions and first guess.
+            applyEnvironmentOptions(options, model: model)
             // Derived moments of every volume (in the window this runs in the background, the shown volume first).
             let analysisTime = applyAnalysisOptions(options, model: model)
             guard let volume = model.current?.volume ?? newest else { return 1 }
             printSummary(volume)
             printRadars(model)
             printAnalysis(model, wall: analysisTime)
+            if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model) }
 
             let focus = min(options.focus, model.viewports.count) - 1
             model.focus(focus)
@@ -103,6 +106,10 @@ enum RenderPNGCommand {
             }
             if options.smoothing { model.toggleSmoothing() }
             if let preset = options.rangePreset { model.applyRangePreset(preset) }
+            if !options.colourRanges.isEmpty {
+                for (quantity, range) in options.colourRanges { model.rangeOverrides[ScaleGroup(quantity)] = range }
+                model.rebuildDerived()
+            }
             func applyZoom() {
                 guard let km = options.zoomKilometres else { return }
                 let site = options.centre ?? GeoPoint(latitude: volume.site.latitude, longitude: volume.site.longitude)
@@ -128,9 +135,8 @@ enum RenderPNGCommand {
             }
             model.interacting = false
             var scene = model.makeScene()
-            scene.credit = Basemap.attribution
             scene.credit = ExportCredit.make(data: model.current?.attribution, width: Double(options.size.x), scale: options.scale,
-                                             overlays: model.overlayCredits)  // MARK: Live (M4)
+                                             overlays: model.overlayCredits, mapCredit: model.mapCredit())  // MARK: Live (M4)
             renderer.loadBasemapDetail(for: scene)
             let t3 = ContinuousClock.now
             let image = try renderer.renderImage(scene, width: options.size.x, height: options.size.y)
@@ -145,7 +151,9 @@ enum RenderPNGCommand {
             }
             for (i, d) in model.derived.enumerated() {
                 var line = "\(viewportLetter(i)): \(d.title.trimmingCharacters(in: .whitespaces))"
-                if let scale = d.scale { line += " — \(scale.name), \(scale.range.lowerBound)…\(scale.range.upperBound) \(scale.units)" }
+                if let scale = d.scale {
+                    line += " — \(scale.name), \(Self.number(scale.range.lowerBound))…\(Self.number(scale.range.upperBound)) \(scale.units)"
+                }
                 if let message = d.message { line += " — \(message)" }
                 print(line)
             }
@@ -508,8 +516,13 @@ enum RenderPNGCommand {
             case "shear-mask=on": settings.shearMask = .on
             case "shear-mask=off": settings.shearMask = .off
             case "shear-mask=auto": settings.shearMask = .automatic
+            case "dealias-first-guess=off": settings.dealiasFirstGuess = .off
+            case "dealias-first-guess=fallback": settings.dealiasFirstGuess = .fallback
+            case "dealias-first-guess=override": settings.dealiasFirstGuess = .override
             default:
-                if item.hasPrefix("freezing-level="), let h = Double(item.dropFirst(15)) { model.analysis.userFreezingLevel = h }
+                if item.hasPrefix("freezing-level="), let h = CommandLineOptions.freezingLevelMetres(String(item.dropFirst(15))) {
+                    model.analysis.userFreezingLevel = h
+                }
             }
         }
         model.analysis.settings = settings
@@ -541,6 +554,9 @@ enum RenderPNGCommand {
         if let current = model.current, let a = model.analysis.analysis(current.key) {
             print("storm motion: \(a.motionTitle)")
             for line in model.dealiasDetails(current.key) { print("  " + line) }
+            if model.environment.cases.isEmpty == false || model.analysis.userFreezingLevel != nil {
+                for line in model.freezingLevelLines(current.key) { print("  " + line) }
+            }
         }
         if let cells = model.analysis.cells {
             print(String(format: "cells ≥ %.0f dBZ%@: %d frames (%d segmented in %.0f ms), %d tracks (tracking %.1f ms)%@",
@@ -559,7 +575,8 @@ enum RenderPNGCommand {
         }
         if model.analysis.cellsWanted {
             let rows = model.cellRows()
-            print("cells now (most severe first): id  rank  maxZ  Zht km  ET45 km  VIL  VILD  POH  Vrot  motion  centroid")
+            print("cells now (by VIL, " + CellSegmentation.rankingTieBreaks + "): id  rank  maxZ  Zht km  ET45 km  VIL  VILD  POH  Vrot  motion  centroid"
+                  + "  (ET45: beam top; POH, VILD: " + ColumnProducts.hailEchoTopReferenceShort + ")")
             for r in rows.prefix(10) {
                 print("  " + CellPanel.columns.map { CellPanel.text($0.id, r).trimmingCharacters(in: .whitespaces) }.joined(separator: "  ")
                       + String(format: "  %.3f,%.3f", r.centroid.latitude, r.centroid.longitude))
@@ -638,10 +655,15 @@ enum RenderPNGCommand {
         }
         if let url = options.dealiasPanel {
             let key = model.viewports[safe: model.focused]?.volumeKey ?? model.current?.key
-            let lines = model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key)]
+            let lines = model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key),
+                                                     "POH and VILD from the " + ColumnProducts.hailEchoTopReferenceShort + "; ET45 is the beam top"]
             try AnalysisCharts.writeImage(size: CGSize(width: 780, height: 34 + 15 * CGFloat(lines.count)), to: url) { ctx, rect in
                 AnalysisCharts.drawTextLines(ctx, rect: rect, lines: lines)
             }
+            print(url.path)
+        }
+        if let url = options.environmentPanel {
+            try writeEnvironmentPanel(model, to: url)
             print(url.path)
         }
         if let url = options.qvpPanel, let current = model.current {
@@ -676,6 +698,18 @@ enum RenderPNGCommand {
 
     static func printError(_ message: String) {
         FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+
+    /// A number for the log without floating-point noise: at most two decimals, trailing zeros dropped
+    /// (−7.59525 → −7.6 for |v| ≥ 5; 0.2 stays 0.2; 75.0 → 75).
+    static func number(_ v: Double) -> String {
+        guard v.isFinite else { return "\(v)" }
+        var text = String(format: abs(v) >= 5 ? "%.1f" : "%.2f", v)
+        if text.contains(".") {
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+        }
+        return text == "-0" ? "0" : text
     }
 }
 

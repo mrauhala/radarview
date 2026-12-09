@@ -59,20 +59,22 @@ struct RobustnessTests {
         }
     }
 
+    /// A corrupt chunk costs its moment, not the file (deliberate change: it used to fail the whole file), and the
+    /// sweep records which dataset and why, for the data-quality notes.
     @Test(.enabled(if: Fixtures.hasORD, Fixtures.missing))
-    func corruptChunkThrowsWithPath() throws {
+    func corruptChunkCostsItsMomentAndIsRecordedWithPath() throws {
         let source = try Fixtures.ord("2026_12_08_FR_frabb_SCAN")
         let chunk = try HDF5ReferenceReader.firstChunk(url: source, path: "/dataset1/data2/data")
+        let intact = try ODIMReader.read(url: source)
         var data = try Data(contentsOf: source)
         let middle = Int(chunk.address) + Int(chunk.size) / 2
         for i in middle..<(middle + 64) { data[i] ^= 0x5A }
-        do {
-            _ = try ODIMReader.read(data: data)
-            Issue.record("corrupt chunk was not detected")
-        } catch let error as ODIMError {
-            #expect(error.description.contains("/dataset1/data2/data"), "\(error)")
-            guard case .corruptData = error else { Issue.record("unexpected error \(error)"); return }
-        }
+        let volume = try ODIMReader.read(data: data)
+        let sweep = try #require(volume.sweeps.first)
+        let note = try #require(sweep.attributes[ODIMReader.undecodableAttribute], "corrupt chunk was not detected")
+        #expect(note.contains("/dataset1/data2/data"), "\(note)")
+        #expect(sweep.moments.count == intact.sweeps[0].moments.count - 1)
+        #expect(intact.sweeps[0].attributes[ODIMReader.undecodableAttribute] == nil)
     }
 
     /// A sweep holding two datasets with the same quantity keeps the first (numeric dataN order) and

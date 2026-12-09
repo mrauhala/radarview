@@ -115,6 +115,10 @@ public enum ODIMReader {
 
     // MARK: Assembly (outside the lock)
 
+    /// `Sweep.attributes` key listing the moments of a sweep that could not be decoded and were left out, with why:
+    /// "VRADH (corrupt data at /dataset1/data2/data: …)".
+    public static let undecodableAttribute = "undecodable"
+
     static func assemble(_ record: FileRecord, decoder: ConcurrentDecoder?, fillRays: FillRayHandling = .repair) throws
         -> (volume: RadarVolume, quantitiesBySweep: [[Quantity]]) {
         guard !record.sweeps.isEmpty else { throw ODIMError.noSweeps(record.name) }
@@ -122,26 +126,41 @@ public enum ODIMReader {
         var sweeps: [Sweep] = []
         var quantitiesBySweep: [[Quantity]] = []
         sweeps.reserveCapacity(record.sweeps.count)
+        var decoded = 0
+        var firstFailure: (any Error)?
 
         for sweepRecord in record.sweeps {
             var sweep = try makeSweep(sweepRecord, root: record)
             quantitiesBySweep.append(sweepRecord.data.map(\.quantity))
             if let decoder {
                 var auxiliary: [Quantity: Moment] = [:]
+                var undecodable: [String] = []
                 for data in sweepRecord.data {
                     // A moment whose dimensions disagree with the sweep geometry is skipped.
                     guard let ticket = data.decodeTicket, let dimensions = data.dimensions,
                           dimensions.rays == sweep.rayCount, dimensions.bins == sweep.binCount else { continue }
-                    if data.auxiliary {
-                        auxiliary[data.quantity] = try decoder.moment(ticket)
-                    } else {
-                        sweep.moments[data.quantity] = try decoder.moment(ticket)
+                    // One damaged dataset (a corrupt or cut-short chunk) costs that moment, not the file: the
+                    // problem is recorded on the sweep (`undecodableAttribute`) for the data-quality notes.
+                    do {
+                        let moment = try decoder.moment(ticket)
+                        if data.auxiliary {
+                            auxiliary[data.quantity] = moment
+                        } else {
+                            sweep.moments[data.quantity] = moment
+                            decoded += 1
+                        }
+                    } catch {
+                        firstFailure = firstFailure ?? error
+                        undecodable.append("\(data.quantity.name) (\(error))")
                     }
                 }
+                if !undecodable.isEmpty { sweep.attributes[Self.undecodableAttribute] = undecodable.joined(separator: "; ") }
                 if fillRays == .repair { ODIMFillRays.repair(&sweep, auxiliary: auxiliary) }
             }
             sweeps.append(sweep)
         }
+        // Nothing decoded at all: the file is unreadable, and says why.
+        if decoded == 0, let firstFailure { throw firstFailure }
 
         let volume = try makeVolume(record, sweeps: sweeps)
         return (volume, quantitiesBySweep)

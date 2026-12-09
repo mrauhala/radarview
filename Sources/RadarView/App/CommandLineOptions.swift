@@ -5,48 +5,68 @@ import RadarModel
 import RadarRender
 
 /// Command-line arguments. File paths open at launch; `--render-png` renders one frame offscreen and exits.
-///
-///     RadarView [--latest N] [--layout 1…6] [--snapshot shown.png] [files…]
-///     RadarView --render-png out.png [--layout 1…6] [--size 1600x1200] [--scale 2] [--quantity DBZH] [--sweep N]
-///               [--zoom km] [--range 1…3] [--cursor lat,lon] [--loupe] [--focus N] [--smooth] [--conventional]
-///               [--spokes] [--measure] [--centre lat,lon] [--coarse-basemap] [volume views…] file.h5 [more files…]
-///
-/// Volume views (every section / CAPPI / MAX viewport of the layout):
-///
-///     --section lat,lon:lat,lon | --section-azimuth deg[,km]   section line (azimuth: a pseudo-RHI from the radar)
-///     --section-top km | --auto-height | --no-beam-lines | --slab km[,max|mean|min]
-///     --cappi km | --max-layer bottom-top (km) | --max-operator max|mean|min | --no-panels
-///     --volume-quantity TH (all volume views)
-///     --mode beam|interpolated|nearest | --sweeps all|coarse|fine | --plan ppi|cappi|max|echotop|vil|3d (focused viewport)
-///
-/// 3D views (every 3D viewport of the layout; ⌘7 quad, ⌘8 single):
-///
-///     --3d-camera az,el[,km] | top|south|east|north|west|oblique   --3d-mode dvr|mip|iso   --3d-preset cores|shell|hail|winter|faint|columns|…
-///     --3d-region lat,lon[,half km[,top km]] | full   --3d-clip azimuth[,offset km] | --3d-section-clip   --3d-exaggeration x
-///     --3d-fusion VRADH|ZDR|height   --3d-floor km   --3d-ceiling km   --3d-high   --3d-cones   --3d-no-shadow
-///     --3d-pick x,y (pin the cursor at the 3D hit through that point, as fractions of the view; prints the probe)
-///
-/// Analysis (derived moments are computed for every file before rendering; timings are printed):
-///
-///     --raw-velocity (velocity raw, not dealiased)   --motion vad | dir/speed (storm motion for SRV, from°/m/s)
-///     --cells [35|40|45] (outlines and tracks)   --no-like-with-like   --select-cell top|ID   --follow-cell
-///     --caliper lat,lon (auto-find) | lat,lon:lat,lon (between two gates), on the focused PPI; repeatable
-///     --cell-panel out.png   --vad-panel out.png   --qvp-panel out.png (the side panels as images)
-///     --analysis no-chain | dim | fixed-velocity | shear-mask=auto|on|off | freezing-level=metres (analysis settings;
-///         comma-separated, repeatable)   --dealias-panel out.png (the dealiasing details panel as an image)
-///
-/// Several radars (M6; files of several radars, or `--open-event fmi,fiuta+finur,…` / `fmi,Oulu~250km,…`; ⌘9 = layout 9):
-///
-///     --radar ID (focused viewport) | --composite max|nearest|lowest|mean (focused viewport)
-///     --viewport-radars a,b,composite,… (each viewport; "-" keeps it)   --radars a,b,… (in composites)   --weight id=w
-///     --diagnostic value|source|beam|coverage|difference[:a,b]   --tolerance minutes   --dual-doppler
-///     --time 2021-06-22T14:00Z (the volumes nearest)   --section-radars a,b[,km beyond]   --session-state (print JSON)
-///
-/// Map overlays and annotations (every plan view):
-///
-///     --labels dense|normal|off (place names)   --observer lat,lon[,name] --observer-rays 215,229,248[:km] --observer-rings 10,20,30
-///     --lightning [minutes] (FMI strokes within ± minutes of the data time; none or 0: half the volume interval) --lightning-age
+/// `usage` (printed by `--help`) lists every mode and option; an unknown option or a bad value is an error (exit 2,
+/// no window, no render).
 struct CommandLineOptions {
+    /// What `RadarView --help` prints: every mode and option.
+    static let usage = """
+        usage: RadarView [options] [files…]            the window; ODIM HDF5 (.h5) and NEXRAD Level II files open at launch
+               RadarView --render-png out.png [options] files…   one frame offscreen, then exit
+               RadarView --mcp [--headless | --attach] [--output-dir DIR] [--socket PATH]   MCP server on stdin/stdout
+               RadarView --fetch SOURCE SITE FROM TO DIRECTORY   download volumes (times yyyyMMddHHmm UTC)
+               RadarView --live-demo SOURCE,SITE,SECONDS [OUTDIR] [LAYOUT]   live mode without a window (at most 180 s)
+               RadarView --help | -h | --version
+
+        Window:
+          --latest N (1…48: the newest N volumes of the remembered source and site)   --layout 1…\(HangingProtocol.all.count)
+          --open-event source,site,start,end (also source,site+site,… or source,Place~250km,…)   --snapshot shown.png
+
+        Render (--render-png):
+          --size WxH (default 1600x1200)   --scale s (pixel scale, above 0 and at most 4; default 2)   --layout 1…\(HangingProtocol.all.count)
+          --focus 1…4 (the viewport --quantity, --sweep, --loupe, --plan, --radar, --composite and --caliper apply to)
+          --quantity DBZH   --sweep N (the volume's sweep index, 0-based, of a PPI sweep carrying the quantity)
+          --zoom km (the shorter side)   --centre lat,lon   --range 1…3   --colour-range QUANTITY=min,max (repeatable)
+          --cursor lat,lon   --loupe   --smooth   --conventional   --spokes   --coarse-basemap   --measure
+
+        Volume views (every section / CAPPI / MAX viewport):
+          --section lat,lon:lat,lon | --section-azimuth deg[,km]   --section-top km   --auto-height   --no-beam-lines
+          --slab km[,max|mean|min]   --cappi km   --max-layer bottom-top (km)   --max-operator max|mean|min   --no-panels
+          --volume-quantity TH   --mode beam|interpolated|nearest   --sweeps all|coarse|fine
+          --plan ppi|cappi|max|echotop|vil|3d (the focused viewport)
+
+        3D views (every 3D viewport):
+          --3d-camera az,el[,km] | top|south|east|north|west|oblique   --3d-mode dvr|mip|iso   --3d-preset ID
+          --3d-region lat,lon[,half km[,top km]] | full   --3d-clip azimuth[,offset km]   --3d-section-clip
+          --3d-exaggeration x   --3d-fusion QUANTITY|height   --3d-floor km   --3d-ceiling km   --3d-high   --3d-cones
+          --3d-no-shadow   --3d-pick x,y (fractions of the view: pins the cursor at the hit and prints the probe)
+
+        Analysis:
+          --raw-velocity   --motion vad | from°/m/s   --cells [35|40|45]   --no-like-with-like   --select-cell top|ID
+          --follow-cell   --caliper lat,lon | lat,lon:lat,lon (repeatable)   --cell-panel out.png   --vad-panel out.png
+          --qvp-panel out.png   --dealias-panel out.png
+          --analysis no-chain,dim,fixed-velocity,shear-mask=auto|on|off,freezing-level=2.9km|2900m,
+            dealias-first-guess=off|fallback|override (comma-separated, repeatable; a bare freezing level ≥ 100 is metres,
+            below 100 km)   --motion bunkers-right|bunkers-left|model-mean (needs --environment)
+
+        Several radars:
+          --radar ID   --composite max|nearest|lowest|mean   --viewport-radars a,b,composite,…   --radars a,b,…
+          --weight id=w   --diagnostic value|source|beam|coverage|difference[:a,b]   --tolerance minutes   --dual-doppler
+          --time 2021-06-22T14:00Z   --section-radars a,b[,km]   --session-state
+
+        Map overlays:
+          --labels dense|normal|off   --observer lat,lon[,name]   --observer-rays b1,b2,…[:km]   --observer-rings km,km,…
+          --lightning [minutes]   --lightning-age
+
+        Environment (model profile and soundings, fetched before the analysis; costs are printed):
+          --environment [auto|era5-arco|open-meteo|fmi-meps]   --no-soundings   --isotherms (0/−10/−20 °C in sections
+          and 3D, with the credit)   --environment-panel out.png
+        """
+
+    /// `--help` / `-h` and `--version`: print and exit 0, before anything else.
+    var help = false
+    var version = false
+    /// `--colour-range QUANTITY=min,max`: the colour range of the quantity's group (as the window's window/level).
+    var colourRanges: [(quantity: Quantity, range: ClosedRange<Double>)] = []
     var files: [URL] = []
     var renderPNG: URL?
     /// Interactive mode: write the first fully loaded frame to this PNG (verification aid).
@@ -58,7 +78,8 @@ struct CommandLineOptions {
     var quantity: Quantity?
     /// Quantity of every section, CAPPI and MAX viewport.
     var volumeQuantity: Quantity?
-    /// Position in the quantity's elevation order (0 = lowest), as the digit keys count from 1.
+    /// The volume's sweep index (0-based, file order) of a PPI sweep carrying the focused quantity; the error lists
+    /// the valid ones. (The digit keys count elevations from 1 instead.)
     var sweep: Int?
     /// Visible extent of the shorter side in kilometres.
     var zoomKilometres: Double?
@@ -69,7 +90,7 @@ struct CommandLineOptions {
     var smoothing = false
     var conventionalPalettes = false
     var spokes = false
-    /// Hanging protocol (⌘1…⌘5) to show.
+    /// Hanging protocol (⌘1…⌘9, `HangingProtocol.all`) to show.
     var layout: Int?
     /// Reflectivity range preset (⌥1…⌥3).
     var rangePreset: Int?
@@ -100,6 +121,12 @@ struct CommandLineOptions {
     /// `--analysis` settings: no-chain, dim, fixed-velocity, shear-mask=…, freezing-level=…
     var analysisSettings: [String] = []
     var dealiasPanel: URL?
+    /// `--environment [source]`: fetch the environment before the analysis ("auto": the ranked choice);
+    /// `--no-soundings`; `--isotherms`; `--environment-panel out.png`.
+    var environment: String?
+    var noSoundings = false
+    var isotherms = false
+    var environmentPanel: URL?
     var motion: StormMotion?
     var cellThreshold: Double?
     var noLikeWithLike = false
@@ -188,6 +215,12 @@ struct CommandLineOptions {
         while i < arguments.count {
             let a = arguments[i]
             switch a {
+            case "--help", "-h": options.help = true
+            case "--version": options.version = true
+            case "--colour-range", "--color-range":
+                if let v = value(), let parsed = Self.colourRange(v) { options.colourRanges.append(parsed) } else {
+                    options.errors.append("--colour-range expects QUANTITY=min,max with min < max (e.g. VRADDH=-30,30)")
+                }
             case "--render-png":
                 if let v = value() { options.renderPNG = URL(fileURLWithPath: v) } else { options.errors.append("--render-png needs a path") }
             case "--latest":
@@ -203,7 +236,9 @@ struct CommandLineOptions {
                     options.size = SIMD2(parts[0], parts[1])
                 } else { options.errors.append("--size expects WxH") }
             case "--scale":
-                if let v = value().flatMap(Double.init), v > 0, v <= 4 { options.scale = v } else { options.errors.append("--scale expects 1…4") }
+                if let v = value().flatMap(Double.init), v > 0, v <= 4 { options.scale = v } else {
+                    options.errors.append("--scale expects a pixel scale above 0 and at most 4 (e.g. 2)")
+                }
             case "--quantity":
                 if let v = value() { options.quantity = Quantity(v.uppercased()) }
             case "--volume-quantity":
@@ -347,14 +382,27 @@ struct CommandLineOptions {
             case "--raw-velocity": options.rawVelocity = true
             case "--analysis":
                 let items = (value() ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-                let known = ["no-chain", "dim", "fixed-velocity", "shear-mask=auto", "shear-mask=on", "shear-mask=off"]
+                let known = ["no-chain", "dim", "fixed-velocity", "shear-mask=auto", "shear-mask=on", "shear-mask=off",
+                             "dealias-first-guess=off", "dealias-first-guess=fallback", "dealias-first-guess=override"]
                 for item in items {
-                    if known.contains(item) || (item.hasPrefix("freezing-level=") && Double(item.dropFirst(15)) != nil) {
+                    if known.contains(item) || (item.hasPrefix("freezing-level=") && Self.freezingLevelMetres(String(item.dropFirst(15))) != nil) {
                         options.analysisSettings.append(item)
                     } else {
-                        options.errors.append("--analysis: unknown setting \(item) (no-chain, dim, fixed-velocity, shear-mask=auto|on|off, freezing-level=m)")
+                        options.errors.append("--analysis: unknown setting \(item) (no-chain, dim, fixed-velocity, shear-mask=auto|on|off, "
+                                              + "freezing-level=2.9km|2900m, dealias-first-guess=off|fallback|override)")
                     }
                 }
+            case "--environment":
+                if let next = arguments[safe: i + 1], !next.hasPrefix("-"), ["auto", "era5-arco", "open-meteo", "fmi-meps"].contains(next) {
+                    i += 1
+                    options.environment = next
+                } else {
+                    options.environment = "auto"
+                }
+            case "--no-soundings": options.noSoundings = true
+            case "--isotherms": options.isotherms = true
+            case "--environment-panel":
+                if let v = value() { options.environmentPanel = URL(fileURLWithPath: v) } else { options.errors.append("--environment-panel needs a path") }
             case "--dealias-panel":
                 if let v = value() { options.dealiasPanel = URL(fileURLWithPath: v) } else { options.errors.append("--dealias-panel needs a path") }
             case "--motion":
@@ -362,11 +410,13 @@ struct CommandLineOptions {
                 let parts = v.split(separator: "/").compactMap { Double($0) }
                 if v == "vad" {
                     options.motion = .vad
+                } else if let kind = ["bunkers-right": ModelMotionKind.bunkersRight, "bunkers-left": .bunkersLeft, "model-mean": .meanWind06][v] {
+                    options.motion = .model(kind)
                 } else if parts.count == 2 {
                     let w = WindVector(speed: parts[1], directionFrom: parts[0])
                     options.motion = .fixed(u: w.u, v: w.v, label: "entered")
                 } else {
-                    options.errors.append("--motion expects vad or direction/speed (e.g. 240/12)")
+                    options.errors.append("--motion expects vad, bunkers-right, bunkers-left, model-mean or direction/speed (e.g. 240/12)")
                 }
             case "--cells":
                 if let next = arguments[safe: i + 1].flatMap(Double.init), CellAnalyzer.thresholds.contains(next) {
@@ -476,6 +526,16 @@ struct CommandLineOptions {
             i += 1
         }
         return options
+    }
+
+    /// `QUANTITY=min,max` (`velocity` and `reflectivity` stand for VRADH and DBZH, as in MCP's colour_range).
+    static func colourRange(_ text: String) -> (quantity: Quantity, range: ClosedRange<Double>)? {
+        let parts = text.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, !parts[0].isEmpty else { return nil }
+        let bounds = parts[1].split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard bounds.count == 2, let lo = bounds[0], let hi = bounds[1], lo.isFinite, hi.isFinite, lo < hi else { return nil }
+        let name = parts[0].uppercased()
+        return (Quantity(name == "VELOCITY" ? "VRADH" : name == "REFLECTIVITY" ? "DBZH" : name), lo...hi)
     }
 
     static func volumeOperator(_ s: String) -> VolumeOperator? {

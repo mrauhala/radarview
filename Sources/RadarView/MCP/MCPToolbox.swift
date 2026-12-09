@@ -4,6 +4,7 @@ import RadarData
 import RadarMCP
 import RadarModel
 import RadarRender
+import Synchronization
 
 // MARK: MCP (M7)
 
@@ -46,7 +47,8 @@ final class MCPToolbox {
 
     /// Every tool, in the order `tools/list` shows them.
     func tools() -> [MCPTool] {
-        discoveryTools() + sessionTools() + viewTools() + imageTools() + analysisTools() + columnTools() + observationTools() + liveTools()
+        discoveryTools() + sessionTools() + viewTools() + imageTools() + analysisTools() + columnTools() + observationTools()
+            + environmentTools() + liveTools()
     }
 
     /// A tool whose handler runs on the main actor. `.concurrent` tools skip the server's one-at-a-time gate: only
@@ -129,6 +131,23 @@ final class MCPToolbox {
         return "\(volumes.count) volume\(volumes.count == 1 ? "" : "s") \(ISOTime.string(first.time)) – \(ISOTime.string(last.time))"
     }
 
+    /// Runs `body` off the main actor and returns its value; throws `CancellationError` when the calling tool call is
+    /// cancelled (a client's cancel, a disconnect, control turned off). A plain `Task.detached` does not inherit
+    /// cancellation: here the detached task is cancelled too and `flag` is set, which long loops in `body` check
+    /// (also on `concurrentPerform` threads, where `Task.isCancelled` is always false).
+    nonisolated static func offMain<T: Sendable>(_ body: @escaping @Sendable (CancellationFlag) throws -> T) async throws -> T {
+        let flag = CancellationFlag()
+        let task = Task.detached(priority: .userInitiated) { try body(flag) }
+        let value = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            flag.set()
+            task.cancel()
+        }
+        try Task.checkCancellation()
+        return value
+    }
+
     /// Waits (with progress) until the analysis (dealiased velocity, VAD, SRV, shear) of `keys` exists.
     func waitForAnalysis(_ keys: [String], context: ToolContext, timeout: TimeInterval = 900) async throws {
         let start = Date()
@@ -153,23 +172,35 @@ final class MCPToolbox {
 
     // MARK: Geometry and reliability context
 
-    /// Beam geometry at a ground range on a sweep (4/3-earth model): heights MSL in km.
-    static func beam(_ volume: RadarVolume, sweep: Sweep, groundRange: Double) -> JSONValue {
+    /// Beam geometry at a ground range (and azimuth) on a sweep (4/3-earth model): heights MSL in km. On a
+    /// terrain-following sweep the elevation is the measured one of the ray at `azimuth` (the declared elevation is a
+    /// placeholder there). Bottom and top use the vertical beam width (else the horizontal one); `beam_width_km` is
+    /// the horizontal width across the beam.
+    static func beam(_ volume: RadarVolume, sweep: Sweep, groundRange: Double, azimuth: Double? = nil) -> JSONValue {
         let geometry = BeamGeometry.standard
         let antenna = volume.site.height
-        guard let slant = geometry.slantRange(groundDistance: groundRange, elevation: sweep.elevation) else { return .null }
-        let width = volume.beamWidthH ?? volume.beamWidthV ?? 1.0
-        let centre = antenna + geometry.heightAboveAntenna(range: slant, elevation: sweep.elevation)
-        let bottom = antenna + geometry.heightAboveAntenna(range: slant, elevation: sweep.elevation - width / 2)
-        let top = antenna + geometry.heightAboveAntenna(range: slant, elevation: sweep.elevation + width / 2)
-        return [
-            "elevation_deg": .rounded(sweep.elevation, 2),
+        let terrainFollowing = sweep.isTerrainFollowing
+        var elevation = sweep.elevation
+        if terrainFollowing, let azimuth, let ray = SweepGeometry(sweep).ray(azimuth: azimuth) { elevation = sweep.rayElevation(ray) }
+        guard let slant = geometry.slantRange(groundDistance: groundRange, elevation: elevation) else { return .null }
+        let horizontal = volume.beamWidthH ?? volume.beamWidthV ?? 1.0
+        let vertical = volume.beamWidthV ?? volume.beamWidthH ?? 1.0
+        let centre = antenna + geometry.heightAboveAntenna(range: slant, elevation: elevation)
+        let bottom = antenna + geometry.heightAboveAntenna(range: slant, elevation: elevation - vertical / 2)
+        let top = antenna + geometry.heightAboveAntenna(range: slant, elevation: elevation + vertical / 2)
+        var result: [String: JSONValue] = [
+            "elevation_deg": .rounded(elevation, 2),
             "beam_centre_km_msl": .rounded(centre / 1000, 2),
             "beam_bottom_km_msl": .rounded(bottom / 1000, 2),
             "beam_top_km_msl": .rounded(top / 1000, 2),
-            "beam_width_km": .rounded(slant * width * .pi / 180 / 1000, 2),
+            "beam_width_km": .rounded(slant * horizontal * .pi / 180 / 1000, 2),
             "gate_length_m": .rounded(sweep.rangeStep, 0),
         ]
+        if terrainFollowing {
+            result["terrain_following"] = .bool(true)
+            result["declared_elevation_deg"] = .rounded(sweep.elevation, 2)
+        }
+        return .object(result)
     }
 
     static func isDualPRF(_ sweep: Sweep) -> Bool {
@@ -177,7 +208,8 @@ final class MCPToolbox {
     }
 
     /// Caveats of one sweep at one range, as sentences (empty when none apply).
-    func sweepFlags(_ loaded: LoadedVolume, sweepIndex: Int, groundRange: Double?, velocity: Bool) -> [String] {
+    /// `azimuth` (with `groundRange`): where the point is, for the beam height of a terrain-following sweep.
+    func sweepFlags(_ loaded: LoadedVolume, sweepIndex: Int, groundRange: Double?, azimuth: Double? = nil, velocity: Bool) -> [String] {
         let volume = loaded.volume
         guard volume.sweeps.indices.contains(sweepIndex) else { return [] }
         let sweep = volume.sweeps[sweepIndex]
@@ -210,8 +242,11 @@ final class MCPToolbox {
             let width = (volume.beamWidthH ?? 1.0) * .pi / 180 * s
             if s < 20_000 { flags.append("within 20 km of the radar: few gates across features, ground clutter, cone of silence above") }
             if s > 150_000 {
-                let h = BeamGeometry.standard.slantRange(groundDistance: s, elevation: sweep.elevation)
-                    .map { volume.site.height + BeamGeometry.standard.heightAboveAntenna(range: $0, elevation: sweep.elevation) } ?? 0
+                // A terrain-following sweep: the elevation of the ray over the point (the declared one is nominal).
+                let e = sweep.isTerrainFollowing ? azimuth.flatMap { SweepGeometry(sweep).ray(azimuth: $0) }.map(sweep.rayElevation)
+                    ?? sweep.elevation : sweep.elevation
+                let h = BeamGeometry.standard.slantRange(groundDistance: s, elevation: e)
+                    .map { volume.site.height + BeamGeometry.standard.heightAboveAntenna(range: $0, elevation: e) } ?? 0
                 flags.append(String(format: "far range (%.0f km): beam centre %.1f km above sea level and %.1f km wide; "
                                     + "low-level features are overshot and small ones smoothed", s / 1000, h / 1000, width / 1000))
             } else if width > 2000 {
@@ -273,4 +308,12 @@ extension LatLon {
 
 extension GeoPoint {
     var latLon: LatLon { LatLon(latitude: latitude, longitude: longitude) }
+}
+
+/// Set once when a tool call is cancelled; read from any thread (see `MCPToolbox.offMain`).
+nonisolated final class CancellationFlag: Sendable {
+    private let state = Atomic<Bool>(false)
+    init() {}
+    var isSet: Bool { state.load(ordering: .relaxed) }
+    func set() { state.store(true, ordering: .relaxed) }
 }

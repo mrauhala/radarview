@@ -27,7 +27,8 @@ extension MCPToolbox {
                     "start": Schema.time("Start of the event."),
                     "end": Schema.time("End of the event (at most 12 h after start)."),
                     "max_radars": Schema.integer("Radars to load when picking by place", minimum: 1, maximum: 4, default: 1),
-                    "max_volumes_per_radar": Schema.integer("Volume cap per radar (thinned evenly)", minimum: 1, maximum: 36, default: 24),
+                    "max_volumes_per_radar": Schema.integer("Volume cap per radar (thinned evenly)", minimum: 1, maximum: 36,
+                                                            default: EventPlanner.maximumVolumes),
                     "replace": Schema.boolean("Unload everything first", default: true),
                     "wait": Schema.string("all: return when every volume is loaded (full report). first: return after the first "
                                           + "volume with a job_id; follow the rest with session_status", enum: ["all", "first"],
@@ -76,7 +77,7 @@ extension MCPToolbox {
         }
         guard end > start else { throw ToolFailure("end must be after start.") }
         guard end.timeIntervalSince(start) <= 12 * 3600 else { throw ToolFailure("The range may be at most 12 hours; split longer events.") }
-        let perRadar = args.int("max_volumes_per_radar") ?? 24
+        let perRadar = args.int("max_volumes_per_radar") ?? EventPlanner.maximumVolumes
         let interval = DateInterval(start: start, end: end)
         let waitForAll = (args.string("wait") ?? "all") != "first"
         let targets = try await eventTargets(args, interval: interval)
@@ -116,6 +117,9 @@ extension MCPToolbox {
                 }
             }
         }
+        let thinning = Self.thinningNote(plans.compactMap { p in
+            p.listing.map { (site: p.target.site.id, kept: $0.references.count, total: $0.total, stride: $0.stride) }
+        })
         loadCount += 1
         let job = MCPLoadJob(id: "load-\(loadCount)", start: start, end: end, sites: plans.map(\.target.site.id))
         job.total = plans.reduce(0) { $0 + ($1.listing?.references.count ?? 0) }
@@ -154,7 +158,7 @@ extension MCPToolbox {
                     + "find_couplets, column_history, render_animation) wait for it; single-volume tools use what is loaded."),
             ]
             return .data("Loading \(job.total) volume(s) of \(job.sites.joined(separator: ", ")) in the background (\(job.id)); "
-                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText).", result)
+                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + thinning, result)
         }
         guard let report = job.report, job.state == .done else {
             throw ToolFailure(job.error ?? "Loading was cancelled.")
@@ -165,8 +169,8 @@ extension MCPToolbox {
             if let error = r["error"]?.stringValue { return "\(site) failed (\(error))" }
             return "\(site) \(r["loaded"]?.intValue ?? 0) of \(r["listed"]?.intValue ?? 0)"
         } ?? []
-        var summary = "Loaded \(job.loaded) volume(s): " + lines.joined(separator: "; ")
-        summary += ". Analysis (dealiasing etc.) runs in the background for \(model.analysis.pendingCount) volume(s)."
+        var summary = "Loaded \(job.loaded) volume(s): " + lines.joined(separator: "; ") + "." + thinning
+        summary += " Analysis (dealiasing etc.) runs in the background for \(model.analysis.pendingCount) volume(s)."
         let highNI = report["radars"]?.arrayValue?.flatMap { $0["high_nyquist_low_sweep_volumes"]?.arrayValue ?? [] }.compactMap(\.stringValue) ?? []
         if !highNI.isEmpty {
             summary += " High-Nyquist low sweep (best low-level velocity) in: " + highNI.prefix(8).map { String($0.dropFirst(11)) }
@@ -177,6 +181,20 @@ extension MCPToolbox {
             summary += "\nRadars picked for \(place.name)" + (also.isEmpty ? "." : "; other places with this name: " + also.joined(separator: "; ") + ".")
         }
         return .data(summary, report)
+    }
+
+    /// A thinned load is never silent (the trombi case loaded 17 of 34 volumes): which radars, how many of how many,
+    /// and how to get every volume. Empty when nothing was thinned; else a sentence with a leading space.
+    nonisolated static func thinningNote(_ radars: [(site: String, kept: Int, total: Int, stride: Int)]) -> String {
+        let thinned = radars.filter { $0.stride > 1 }
+        guard !thinned.isEmpty else { return "" }
+        let what = thinned.map { r in
+            "\(r.site) every \(r.stride == 2 ? "2nd" : r.stride == 3 ? "3rd" : "\(r.stride)th") volume (\(r.kept) of \(r.total))"
+        }
+        let largest = thinned.map(\.total).max() ?? 0
+        return " Thinned: " + what.joined(separator: ", ") + "; for every volume "
+            + (largest <= EventPlanner.maximumVolumes ? "set max_volumes_per_radar to \(largest)."
+               : "split the range into calls of at most \(EventPlanner.maximumVolumes) volumes per radar.")
     }
 
     struct EventLoadPlan {
@@ -477,6 +495,7 @@ extension MCPToolbox {
             "live": live,
             "last_event": lastEvent ?? .null,
             "load": loadJob?.json ?? .null,
+            "environment": environmentStatus(),
         ]
         var summary = model.volumes.isEmpty ? "Nothing loaded (\(host.modeName))."
             : "\(model.volumes.count) volumes of \(radarIDs.joined(separator: ", ")) loaded (\(host.modeName)); showing "

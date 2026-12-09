@@ -80,6 +80,28 @@ the bucket does not publish. Plan: (1) ORD sweeps for the fastest first image (D
 in the background for dual-pol, streamed to disk and parsed when complete, (3) later, an optional sidecar chunk
 index if one can be published next to the data.
 
+**Environment (model profiles and soundings).** A second protocol, `EnvironmentSource`, gives a profile at a
+point and time; `SoundingSource` gives observed soundings. All anonymous HTTPS, User-Agent `RadarView/0.1`,
+cached under `~/Library/Caches/RadarView/environment/`.
+
+| Source | Covers | Access | Cost |
+|---|---|---|---|
+| FMI MEPS (`fmi-meps`) | Nordic MEPS domain, the current run only (about −3 h to +54 h) | OGC EDR position queries, 2 per hour | small; preferred live |
+| Open-Meteo (`open-meteo`) | pressure levels from 2021-03-23 (GFS; ECMWF IFS from 2024-02-03), to +7 days | JSON per UTC day | ~250 KB per day; preferred for the last ~6 days |
+| ERA5 via Google ARCO-ERA5 (`era5-arco`) | 1940 to ~6 days ago (ERA5T for recent months), 0.25° | Zarr v2 chunks (blosc), 14 variables per hour over a box of ≤ 250 km around the radar | ~35–70 MB and ~25 s per hour, cached; at most 48 hours per case |
+| FMI soundings (`fmi-sounding`) | Finnish stations | WFS stored query | small |
+| IGRA v2 (`igra`) | worldwide stations | NCEI per-station zip (30–80 MB), months cached | large once per station; the cost (HEAD request) is stated first |
+
+`EnvironmentSources.choose` ranks the sources by coverage and gives the reason; `EnvironmentPlanner` and
+`SoundingPlan` estimate the bytes and seconds before anything is downloaded. In the app, `EnvironmentStore` keeps
+one case per radar (its loaded span): the plan, the hourly profiles interpolated to each volume time with their
+diagnostics (`EnvironmentDiagnostics`, every value with a reliability and typical error), ERA5's 0/−10/−20 °C
+surfaces (`IsothermSurface`), the nearest soundings (beside the model, never blended) and the fetch state.
+The fetch policy is "ask once per case" (radar and UTC day) by default: cached data and cheap sources are fetched
+at once, a costly fetch is offered with its cost in a non-modal bar; "always" and "only when asked" are the
+alternatives. Planning and fetching run in detached tasks and are cancellable; offscreen renders and tests run
+them synchronously with injected planners and fetchers.
+
 ### 2.3 Rendering (RadarRender)
 
 - **PPI:** one quad per radar; the fragment shader maps pixel → ground distance and azimuth → slant range
@@ -102,7 +124,7 @@ index if one can be published next to the data.
   localizer lines for the others' planes.
 - **Scroll moves through the third dimension** in every view (elevation, CAPPI height, section offset, clip
   plane); with ⇧ it scrubs time.
-- **Products on letter keys**, elevations on digits and ↑/↓, time on ←/→, layouts on ⌘1–⌘5. No modal dialogs.
+- **Products on letter keys**, elevations on digits and ↑/↓, time on ←/→, the nine layouts on ⌘1–⌘9. No modal dialogs.
 - **Probe** shows every quantity at the gate, with azimuth, range, beam centre/bottom/top height and ray time.
 
 ## 3. Feature plan
@@ -116,7 +138,7 @@ time–height (QVP, profile at cursor, cell-following) · lightbox of all tilts.
 | Technique | Radar use |
 |---|---|
 | Linked-crosshair MPR | PPI/CAPPI + two orthogonal vertical sections + 3D through the cursor |
-| Thick-slab MIP / MinIP / mean | sections that still catch the core when the line is slightly off; layer maxima; column-minimum RHOHV |
+| Thick-slab MIP / MinIP / mean | sections that still catch the core when the line is slightly off; layer maxima; column-minimum RHOHV (the single-radar mean is the dB mean of the gates with echo; a composite mean averages reflectivity in linear Z across radars) |
 | Window/level drag | re-range any quantity instantly; presets (convective, snow, clear air); lockable |
 | Transfer-function presets | 3D opacity tables: cores 45/55/65 dBZ, hail, ZDR column above 0 °C, melting layer |
 | Clip box / clip plane | cut a storm in half to expose a weak-echo region; clip below 0 °C for ZDR columns |
@@ -132,6 +154,51 @@ Storm-relative velocity · velocity dealiasing with dual-PRF outlier handling (r
 couplet caliper (Vrot, ΔV, diameter) · azimuthal shear and divergence · echo top, VIL, VIL density ·
 cell segmentation and tracking · QC threshold filters with hold-to-peek · sun-position marker ·
 ROI statistics and Z–ZDR histogram.
+
+Definitions that captions and tool results state with the value:
+
+- **Echo top** shown (product, probe, cells): the top edge of the half-power beam of the highest gate at or above
+  the threshold, labelled "beam top". **POH and VIL density** use the echo top interpolated between the bracketing
+  tilts (Lakshmanan et al. 2013, Wea. Forecasting 28, 481–488), the beam centre where no tilt is above: half a beam
+  width of overestimate (over 1 km at 100 km) is tens of per cent of POH.
+- **VAD mean wind:** the thickness-weighted mean of the VAD levels 0–6 km above the radar, labelled with the layer
+  it covers ("VAD mean 0.2–2.0 km AGL (10 levels)"). It is the default storm motion for SRV only when its levels
+  reach 4 km AGL; otherwise, with an environment loaded, the model's 0–6 km mean wind is used and labelled as
+  such ("— VAD default not usable: …"), and without one SRV waits for a motion (entered, a tracked cell's,
+  or a model Bunkers motion). Bulk shear starts from the
+  lowest VAD level, stated, and is not given when that level is above 0.5 km AGL.
+- **Freezing level:** one precedence for every use (POH, the ZDR-columns preset, captions, MCP): the user's value,
+  then the environment's model at the volume time (with ERA5 the 0 °C surface at each cell's centroid; the nearest
+  sounding instead when the user picks it), then the radar's bright-band estimate (confidence ≥ 50 %). Every use
+  states the value, its source, reliability and typical error ("freezing level 2.92 km MSL — ERA5 0.25° 15:00Z,
+  ±0.1 km typical, higher reliability, worse near storms"), with the other values as cross-checks and their
+  differences. Kilometres in the UI and MCP; the CLI takes a unit. POH uses H0 only; the −10/−20 °C heights are
+  shown, not used by any product.
+- **Dealiasing first guess:** optional (off by default): the model wind profile at the radar, projected on each
+  beam, either only where the volume's own VAD reference does not reach ("fallback") or instead of it
+  ("override"); the source is named in the dealiasing details.
+- **Terrain-following sweeps** (DWD's precipitation scan): every height uses the elevation of the ray in
+  question; heights that would need one elevation per sweep (range-ring heights, the section's reference line)
+  are not drawn, and the title strip says that the elevation varies by azimuth. Views across sweeps leave such
+  sweeps out and say so.
+
+### Not built
+
+Planned above, not in the app (checked in the code, December 2026):
+
+- **Bookmarks** storing the whole view state (key images).
+- **B-scan** (azimuth × range) and the **lightbox** of all tilts.
+- **Swipe compare** (fusion has contours over another quantity, not a swipe).
+- **Sun-position marker**: RadarCore computes the solar position and finds sun-contaminated rays
+  (`QualityControl`); nothing draws them.
+- **ROI statistics and the Z–ZDR histogram** in the window: the 2D histogram exists in RadarCore, unused; MCP
+  `sweep_data` gives statistics of a box or circle.
+- **Polyline sections** (curved planar reformation along a squall line or track): sections are straight lines.
+- **CAPPI relative to 0 °C**: CAPPIs are at a height above mean sea level.
+- **PNG/MP4 export from the window**: images come from `--render-png` and loops from MCP `render_image` /
+  `render_animation`; the window has no export command.
+- **Watched folder**: local files are opened by hand (Open, drop, command line); live data comes from the
+  sources.
 
 ## 4. Milestones (each ends in a build to test)
 

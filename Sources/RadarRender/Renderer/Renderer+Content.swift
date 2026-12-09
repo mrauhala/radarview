@@ -29,10 +29,13 @@ protocol ViewportContentEncoder: AnyObject {
     /// rect with exactly that mapping; MAX: the plan into `viewport.mapRect`). Return false to show the
     /// placeholder instead.
     func encodeContent(_ viewport: Viewport, index: Int, pass: ViewportPass) -> Bool
+    /// Why viewport `index` was not drawn this frame, for the placeholder (nil: no particular reason known).
+    func placeholderReason(index: Int) -> String?
 }
 
 extension ViewportContentEncoder {
     func prepare(_ viewport: Viewport, index: Int, commandBuffer: MTLCommandBuffer, renderer: Renderer) {}
+    func placeholderReason(index: Int) -> String? { nil }
 }
 
 extension Renderer {
@@ -47,9 +50,11 @@ extension Renderer {
     }
 
     /// What the view would show, and why it does not (no data of its quantity in its sweep set; 3D not built).
-    func encodePlaceholderLabel(_ viewport: Viewport, pass: ViewportPass) {
+    /// Not drawn when the viewport has a message: that says why, in the same place.
+    func encodePlaceholderLabel(_ viewport: Viewport, index: Int, pass: ViewportPass) {
+        guard viewport.message == nil else { return }
         let line1: String
-        var line2 = "No data for this view"
+        let line2 = drawer(for: viewport)?.placeholderReason(index: index) ?? "No data for this view"
         switch viewport.content {
         case .ppi: return
         case .verticalSection(let p):
@@ -64,7 +69,6 @@ extension Renderer {
             line1 = "VIL"
         case .volume3D:
             line1 = "3D volume"
-            line2 = "Milestone M3"
         }
         // On plan views the map centre stays visible: the note sits at the bottom.
         encodeCentredPanel([line1, line2], viewport: viewport, pass: pass, emphasised: false,
@@ -307,6 +311,19 @@ extension Renderer {
             case .groundTrack, .slabEdge, .regionOutline:
                 continue
             }
+        }
+        // Sloping isotherms (environment): one polyline through the samples that have a value, labelled above its
+        // right end (below when that would leave the plot).
+        for isotherm in viewport.isotherms {
+            let points = isotherm.points.filter { view.altitudeRange.contains($0.y) }.map { view.pixel(distance: $0.x, altitude: $0.y) }
+            guard points.count >= 2, let end = points.last else { continue }
+            drawScreenPolylines([points], style: lineStyle(color: isotherm.color, width: 1.6, casing: 0.6,
+                                                           casingColor: RGBA8(0, 0, 0, 160)), pass: pass)
+            let run = textCache.run(isotherm.label, atlas: labelAtlas)
+            let below = Float(end.y) - run.ascent - 6 * s < Float(plot.minY)
+            let x = min(Float(end.x), Float(plot.maxX)) - run.width - 4 * s
+            let baseline = place(run, x: x, baseline: below ? Float(end.y) + run.ascent + 5 * s : Float(end.y) - 6 * s)
+            appendRun(run, origin: SIMD2(x, baseline), color: isotherm.color.withAlpha(255), halo: pass.theme.textHalo, to: &labels)
         }
         drawGlyphs(labels, atlas: labelAtlas, encoder: pass.encoder, arena: pass.arena)
     }

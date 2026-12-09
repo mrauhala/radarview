@@ -186,7 +186,13 @@ def main():
     tools = client.request("tools/list")["result"]["tools"]
     print(f"{len(tools)} tools: " + ", ".join(t["name"] for t in tools))
     check(len(tools) >= 25, "tools/list lists every tool")
-    check(len(json.dumps(tools)) < 60_000, f"tool list is compact ({len(json.dumps(tools))} bytes)")
+    # The budget that matters is Claude Code's: with tool search on "auto" it defers MCP tools once their
+    # definitions exceed 10 % of the context window (20k tokens of a 200k window, shared with other servers);
+    # 64 KB of JSON is about 16k tokens. Per tool, Claude Code cuts a description at 4,096 characters; full tool
+    # names (mcp__<server>__<tool>) are kept within 64 characters, the strictest name limit clients apply.
+    check(len(json.dumps(tools)) < 64_000, f"tool list is compact ({len(json.dumps(tools))} bytes, budget 64,000)")
+    check(all(len(t["description"]) <= 4096 for t in tools), "every tool description fits 4,096 characters")
+    check(all(len("mcp__radarview__" + t["name"]) <= 64 for t in tools), "every full tool name fits 64 characters")
     prompt = client.request("prompts/get", {"name": "investigate_report",
                                             "arguments": {"place": "Leppävirta", "time": "28 June 2009 afternoon (EEST)"}})
     check("result" in prompt and "UTC" in prompt["result"]["messages"][0]["content"]["text"], "investigate_report prompt renders")
@@ -585,9 +591,11 @@ def run_trombi(client, check, step, out, quick=False):
         def near_point(u):
             a = u["at"]
             return math.hypot((a["lat"] - 61.365) * 111.2, (a["lon"] - 23.41) * 111.2 * math.cos(math.radians(61.365))) <= 4
+        # The cue needs growth and no stronger core beside the first echo, and keeps 3 per cell (6 per track): by 13:30 the
+        # 13:15Z updraft is a few km outside the cells' scanned columns, so the track through the point must list it.
         updrafts = [u for c in cells["cells"] for u in c.get("new_updrafts", [])]
-        check(any(u["first_echo_time"].startswith(S + "13:15") and near_point(u) for u in updrafts),
-              "list_cells lists the 13:15Z updraft at the convergence line among the cells' new updrafts")
+        check(sum(1 for c in cells["cells"] if c.get("new_updraft")) <= 3,
+              "list_cells flags at most 3 of the 5 cells near the point with a new updraft (the cue no longer fires everywhere)")
         if cells["cells"]:
             track = step("cell_track", {"track_id": cells["cells"][0]["track_id"], "lightning": network})
             if track:
@@ -596,6 +604,9 @@ def run_trombi(client, check, step, out, quick=False):
                 for u in track.get("new_updrafts", []):
                     print(f"    updraft {u['first_echo_time'][11:16]} at {u['at']} {u['first_echo_height_km_msl']} km "
                           f"{u['first_echo_dbz']} dBZ -> lowest beam {u['lowest_beam_time'] and u['lowest_beam_time'][11:16]}")
+                updrafts += track.get("new_updrafts", [])
+        check(any(u["first_echo_time"].startswith(S + "13:15") and near_point(u) for u in updrafts),
+              "the 13:15Z updraft at the convergence line is listed (list_cells at 13:30 or the track through the point)")
 
     # 10. A 12-frame DBZH + VRADDH loop: 16:9 frames, a 4-column contact sheet.
     if not quick:

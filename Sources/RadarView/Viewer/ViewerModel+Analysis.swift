@@ -133,9 +133,24 @@ extension ViewerModel {
             rebuildDerived()
             notify(.all)
             note("\(name): computing (\(analysis.pendingCount) volumes queued)")
+        } else if q == .stormRelativeVelocity, let message = stormRelativeMessage(i) {
+            // Shown in the view as well: the chain keeps SRV so it appears once a motion is set.
+            viewports[i].quantities = [q]
+            viewports[i].quantity = nil
+            rebuildDerived()
+            notify(.all)
+            note(message)
         } else {
             note("\(name) cannot be derived for this volume (\(Self.derivedNeeds(name)))")
         }
+    }
+
+    /// Why viewport `i` has no SRV when the reason is the storm motion (none set, and the VAD mean is missing or
+    /// too shallow to stand in), with how to set one; nil otherwise.
+    func stormRelativeMessage(_ i: Int) -> String? {
+        guard let key = viewports[safe: i]?.volumeKey, let a = analysis.analysis(key), a.motion == nil,
+              let volume = loaded(i)?.volume, volume.sweeps.contains(where: { VelocityInput.choose($0) != nil }) else { return nil }
+        return "No storm motion for SRV. " + a.motionTitle.replacingOccurrences(of: "none: ", with: "")
     }
 
     static func derivedNeeds(_ name: String) -> String {
@@ -249,6 +264,11 @@ extension ViewerModel {
         case nil: chain = "—"
         }
         lines.append("Dealiasing \(Presentation.utcDateTime(volume.nominalTime)) · input \(a.dealiasInput?.name ?? "—") · \(chain)")
+        if let source = a.dealiasFirstGuess, let mode = a.dealiasFirstGuessMode {
+            lines.append("  first guess: model wind of " + source + " projected on the beams (" + mode.title + ")")
+        } else if analysis.settings.dealiasFirstGuess != .off {
+            lines.append("  first guess: none (no environment wind for this volume; ⌥⇧E fetches one)")
+        }
         for (i, info) in a.dealias.sorted(by: { $0.key < $1.key }) {
             guard let sweep = volume.sweeps[safe: i] else { continue }
             var parts = [String(format: "%2d %@ NI %4.1f", i, Presentation.elevation(sweep.elevation), info.nyquist)]
@@ -339,7 +359,7 @@ extension ViewerModel {
         notify([.scene, .info])
     }
 
-    /// Adaptive velocity colour range (±32…±100 m/s from the dealiased field) on / off (off: ±max(NI, 32)).
+    /// Adaptive velocity colour range (`VelocityRange`, ±8…±100 m/s from the dealiased field) on / off (off: ±max(NI, 32)).
     func toggleAdaptiveVelocityRange() {
         analysis.settings.adaptiveVelocityRange.toggle()
         saveAnalysisSettings()
@@ -352,8 +372,9 @@ extension ViewerModel {
     /// The viewport message while a derived quantity is still being computed.
     func pendingDerivedMessage(_ i: Int) -> String? {
         guard let first = viewports[safe: i]?.quantities.first, VolumeAnalyzer.derivedQuantities.contains(first),
-              let key = viewports[i].volumeKey, analysis.analysis(key) == nil else { return nil }
-        return "\(first.name) is being computed (\(analysis.pendingCount) volumes queued)"
+              let key = viewports[i].volumeKey else { return nil }
+        guard analysis.analysis(key) != nil else { return "\(first.name) is being computed (\(analysis.pendingCount) volumes queued)" }
+        return first == .stormRelativeVelocity ? stormRelativeMessage(i) : nil
     }
 
     // MARK: Freezing level
@@ -369,12 +390,21 @@ extension ViewerModel {
         notify([.scene, .info])
     }
 
-    /// "2.8 km (yours)", "2.6 km: bright band 14:55, confidence 72 %", "none — <reason>: POH undefined".
+    /// By the precedence rule (`AnalysisStore.freezingChoice`): "2.8 km (yours)", "2.92 km MSL (ERA5 0.25° 15:00Z,
+    /// ±0.2 km typical, worse near storms)", "2.6 km: bright band 14:55, confidence 72 %", "none — <reason>: POH undefined".
     func freezingLevelTitle(_ key: String? = nil) -> String {
         let key = key ?? current?.key
         if let user = analysis.userFreezingLevel { return Presentation.altitude(user) + " (yours)" }
+        if let choice = analysis.freezingChoice(key), choice.used.origin == .model || choice.used.origin == .sounding {
+            let u = choice.used
+            var parts = [u.label]
+            if let e = u.typicalError { parts.append(String(format: "±%.1f km typical", max(0.1, e / 1000))) }
+            if let c = u.caveat { parts.append(c) }
+            return String(format: "%.2f km MSL (", u.height / 1000) + parts.joined(separator: ", ") + ")"
+        }
+        let fetch = environmentCase?.data == nil ? "; fetch an environment (⌥⇧E) or enter one (⌥⇧Z)" : ""
         guard let e = analysis.analysis(key)?.freezingLevel else {
-            return analysis.analysis(key) == nil ? "estimate pending" : "none (no RHOHV): POH undefined"
+            return analysis.analysis(key) == nil ? "estimate pending" : "none (no RHOHV): POH undefined" + fetch
         }
         let confidence = String(format: "confidence %.0f %%", 100 * e.confidence)
         switch e.kind {
@@ -384,9 +414,9 @@ extension ViewerModel {
                 ? "\(h): bright band, \(confidence)"
                 : "none: bright band at \(h) too uncertain (\(confidence)); POH undefined"
         case .belowProfile:
-            return "none: " + e.reason + " (" + confidence + "); POH undefined"
+            return "none: " + e.reason + " (" + confidence + "); POH undefined" + fetch
         case .notFound:
-            return "none: " + e.reason + "; POH undefined"
+            return "none: " + e.reason + "; POH undefined" + fetch
         }
     }
 
@@ -479,7 +509,7 @@ extension ViewerModel {
         return (cells, f)
     }
 
-    /// The cells of the focused viewport's volume, most severe first.
+    /// The cells of the focused viewport's volume, highest VIL first (`CellSegmentation.ranksBefore`).
     func cellRows() -> [CellRow] {
         guard let (cells, f) = cellFrame(focused) else { return [] }
         let frame = cells.frames[f]
@@ -503,7 +533,8 @@ extension ViewerModel {
                            motion: point?.motion ?? cells.track(id: id)?.motion,
                            centroid: GeoPoint(latitude: cell.centroid.position.latitude, longitude: cell.centroid.position.longitude))
         }
-        var sorted = rows.sorted { $0.score > $1.score }
+        // VIL first, deterministic ties (`CellSegmentation.ranksBefore`): the table header says so.
+        var sorted = rows.sorted { CellSegmentation.ranksBefore(frame.cells[$0.cellIndex], frame.cells[$1.cellIndex]) }
         for k in sorted.indices { sorted[k].rank = k + 1 }
         return sorted
     }
@@ -663,7 +694,16 @@ extension ViewerModel {
             }
         }
         if viewports[i].content.kind == .ppi, let key = viewports[i].volumeKey, let s = viewports[i].sweepIndex {
+            let measured = viewports[i].quantity.map(Self.showsCaliper) ?? false
             for r in analysis.calipers where r.request.volumeKey == key && r.request.sweepIndex == s {
+                // A reflectivity or dual-pol view of the same sweep (a 2×2): only a small mark where it was measured.
+                guard measured else {
+                    let points = r.measurement.map { [$0.outbound.position, $0.inbound.position] } ?? [r.request.from]
+                    let mid = GeoPoint(latitude: points.map(\.latitude).reduce(0, +) / Double(points.count),
+                                       longitude: points.map(\.longitude).reduce(0, +) / Double(points.count))
+                    result.append(MapAnnotation(color: RGBA8(hex: 0xffffff, alpha: 200), width: 0, markers: [mid], markerSize: 2.5))
+                    continue
+                }
                 let lines = Self.caliperLines(r)
                 guard let m = r.measurement else {
                     let p = GeoPoint(latitude: r.request.from.latitude, longitude: r.request.from.longitude)
@@ -684,14 +724,20 @@ extension ViewerModel {
         return result
     }
 
+    /// Whether a view of `quantity` draws the caliper in full (velocity and its derived fields); other views of the
+    /// measured sweep get a small mark.
+    nonisolated static func showsCaliper(_ quantity: Quantity) -> Bool {
+        [.velocity, .shear, .foldNumber, .confidence].contains(QuantityFamily(quantity))
+    }
+
     /// Outlines, tracks so far and labels of the cells of frame `f`.
     private static func cellAnnotations(_ cells: CellAnalysis, frame f: Int, selected: Int?) -> [MapAnnotation] {
         var result: [MapAnnotation] = []
         let frame = cells.frames[f]
         let tracks = Dictionary(cells.tracking.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let highlight = RGBA8(hex: 0xffd84a), plain = RGBA8(hex: 0xf4f4f4, alpha: 215)
-        // Labels for the most severe cells only (a 40 dBZ threshold finds dozens of small ones).
-        let labelled = Set(frame.cells.indices.sorted { frame.cells[$0].severityScore > frame.cells[$1].severityScore }.prefix(12))
+        // Labels for the highest-ranked cells only (a 40 dBZ threshold finds dozens of small ones).
+        let labelled = Set(frame.cells.indices.sorted { CellSegmentation.ranksBefore(frame.cells[$0], frame.cells[$1]) }.prefix(12))
         for (c, cell) in frame.cells.enumerated() {
             let id = cells.trackID(frame: f, cell: c)
             let isSelected = id != nil && id == selected

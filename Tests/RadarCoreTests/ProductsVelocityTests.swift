@@ -298,4 +298,56 @@ struct CoupletTests {
         #expect(m.gateToGate && m.sense == .cyclonic && approx(m.rotationalVelocity, 20, 0.02))
         #expect(m.resolution < 1.5)
     }
+
+    /// Kuopio, 28 June 2009 14:50, 2.0° (250 m, NI 47.9 m/s, PRF 1200/900 Hz): a block of four rays × 16 gates one
+    /// 2·Vh step (31.9 m/s) above a smooth +5 m/s flow passed the caliper's neighbour support and read as a 33 m/s
+    /// "couplet". The peak check sees the step; a real vortex of 15 m/s, and the same block on a single-PRF sweep,
+    /// are not called dual-PRF errors.
+    @Test func dualPRFErrorBlockIsAmbiguous() throws {
+        let elevation = 2.0
+        let flow = Synthetic.radial { _, _, _ in WindVector(speed: 5, heading: 90) }
+        let vh = 47.88 * 300 / 900
+        let block: Synthetic.Field = { a, r, e in
+            guard let v = flow(a, r, e) else { return nil }
+            return (68...72).contains(a) && (374...389).contains(Int(r / 250)) ? v + 2 * vh : v
+        }
+        func volume(_ field: @escaping Synthetic.Field, dualPRF: Bool) -> RadarVolume {
+            let v = Synthetic.moment(.vradh, rays: 360, bins: 480, rangeStep: 250, elevation: elevation, field: field)
+            return Synthetic.volume([Synthetic.sweep(elevation: elevation, bins: 480, rangeStep: 250, nyquist: 47.88,
+                                                     highPRF: dualPRF ? 1200 : nil, lowPRF: dualPRF ? 900 : nil, moments: [.vradh: v])])
+        }
+        let c = Synthetic.xy(70, 95_500, elevation)
+        let centre = LatLon(Synthetic.site).point(x: c.x, y: c.y)
+        let errors = volume(block, dualPRF: true)
+        let m = try #require(CoupletCaliper.find(volume: errors, sweepIndex: 0, centre: centre))
+        #expect(m.outbound.velocity > 35, "the block is the outbound extreme")
+        let check = try #require(CoupletCaliper.peakCheck(volume: errors, sweepIndex: 0, gate: m.outbound, quantity: .vradh))
+        #expect(abs(check.background - 4.7) < 0.5)
+        #expect(abs((check.dualPRFStep ?? 0) - 2 * vh) < 0.01)
+        // The same block without PRFs: the deviation is there, the dual-PRF step is not claimed.
+        let single = volume(block, dualPRF: false)
+        let s = try #require(CoupletCaliper.find(volume: single, sweepIndex: 0, centre: centre))
+        let singleCheck = try #require(CoupletCaliper.peakCheck(volume: single, sweepIndex: 0, gate: s.outbound, quantity: .vradh))
+        #expect(singleCheck.dualPRFStep == nil && singleCheck.deviation > 30)
+        // A 15 m/s Rankine vortex on the dual-PRF sweep: both extremes stand off the median by other amounts.
+        let vortex = Synthetic.radial(Synthetic.rankine(cx: c.x, cy: c.y, radius: 1500, vmax: 15, background: WindVector(speed: 5, heading: 90)))
+        let real = volume(vortex, dualPRF: true)
+        let r = try #require(CoupletCaliper.find(volume: real, sweepIndex: 0, centre: centre))
+        for gate in [r.outbound, r.inbound] {
+            let k = try #require(CoupletCaliper.peakCheck(volume: real, sweepIndex: 0, gate: gate, quantity: .vradh))
+            #expect(k.dualPRFStep == nil, "deviation \(k.deviation)")
+        }
+    }
+
+    /// Regression: a centre beyond the sweep's last gate by more than the search radius gave an empty bin
+    /// window (lo > hi) and trapped in the closed range. Now: nil.
+    @Test func centreBeyondTheSweepReturnsNil() throws {
+        let v = Synthetic.moment(.vradh, rays: 360, bins: 400, rangeStep: 125, elevation: 0.5) { a, _, _ in a < 180 ? 5 : -5 }
+        let volume = Synthetic.volume([Synthetic.sweep(elevation: 0.5, bins: 400, rangeStep: 125, nyquist: 48, moments: [.vradh: v])])
+        let site = LatLon(Synthetic.site)
+        for km in [49.0, 55.0, 60.0, 120.0, 400.0] {          // the sweep ends at 50 km
+            _ = CoupletCaliper.find(volume: volume, sweepIndex: 0, centre: site.point(x: 0, y: km * 1000))
+        }
+        #expect(CoupletCaliper.find(volume: volume, sweepIndex: 0, centre: site.point(x: 0, y: 120_000)) == nil)
+    }
 }

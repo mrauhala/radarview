@@ -16,7 +16,7 @@ final class MCPAppIntegration: NSObject {
     private var listener: UnixSocketServer?
     private var toolbox: MCPToolbox?
     private let gate = SerialGate()
-    private var transports: [ObjectIdentifier: FileDescriptorTransport] = [:]
+    private var sessions: [ObjectIdentifier: (server: MCPServer, transport: FileDescriptorTransport)] = [:]
     private var menuItem: NSMenuItem?
 
     private init(viewer: ViewerWindowController) {
@@ -65,8 +65,13 @@ final class MCPAppIntegration: NSObject {
         } else {
             listener?.stop()
             listener = nil
-            for transport in transports.values { transport.close() }
-            transports.removeAll()
+            // Revoked: the calls in flight stop (not just the connections), and so does a background load.
+            for session in sessions.values {
+                Task { await session.server.shutdown(reason: "Claude control was turned off") }
+                session.transport.close()
+            }
+            sessions.removeAll()
+            if let toolbox { Task { @MainActor in await toolbox.cancelLoad() } }
             if !quiet { viewer?.model.note("Claude control off") }
         }
         // Remembered only when the user flips the switch (a launch argument such as `-MCPAllowClaudeControl YES`
@@ -85,11 +90,12 @@ final class MCPAppIntegration: NSObject {
         let server = MCPCommand.makeServer(toolbox: toolbox, gate: gate)
         let transport = FileDescriptorTransport(readFD: fd, writeFD: fd, closesDescriptors: true)
         let id = ObjectIdentifier(transport)
-        transports[id] = transport
+        sessions[id] = (server, transport)
         viewer.model.note("Claude connected: it can change this window's view")
         Task { @MainActor [weak self] in
+            // Returns once the client has gone (or control was turned off) and its calls have stopped.
             await server.run(transport)
-            self?.transports[id] = nil
+            self?.sessions[id] = nil
             self?.viewer?.model.note("Claude disconnected")
         }
     }

@@ -256,7 +256,8 @@ extension ViewerModel {
         let next = max(0, min(Self.slabSteps.count - 1, index + steps))
         p.slabHalfWidth = Self.slabSteps[next]
         setSection(p, viewport: i)
-        note(p.slabHalfWidth > 0 ? String(format: "Slab ±%g km %@", p.slabHalfWidth / 1000, p.slabOperator.title) : "Slab off",
+        note(p.slabHalfWidth > 0 ? String(format: "Slab ±%g km %@", p.slabHalfWidth / 1000,
+                                          p.slabOperator.title(for: viewports[safe: i]?.quantity)) : "Slab off",
              duration: 1.5)
     }
 
@@ -516,7 +517,8 @@ extension ViewerModel {
         }
         var best: (score: Double, azimuth: Double, range: Double)?
         for r0 in stride(from: 0, to: sweep.rayCount, by: rays) {
-            let az = azimuth(Double(r0 + rays / 2))
+            // The block's real middle ray: the last block may be short (e.g. 241 rays in blocks of 2).
+            let az = azimuth(Double((r0 + min(r0 + rays, sweep.rayCount) - 1) / 2))
             for b0 in stride(from: 0, to: max(0, sweep.binCount - bins), by: bins) {
                 let range = sweep.rangeStart + (Double(b0) + Double(bins) / 2) * sweep.rangeStep
                 guard range > 10_000 else { continue }
@@ -613,18 +615,19 @@ extension ViewerModel {
             if let (axis, s) = panelReadouts[cursor], let h = cursor.height {
                 let panel = axis == .eastWest ? "E–W panel" : "N–S panel"
                 return (text(s.state, s.value),
-                        join([String(format: "%@ %@ at %.2f km", panel, p.operator.title, h / 1000), sweeps(s)]), s.state == .value)
+                        join([String(format: "%@ %@ at %.2f km", panel, p.operator.title(for: layer.quantity), h / 1000), sweeps(s)]),
+                        s.state == .value)
             }
             let s = reference.layer(groundDistance: polar.groundDistance, azimuth: polar.azimuth, bottom: p.bottom, top: p.top,
                                     operator: p.operator)
             return (text(s.state, s.value),
-                    join([String(format: "%@ %g–%g km", p.operator.title, p.bottom / 1000, p.top / 1000), sweeps(s)]),
+                    join([String(format: "%@ %g–%g km", p.operator.title(for: layer.quantity), p.bottom / 1000, p.top / 1000), sweeps(s)]),
                     s.state == .value)
         case .echoTop(let p):
             let e = reference.echoTop(groundDistance: polar.groundDistance, azimuth: polar.azimuth, threshold: p.threshold)
             let value = e.top.map { String(format: "%.1f km", $0 / 1000) } ?? Presentation.volumeStateText(e.state)
             let sweep = e.entry.flatMap { reference.table.entries[safe: $0] }.flatMap { volume.sweeps[safe: $0.sweepIndex] }
-            return (value, join([String(format: "top ≥ %.0f dBZ", p.threshold),
+            return (value, join([String(format: "beam top ≥ %.0f dBZ", p.threshold),
                                  sweep.map { Presentation.elevation($0.elevation) } ?? "",
                                  e.uncertainty.map { String(format: "next beam %.1f km up", $0 / 1000) } ?? (e.top != nil ? "open top" : "")]),
                     e.top != nil)

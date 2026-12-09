@@ -15,7 +15,7 @@ final class ChartView: NSView {
     }
 }
 
-/// The cell table (most severe first) and the selected cell's trends. A click on a row selects the cell's track:
+/// The cell table (highest VIL first, `CellSegmentation.ranksBefore`) and the selected cell's trends. A click on a row selects the cell's track:
 /// the views centre on it and the 3D region frames it.
 final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onSelect: ((Int?) -> Void)?
@@ -32,6 +32,15 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         ("vil", "VIL", 34), ("vild", "VILD", 36), ("poh", "POH", 34), ("vrot", "Vrot", 38), ("motion", "  Motion", 84),
     ]
 
+    /// What the height columns are measured to.
+    static let headerToolTips: [String: String] = [
+        "zh": "Height of the maximum reflectivity: beam centre",
+        "et": "45 dBZ echo top: beam top (upper edge of the half-power beam); + = open (the highest sweep still had it)",
+        "vild": "VIL density: VIL ÷ 18 dBZ " + ColumnProducts.hailEchoTopReference,
+        "poh": "Probability of hail (Waldvogel; Holleman 2001) from the 45 dBZ " + ColumnProducts.hailEchoTopReference
+            + " above the freezing level",
+    ]
+
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -43,6 +52,7 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             column.title = title
             column.width = width
             column.minWidth = 28
+            column.headerToolTip = Self.headerToolTips[id]
             table.addTableColumn(column)
         }
         table.dataSource = self
@@ -180,6 +190,8 @@ final class AnalysisPanelStack: NSStackView {
     let vad = ChartView()
     let qvp = ChartView()
     let dealias = TextPanel()
+    /// The environment panel (⇧E; SwiftUI).
+    let environment = EnvironmentPanelHost()
     static let width: CGFloat = 430
     private var qvpCache: (key: String, profile: QuasiVerticalProfile.Profile?, note: String?)?
 
@@ -188,7 +200,7 @@ final class AnalysisPanelStack: NSStackView {
         orientation = .vertical
         distribution = .fillEqually
         spacing = 1
-        for v in [cells, vad, qvp, dealias] as [NSView] {
+        for v in [cells, vad, qvp, dealias, environment] as [NSView] {
             v.isHidden = true
             addArrangedSubview(v)
         }
@@ -197,26 +209,30 @@ final class AnalysisPanelStack: NSStackView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    var anyShown: Bool { !cells.isHidden || !vad.isHidden || !qvp.isHidden || !dealias.isHidden }
+    var anyShown: Bool { !cells.isHidden || !vad.isHidden || !qvp.isHidden || !dealias.isHidden || !environment.isHidden }
 
     /// Refreshes the shown panels from the model (cheap: tables and charts of computed results; the QVP of a new
     /// volume is computed once).
     func update(from model: ViewerModel) {
         let s = model.analysis.settings
+        environment.isHidden = !model.environment.preferences.panel
+        if !environment.isHidden { environment.update(from: model) }
         cells.isHidden = !s.cellPanel
         vad.isHidden = !s.vadPanel
         qvp.isHidden = !s.qvpPanel
         dealias.isHidden = !s.dealiasPanel
         if s.dealiasPanel {
             let key = model.viewports[safe: model.focused]?.volumeKey ?? model.current?.key
-            dealias.update(model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key)])
+            dealias.update(model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key),
+                                                        "POH and VILD from the " + ColumnProducts.hailEchoTopReferenceShort
+                                                        + "; ET45 is the beam top"])
         }
         if s.cellPanel {
             let rows = model.cellRows()
             let c = model.analysis.cells
             var title = "Cells ≥ \(Int(s.cellThreshold)) dBZ"
             if let c {
-                title += " · \(rows.count) now · \(c.tracking.tracks.count) tracks over \(c.frames.count) volumes"
+                title += " · \(rows.count) now, by VIL · \(c.tracking.tracks.count) tracks over \(c.frames.count) volumes"
                 title += s.likeWithLike ? " · like with like" : ""
             } else {
                 title += " · segmenting…"

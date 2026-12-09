@@ -1,4 +1,5 @@
 import AppKit
+import RadarCore
 import RadarRender
 import UniformTypeIdentifiers
 
@@ -14,6 +15,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var openEvent: String?
 
     static let volumeContentTypes: [UTType] = ["h5", "hdf5", "hdf", "he5"].compactMap { UTType(filenameExtension: $0) }
+
+    /// Whether the Open dialog offers `url`: ODIM HDF5 by extension; NEXRAD Level II by name (KTLX20130520_200356_V06,
+    /// with or without .gz), by extension (.ar2v, .gz, .bz2 chunks) or, without an extension, by its first bytes.
+    /// Folders stay enabled so the dialog can enter them.
+    nonisolated static func isVolumeFile(_ url: URL) -> Bool {
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { return true }
+        let ext = url.pathExtension.lowercased()
+        if ["h5", "hdf5", "hdf", "he5", "ar2v", "gz", "bz2"].contains(ext) { return true }
+        let name = url.lastPathComponent
+        if name.range(of: #"^[A-Z0-9]{4}\d{8}_\d{6}"#, options: .regularExpression) != nil { return true }
+        return ext.isEmpty || ext.hasPrefix("v0") ? NEXRADReader.isLevelII(url: url) : false
+    }
 
     init(launchFiles: [URL], latest: Int?, snapshot: URL?, layout: Int?) {
         self.launchFiles = launchFiles

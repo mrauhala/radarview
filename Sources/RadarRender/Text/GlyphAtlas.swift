@@ -33,12 +33,15 @@ public final class GlyphAtlas: @unchecked Sendable {
 
     static let padding = 3
 
-    /// Characters always present: ASCII, Latin-1, Latin Extended-A, and the symbols the UI uses.
+    /// Characters always present: ASCII, Latin-1, Latin Extended-A and B (site names such as Timișoara, Skolt Sámi
+    /// ǥ ǩ ǯ ʒ), Greek, and the symbols the UI uses (≥ in echo-top titles, arrows and key hints in notes and tags,
+    /// units such as s⁻¹ and log₁₀). A character the system font lacks is drawn from a fallback font.
     public static let baseCharacters: Set<Character> = {
         var set = Set<Character>()
         for v in 0x20...0x7e { set.insert(Character(UnicodeScalar(v)!)) }
-        for v in 0xa0...0x17f { if let s = UnicodeScalar(v) { set.insert(Character(s)) } }
-        for c in "°·−±µ²³ρφΦΔ‰…–—’‘“”×▸•⇧⌥" { set.insert(c) }   // ⇧ ⌥: key hints in title tags
+        for v in 0xa0...0x24f { if let s = UnicodeScalar(v) { set.insert(Character(s)) } }
+        for v in 0x391...0x3c9 { if let s = UnicodeScalar(v) { set.insert(Character(s)) } }
+        for c in "ʒʹ°·−±µ²³‰…–—’‘“”×▸•⇧⌥⌘⌃≥≤≈≠∂←↑→↓↔⇄⁰⁴⁵⁶⁷⁸⁹⁻₀₁₂₃₄₅₆₇₈₉✓●○▶❚┄" { set.insert(c) }
         return set
     }()
 
@@ -51,19 +54,30 @@ public final class GlyphAtlas: @unchecked Sendable {
         lineHeight = Float(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
 
         let characters = Array(Self.baseCharacters.union(extraCharacters)).sorted()
-        struct Entry { var character: Character; var glyph: CGGlyph; var bounds: CGRect; var advance: CGFloat }
+        struct Entry { var character: Character; var glyph: CGGlyph; var bounds: CGRect; var advance: CGFloat; var font: CTFont }
         var entries: [Entry] = []
-        for character in characters {
-            let utf16 = Array(String(character).utf16)
-            guard utf16.count <= 2 else { continue }
+        func lookup(_ utf16: [UInt16], in font: CTFont) -> CGGlyph? {
             var glyphIDs = [CGGlyph](repeating: 0, count: utf16.count)
-            guard CTFontGetGlyphsForCharacters(font, utf16, &glyphIDs, utf16.count), glyphIDs[0] != 0 else { continue }
-            var glyph = glyphIDs[0]
+            guard CTFontGetGlyphsForCharacters(font, utf16, &glyphIDs, utf16.count), glyphIDs[0] != 0 else { return nil }
+            return glyphIDs[0]
+        }
+        for character in characters {
+            let string = String(character)
+            let utf16 = Array(string.utf16)
+            guard utf16.count <= 2 else { continue }
+            var source = font
+            var found = lookup(utf16, in: font)
+            // The base set's symbols the UI font lacks (✓, ┄, …): the system's cascade font for them.
+            if found == nil, Self.baseCharacters.contains(character) {
+                let fallback = CTFontCreateForString(font, string as CFString, CFRange(location: 0, length: utf16.count))
+                if let g = lookup(utf16, in: fallback) { source = fallback; found = g }
+            }
+            guard var glyph = found else { continue }
             var bounds = CGRect.zero
-            CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, &bounds, 1)
+            CTFontGetBoundingRectsForGlyphs(source, .horizontal, &glyph, &bounds, 1)
             var advance = CGSize.zero
-            CTFontGetAdvancesForGlyphs(font, .horizontal, &glyph, &advance, 1)
-            entries.append(Entry(character: character, glyph: glyph, bounds: bounds.integral, advance: advance.width))
+            CTFontGetAdvancesForGlyphs(source, .horizontal, &glyph, &advance, 1)
+            entries.append(Entry(character: character, glyph: glyph, bounds: bounds.integral, advance: advance.width, font: source))
         }
 
         // Shelf packing.
@@ -97,7 +111,7 @@ public final class GlyphAtlas: @unchecked Sendable {
             var glyph = e.glyph
             var position = CGPoint(x: CGFloat(px + pad) - e.bounds.minX,
                                    y: CGFloat(height - py - h + pad) - e.bounds.minY)
-            CTFontDrawGlyphs(font, &glyph, &position, 1, context)
+            CTFontDrawGlyphs(e.font, &glyph, &position, 1, context)
             table[e.character] = Glyph(
                 advance: Float(e.advance),
                 offset: SIMD2(Float(e.bounds.minX) - Float(pad), -Float(e.bounds.maxY) - Float(pad)),
@@ -136,6 +150,9 @@ public final class GlyphAtlas: @unchecked Sendable {
     func glyph(for character: Character) -> Glyph {
         glyphs[character] ?? fallback
     }
+
+    /// Whether `character` is drawn as itself (not as the "?" fallback).
+    public func hasGlyph(_ character: Character) -> Bool { glyphs[character] != nil }
 
     /// Width in pixels of `text` on one line.
     public func width(of text: String) -> Float {

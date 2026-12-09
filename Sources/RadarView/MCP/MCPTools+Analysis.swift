@@ -16,6 +16,12 @@ nonisolated struct MCPCellRun: Sendable {
     /// m MSL; nil: POH not computed.
     var freezingLevel: Double?
     var freezingNote: String
+    /// Volumes whose freezing level came from the environment (model or sounding; precedence user > model >
+    /// bright band): their note is `ViewerModel.freezingLevelLines`.
+    var environmentKeys: Set<String> = []
+    /// The freezing level was given (the tool's freezing_level_km or the viewer's own value): the environment and the
+    /// bright band are listed as cross-checks.
+    var freezingFromCaller = false
     var keys: [String]
     var times: [Date]
     var frames: [[StormCell]]
@@ -32,6 +38,23 @@ nonisolated struct MCPCouplet: Sendable {
     /// Reflectivity at the couplet: the median of the outbound gate, the inbound gate and the midpoint (dBZ; nil:
     /// no reflectivity on the sweep). No echo counts as −∞.
     var reflectivity: Double?
+    /// The extremes against their surroundings (`CoupletCaliper.peakCheck`).
+    var outboundCheck: CoupletCaliper.PeakCheck? = nil
+    var inboundCheck: CoupletCaliper.PeakCheck? = nil
+
+    /// An extreme deviates from its surroundings by a dual-PRF unfolding step: it may be an error, not wind.
+    var dualPRFSuspect: Bool { outboundCheck?.dualPRFStep != nil || inboundCheck?.dualPRFStep != nil }
+}
+
+/// Other couplets near one (`MCPToolbox.continuity`): of the same sense within 6 km, in other volumes (±15 min)
+/// and on other sweeps of the same volume; `supporting…` counts only those with at least half its ΔV/2 whose
+/// extremes are not suspected dual-PRF errors.
+nonisolated struct CoupletContinuity: Sendable, Equatable {
+    var volumes = 0
+    var sweeps = 0
+    var supportingVolumes = 0
+    var supportingSweeps = 0
+    var supporting: Int { supportingVolumes + supportingSweeps }
 }
 
 /// What `find_couplets` orders couplets by: the volume time, the reliability (0 low, 1 moderate, 2 higher), ΔV/2
@@ -108,7 +131,7 @@ extension MCPToolbox {
             tool("list_cells", "Storm cells",
                  """
                  Segments 3D reflectivity cells (≥ threshold) in every loaded volume of a radar, tracks them, and \
-                 lists the cells at one time ranked by severity: max reflectivity and its height, echo tops, VIL, VIL \
+                 lists the cells at one time ranked by VIL: max reflectivity and its height, echo tops, VIL, VIL \
                  density, POH (only with a freezing level: argument, or estimated from a dual-pol melting layer), \
                  dual-pol statistics, area, motion and track id (for cell_track), and new_updraft when echo appeared \
                  aloft before it reached the lowest beam at the start of the track (rule in new_updraft_rule). \
@@ -180,7 +203,7 @@ extension MCPToolbox {
                 try await box.findCouplets(args, ctx)
             },
             tool("vad_profile", "Wind profile (VAD)",
-                 "The VAD wind profile of a volume: wind direction (from) and speed per height (km MSL) with fit quality, the 0–6 km mean wind, bulk shear 0–1, 0–3 and 0–6 km, and the storm motion used for storm-relative velocity.",
+                 "The VAD wind profile of a volume: wind (from) and speed per height (km MSL) with fit quality; mean_wind (thickness-weighted, levels 0–6 km AGL, with the layer it covers); bulk shear from the lowest level to 1, 3, 6 km AGL (null if that is above 0.5 km AGL); the storm motion for SRV (the VAD mean only if its levels reach 4 km AGL). mean_wind_0_6_km: deprecated.",
                  input: Schema.object(at("")), annotations: .reading) { box, args, ctx in
                 try await box.vadProfile(args, ctx)
             },
@@ -279,14 +302,14 @@ extension MCPToolbox {
             for v in sample.values where wanted?.contains(v.quantity) ?? true {
                 values[v.quantity.name] = v.state == .value ? Self.value(v.value, v.quantity) : .string(Self.gateWord(v.state))
             }
-            var row: [String: JSONValue] = ["sweep": .int(i), "beam": Self.beam(volume, sweep: sweep, groundRange: polar.range),
+            var row: [String: JSONValue] = ["sweep": .int(i), "beam": Self.beam(volume, sweep: sweep, groundRange: polar.range, azimuth: polar.azimuth),
                                             "state": .string(Self.gateWord(sample.state)), "values": .object(values)]
             let flags = sweepFlags(loaded, sweepIndex: i, groundRange: nil,
                                    velocity: values.keys.contains { $0.hasPrefix("VRAD") || $0 == "SRV" })
             if !flags.isEmpty { row["flags"] = .array(flags.map { .string($0) }) }
             rows.append(.object(row))
         }
-        let rangeFlags = sweepFlags(loaded, sweepIndex: sweeps.first ?? 0, groundRange: polar.range, velocity: false)
+        let rangeFlags = sweepFlags(loaded, sweepIndex: sweeps.first ?? 0, groundRange: polar.range, azimuth: polar.azimuth, velocity: false)
         let result: JSONValue = [
             "radar": radarDescription(loaded), "time": Self.iso(loaded.time), "point": p.json,
             "range_km": .rounded(polar.range / 1000, 1), "azimuth_deg": .rounded(polar.azimuth, 1),
@@ -350,10 +373,12 @@ extension MCPToolbox {
                 if top.top != nil, top.uncertainty == nil { tops["\(Int(t))_open"] = true }
             }
             products["echo_tops_km_msl"] = .object(tops)
+            products["echo_top_reference"] = .string(Self.displayedEchoTopReference)
             let vil = sampler.vil(groundDistance: polar.range, azimuth: polar.azimuth)
             products["vil_kg_m2"] = vil.value.map { .rounded($0, 1) } ?? .string(Self.stateWord(vil.state))
         }
-        var flags = sweepFlags(loaded, sweepIndex: columnOrder.first?.sweepIndex ?? 0, groundRange: polar.range, velocity: false)
+        var flags = sweepFlags(loaded, sweepIndex: columnOrder.first?.sweepIndex ?? 0, groundRange: polar.range, azimuth: polar.azimuth,
+                               velocity: false)
         if !gaps.isEmpty { flags.append("The beams leave gaps in height (listed in gaps): nothing is measured there.") }
         if let top = rows.last?["beam_top_km_msl"]?.doubleValue {
             flags.append(String(format: "Nothing above %.1f km MSL is measured here (top of the highest beam).", top))
@@ -366,6 +391,7 @@ extension MCPToolbox {
             "range_km": .rounded(polar.range / 1000, 1), "azimuth_deg": .rounded(polar.azimuth, 1),
             "levels": .array(rows), "gaps": .array(gaps), "products": .object(products),
             "flags": .array(flags.map { .string($0) }),
+            "isotherms": environmentAt(loaded.key, point: p),
         ]
         return .data("Column above \(String(format: "%.4f, %.4f", p.latitude, p.longitude)) at \(ISOTime.string(loaded.time)): "
                      + "\(rows.count) elevation(s), \(quantities.map(\.name).joined(separator: ", ")).", result)
@@ -402,10 +428,10 @@ extension MCPToolbox {
         case "interpolated": .interpolated
         default: .beam
         }
-        let grid = try await Task.detached(priority: .userInitiated) { () -> [[Double?]] in
+        let grid = try await Self.offMain { flag -> [[Double?]] in
             let sampler = VolumeSamplerReference(volume: volume, quantity: quantity)
             var out: [[Double?]] = []
-            for r in 0..<rows {
+            for r in 0..<rows where !flag.isSet {
                 let h = bottom + (top - bottom) * (Double(r) + 0.5) / Double(rows)
                 var row: [Double?] = []
                 for c in 0..<columns {
@@ -422,7 +448,7 @@ extension MCPToolbox {
             }
             try Task.checkCancellation()
             return out
-        }.value
+        }
         var best: (v: Double, r: Int, c: Int)?
         var measured = 0
         let values: [JSONValue] = grid.enumerated().map { r, row in
@@ -469,14 +495,28 @@ extension MCPToolbox {
     func cellRun(radar: String, threshold: Double, freezingKm: Double?, context: ToolContext) async throws -> MCPCellRun {
         let list = volumes(of: radar)
         guard !list.isEmpty else { throw ToolFailure("No volume of \(radar) is loaded.") }
-        let signature = "\(radar)|\(threshold)|\(freezingKm.map { String($0) } ?? "auto")|" + list.map(\.key).joined(separator: ";")
+        // Without a caller's (or the viewer's) value, each volume takes the environment's freezing level where one
+        // is loaded (the cells: the model's 0 °C surface at their centroid), else the melting-layer estimate.
+        var found: [String: (height: Double, field: IsothermSurface?)] = [:]
+        if freezingKm == nil {
+            for v in list {
+                guard let c = model.analysis.freezingChoice(v.key), c.used.origin == .model || c.used.origin == .sounding else { continue }
+                found[v.key] = (c.height, model.analysis.freezingField(v.key))
+            }
+        }
+        let environment = found
+        let environmentTag = environment.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(Int($0.value.height))" + CellAnalyzer.fieldTag($0.value.field) }.joined(separator: ",")
+        let signature = "\(radar)|\(threshold)|\(freezingKm.map { String($0) } ?? "auto")|" + environmentTag + "|" + list.map(\.key).joined(separator: ";")
         if let cached = cellRuns[signature] { return cached }
         await context.progress(0, of: 2, "Segmenting cells in \(list.count) volumes of \(radar)")
         let inputs = list.map { (key: $0.key, volume: $0.volume) }
         let site = list[0].volume.site
-        let run = try await Task.detached(priority: .userInitiated) { () -> MCPCellRun in
+        let run = try await Self.offMain { flag -> MCPCellRun in
             let (freezing, note): (Double?, String) = if let km = freezingKm {
-                (km * 1000, String(format: "freezing level %.1f km MSL given by the caller (freezing_level_km or the viewer's setting)", km))
+                (km * 1000, String(format: "freezing level %.2f km MSL given by the caller (freezing_level_km or the viewer's setting)", km))
+            } else if inputs.allSatisfy({ environment[$0.key] != nil }) {
+                (nil, "freezing level from the environment (see freezing_level_used)")
             } else {
                 Self.estimateFreezingLevel(inputs.map(\.volume))
             }
@@ -484,10 +524,12 @@ extension MCPToolbox {
             let common = inputs.count > 1 ? CellTracker.commonSweeps(inputs.map(\.volume)) : nil
             let slots = Mutex<[Int: [StormCell]]>([:])
             DispatchQueue.concurrentPerform(iterations: inputs.count) { k in
+                guard !flag.isSet else { return }
                 var o = CellSegmentation.Options()
                 o.threshold = threshold
                 o.sweeps = common?[k]
-                o.freezingLevel = freezing
+                o.freezingLevel = environment[inputs[k].key]?.height ?? freezing
+                o.freezingLevelField = environment[inputs[k].key]?.field
                 let cells = (try? CellSegmentation(volume: inputs[k].volume, options: o).segment()) ?? []
                 slots.withLock { $0[k] = cells }
             }
@@ -498,12 +540,28 @@ extension MCPToolbox {
             var elevations: [Double] = []
             if let set = common?.first { elevations = set.map { inputs[0].volume.sweeps[$0].elevation }.sorted() }
             return MCPCellRun(radar: radar, site: site, threshold: threshold, freezingLevel: freezing, freezingNote: note,
+                              environmentKeys: Set(environment.keys), freezingFromCaller: freezingKm != nil,
                               keys: inputs.map(\.key), times: inputs.map(\.volume.nominalTime), frames: frames, tracking: tracking,
                               commonElevations: elevations)
-        }.value
+        }
         if cellRuns.count > 8 { cellRuns.removeAll() }
         cellRuns[signature] = run
         return run
+    }
+
+    /// The run's freezing-level note for volume `key`: the precedence lines when the environment gave it.
+    func freezingNote(_ run: MCPCellRun, key: String?) -> String {
+        guard let key, run.environmentKeys.contains(key) else { return run.freezingNote }
+        return model.freezingLevelLines(key).first ?? run.freezingNote
+    }
+
+    /// The freezing level used and its cross-checks (environment), one line each; the note otherwise.
+    func freezingUsed(_ run: MCPCellRun, key: String?) -> [JSONValue] {
+        guard let key, run.environmentKeys.contains(key) else {
+            guard run.freezingFromCaller, let h = run.freezingLevel else { return [.string(run.freezingNote)] }
+            return [.string(run.freezingNote)] + model.freezingCrossChecks(key, against: h).map { .string($0) }
+        }
+        return model.freezingLevelLines(key).map { .string($0) }
     }
 
     /// The freezing level from the dual-pol melting layer of the volumes (median of confident estimates).
@@ -542,6 +600,8 @@ extension MCPToolbox {
             "range_km": .rounded(r.distance / 1000, 1), "azimuth_deg": .rounded(r.azimuth, 0),
             "echo_tops_km_msl": .object(tops), "vil_kg_m2": .rounded(cell.vil, 1), "vild_g_m3": .rounded(cell.vilDensity, 2),
             "poh": cell.probabilityOfHail.map { .rounded($0, 2) } ?? .null,
+            "poh_freezing_level_km_msl": cell.freezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
+            "poh_echo_top_45_km_msl": cell.pohEchoTop.map { .rounded($0 / 1000, 2) } ?? .null,
             "area_km2": .rounded(cell.footprintArea, 0), "volume_km3": .rounded(cell.volume, 0),
             "height_range_km_msl": [.rounded(cell.heightRange.lowerBound / 1000, 1), .rounded(cell.heightRange.upperBound / 1000, 1)],
         ]
@@ -563,7 +623,13 @@ extension MCPToolbox {
         if !open.isEmpty { flags.append("echo tops at the highest elevation: the echo may reach higher (tops are lower bounds)") }
         if r.distance < 20_000 { flags.append("near the radar: the cone of silence hides the upper part") }
         if r.distance > 150_000 { flags.append("far range: the lowest beam is high and wide; low-level cores are missed") }
-        if cell.probabilityOfHail == nil { flags.append("POH not computed (no freezing level)") }
+        if cell.probabilityOfHail == nil { flags.append("POH not computed (no freezing level: call environment, or pass freezing_level_km)") }
+        if let h45 = cell.pohEchoTop, let et45 = cell.echoTops[45], et45.isFinite, h45 - et45 > 1000 {
+            flags.append(String(format: "POH uses a 45 dBZ top of %.1f km interpolated between tilts, %.1f km above the beam-top echo "
+                                + "top: the tilt above still has nearly 45 dBZ", h45 / 1000, (h45 - et45) / 1000))
+        }
+        if cell.vil <= 0 { flags.append("VIL 0: no column has two covering sweeps to integrate") }
+        if cell.vilDensity.isNaN { flags.append("VIL density null: no column of the cell has an 18 dBZ echo top") }
         flags.append(String(format: "heights are beam centres of %d elevations: the max-Z height moves in steps of one sweep", cell.scanElevations.count))
         o["flags"] = .array(flags.map { .string($0) })
         return .object(o)
@@ -582,7 +648,7 @@ extension MCPToolbox {
             let radius = (args.double("radius_km") ?? 50) * 1000
             indices = indices.filter { p.distanceAndAzimuth(to: run.frames[frame][$0].centroid.position).distance <= radius }
         }
-        indices.sort { run.frames[frame][$0].severityScore > run.frames[frame][$1].severityScore }
+        indices.sort { CellSegmentation.ranksBefore(run.frames[frame][$0], run.frames[frame][$1]) }
         let shown = indices.prefix(args.int("max_cells") ?? 8)
         var cells = shown.map { cellJSON(run.frames[frame][$0], run: run, frame: frame, index: $0) }
         // New updrafts: echo aloft before the lowest beam anywhere in the cell in the half hour before.
@@ -619,10 +685,13 @@ extension MCPToolbox {
         let result: JSONValue = [
             "radar": radarDescription(target), "time": Self.iso(target.time), "threshold_dbz": .number(threshold),
             "cells_in_volume": .int(run.frames[frame].count), "listed": .int(cells.count),
+            "ranking": .string("VIL, " + CellSegmentation.rankingTieBreaks),
             "like_with_like_elevations": .array(run.commonElevations.map { .rounded($0, 2) }),
-            "freezing_level": .string(run.freezingNote),
+            "freezing_level": .string(freezingNote(run, key: target.key)),
+            "freezing_level_used": .array(freezingUsed(run, key: target.key)),
             "tracked_volumes": .int(run.keys.count), "tracks": .int(run.tracking.tracks.count),
             "cells": .array(cells),
+            "heights": .string(Self.cellHeightReferences),
             "new_updraft_rule": .string(Self.newUpdraftRule),
             "lightning_note": .string(lightningNote),
         ]
@@ -665,6 +734,8 @@ extension MCPToolbox {
                 "max_dbz": .rounded(p.maxReflectivity, 1), "max_dbz_height_km_msl": .rounded(p.maxLocation.height / 1000, 1),
                 "echo_tops_km_msl": .object(tops), "vil_kg_m2": .rounded(p.vil, 1), "vild_g_m3": .rounded(p.vilDensity, 2),
                 "poh": p.probabilityOfHail.map { .rounded($0, 2) } ?? .null, "area_km2": .rounded(p.footprintArea, 0),
+                "poh_freezing_level_km_msl": run.frames[safe: p.frame]?[safe: p.cellIndex]?.freezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
+                "poh_echo_top_45_km_msl": run.frames[safe: p.frame]?[safe: p.cellIndex]?.pohEchoTop.map { .rounded($0 / 1000, 2) } ?? .null,
                 "centroid": p.centroid.position.json, "range_km": .rounded(r.distance / 1000, 1),
             ]
             if let m = p.motion { o["motion"] = ["toward_deg": .rounded(m.heading, 0), "speed_ms": .rounded(m.speed, 1)] }
@@ -678,7 +749,7 @@ extension MCPToolbox {
             UpdraftProbe(key: n, time: p.time, centre: p.centroid.position, area: p.footprintArea)
         })
         let all = found.values.reduce([UpdraftFinding]()) { Self.merge($0, $1) }
-        let updrafts = all.prefix(12).map { Self.updraftJSON($0, threshold: echo) }
+        let updrafts = all.prefix(6).map { Self.updraftJSON($0, threshold: echo) }
         if !all.isEmpty {
             let first = all[0]
             trends.insert("\(all.count) new updraft(s) (echo aloft before the lowest beam) along the track, the first "
@@ -700,7 +771,8 @@ extension MCPToolbox {
             "radar": .string(radar), "track_id": .int(id), "threshold_dbz": .number(threshold),
             "start": Self.iso(track.start), "end": Self.iso(track.end), "duration_min": .rounded(track.duration / 60, 0),
             "points": .array(points), "trends": .array(trends.map { .string($0) }),
-            "freezing_level": .string(run.freezingNote),
+            "freezing_level": .string(freezingNote(run, key: track.points.last.flatMap { run.keys[safe: $0.frame] })),
+            "heights": .string(Self.cellHeightReferences),
             "like_with_like_elevations": .array(run.commonElevations.map { .rounded($0, 2) }),
             "flags": .array([
                 "max-Z heights are beam centres: a change of one elevation step is the resolution, not necessarily a trend",
@@ -717,11 +789,19 @@ extension MCPToolbox {
                      + (trends.isEmpty ? "No marked trend." : trends.joined(separator: " ")), .object(result))
     }
 
+    /// The echo tops shown (the viewer's echo-top product, the vertical profile's and the cells' tops).
+    static let displayedEchoTopReference = "beam top: upper edge of the half-power beam of the highest gate at or above the threshold"
+    /// What the cells' heights are measured to.
+    static let cellHeightReferences = "echo_tops_km_msl: " + displayedEchoTopReference + "; poh (45 dBZ, the top in poh_echo_top_45_km_msl) and vild_g_m3 (18 dBZ): "
+        + ColumnProducts.hailEchoTopReference + "; max_dbz_height_km_msl: beam centre"
+
     static let newUpdraftRule = "In 3 km columns on a 3 km grid over the cell (its equivalent radius + 3 km, at least 4 km), in the volumes from "
         + "30 min before to 15 min after: the first volume with echo ≥ (cell threshold − 5) dBZ on a sweep whose beam centre is ≥ 2 km above the "
         + "lowest beam's, while the lowest beam is below it and at least 15 dB weaker (else it is the edge of a core already there), after a "
-        + "volume without it aloft (at or before the time asked); then the first volume whose lowest beam reaches it. The same first-echo time "
-        + "within 6 km is one updraft."
+        + "volume without it aloft (at or before the time asked); no neighbouring column 3 km away has 6 dB more on that sweep (else it "
+        + "is the overhang of a core beside it); growing: the column's maximum does not fall in the next volume and is 5 dB above the first "
+        + "echo's within two. Then the first volume whose lowest beam reaches it. First echoes within 10 min and 8 km are one updraft (not once "
+        + "the first reached the lowest beam); at most 3 per cell (the latest), 6 per track."
 
     /// Plain-language trends of a track: core descent, echo-top and VIL collapse, peak values.
     static func trends(_ track: CellTracker.Track) -> [String] {
@@ -846,9 +926,10 @@ extension MCPToolbox {
             await context.progress(Double(n), of: Double(jobs.count), "Searching couplets at \(ISOTime.string(job.time)) (\(n + 1) of \(jobs.count))")
             let (key, time, volume, sweeps) = job
             let pts = centres
-            let hits = await Task.detached(priority: .userInitiated) {
-                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centres: pts, minimumVrot: minimumVrot)
-            }.value
+            let hits = try await Self.offMain { flag in
+                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centres: pts, minimumVrot: minimumVrot,
+                                  cancelled: flag)
+            }
             // Clear air and noise: dropped, not flagged (a sweep without reflectivity keeps its couplets, flagged).
             let kept = hits.filter { h in h.reflectivity.map { $0 >= minimumDBZ } ?? true }
             droppedWeak += hits.count - kept.count
@@ -940,7 +1021,8 @@ extension MCPToolbox {
             + "the reflectivity at the couplet (median of the two extreme gates and the midpoint; no echo counts as none) is below "
             + "min_dbz. Ranked by " + rankText + ". " + grouping
             + "Continuity: other volumes within ±15 min with a couplet of the same sense within 6 km (echo present, since weaker ones "
-            + "are dropped), and other sweeps of the same volume, counted separately. sense: cyclonic/anticyclonic = rotation; "
+            + "are dropped), and other sweeps of the same volume, counted separately; moderate or higher needs a supporting one (at "
+            + "least half the ΔV/2, extremes not one dual-PRF unfolding step off the median around them). sense: cyclonic/anticyclonic = rotation; "
             + "convergent/divergent = radial shear (not rotation)."
         var result: [String: JSONValue] = [
             "radar": .string(radar), "centre": centre.json, "radius_km": .rounded(radius / 1000, 0),
@@ -999,8 +1081,9 @@ extension MCPToolbox {
         return .data(summary + " Read the flags before relying on any.", .object(result))
     }
 
+    /// `cancelled`: checked at every centre; once set the scan stops (and returns what it found so far).
     nonisolated static func scanCouplets(key: String, time: Date, volume: RadarVolume, sweeps: [Int], centres: [LatLon],
-                                         minimumVrot: Double) -> [MCPCouplet] {
+                                         minimumVrot: Double, cancelled: CancellationFlag? = nil) -> [MCPCouplet] {
         let results = Mutex<[MCPCouplet]>([])
         let site = LatLon(volume.site)
         DispatchQueue.concurrentPerform(iterations: sweeps.count) { k in
@@ -1014,7 +1097,12 @@ extension MCPToolbox {
                 return dbz.encoding.value(dbz.plane[ray, bin]) ?? -.infinity
             }
             var hits: [MCPCouplet] = []
-            for c in centres {
+            // A short-range sweep (TDWR Doppler cuts end near 89 km) cannot reach centres beyond its last gate plus
+            // the search window: skip them rather than ask the caliper.
+            let reach = BeamGeometry.standard.groundDistance(range: sweep.maxRange, elevation: sweep.elevation)
+                + CoupletCaliper.Options().searchRadius
+            for c in centres where site.distanceAndAzimuth(to: c).distance <= reach {
+                if cancelled?.isSet == true { break }
                 guard let m = CoupletCaliper.find(volume: volume, sweepIndex: s, centre: c), m.rotationalVelocity >= minimumVrot else { continue }
                 let mid = LatLon(latitude: (m.outbound.position.latitude + m.inbound.position.latitude) / 2,
                                  longitude: (m.outbound.position.longitude + m.inbound.position.longitude) / 2)
@@ -1034,6 +1122,10 @@ extension MCPToolbox {
                 ($0.measurement.outbound.ray == h.measurement.outbound.ray && $0.measurement.outbound.bin == h.measurement.outbound.bin)
                     || ($0.measurement.inbound.ray == h.measurement.inbound.ray && $0.measurement.inbound.bin == h.measurement.inbound.bin)
                     || $0.midpoint.distanceAndAzimuth(to: h.midpoint).distance < 3000 }) {
+                var h = h
+                let q = h.measurement.velocityQuantity
+                h.outboundCheck = CoupletCaliper.peakCheck(volume: volume, sweepIndex: s, gate: h.measurement.outbound, quantity: q)
+                h.inboundCheck = CoupletCaliper.peakCheck(volume: volume, sweepIndex: s, gate: h.measurement.inbound, quantity: q)
                 kept.append(h)
             }
             results.withLock { $0 += kept }
@@ -1048,8 +1140,10 @@ extension MCPToolbox {
     }
 
     /// The couplet as JSON with its reliability flags: "low" for POOR dealiasing or a low-confidence gate, 125 m dual-PRF noise,
-    /// isolated detections or weak echo; "moderate" when other caveats apply; "higher" otherwise.
-    func assessCouplet(_ c: MCPCouplet, continuity: (volumes: Int, sweeps: Int), minimumDBZ: Double) -> CoupletAssessment {
+    /// weak echo, isolated detections, or no supporting couplet (`CoupletContinuity`) — on a dual-PRF sweep an extreme
+    /// one unfolding step off its surroundings needs that support most; "moderate" when other caveats apply; "higher"
+    /// otherwise.
+    func assessCouplet(_ c: MCPCouplet, continuity: CoupletContinuity, minimumDBZ: Double) -> CoupletAssessment {
         let m = c.measurement
         guard let loaded = model.volumes.first(where: { $0.key == c.key }), loaded.volume.sweeps.indices.contains(m.sweepIndex) else {
             return CoupletAssessment(json: .null, reliability: "low", gateLength: 0)
@@ -1066,6 +1160,16 @@ extension MCPToolbox {
         if continuity.volumes == 0 {
             flags.append("isolated: no couplet of the same sense within 6 km in another volume (±15 min)"
                          + (continuity.sweeps > 0 ? "; seen on \(continuity.sweeps) other sweep(s) of this volume only" : ""))
+        } else if continuity.supporting == 0 {
+            flags.append(String(format: "uncorroborated: the couplets of the same sense within 6 km (other sweeps, ±15 min) are all "
+                                + "below half its ΔV/2 (%.1f m/s) or suspect", m.rotationalVelocity / 2))
+        }
+        for (name, check) in [("outbound", c.outboundCheck), ("inbound", c.inboundCheck)] {
+            guard let check, let step = check.dualPRFStep else { continue }
+            flags.append(String(format: "the %@ extreme may be a dual-PRF unfolding error: %+.1f m/s is %+.1f from the median around it "
+                                + "(%+.1f), one unfolding step (%+.1f)", name, check.background + check.deviation, check.deviation,
+                                check.background, step)
+                         + (continuity.supporting > 0 ? "; corroborated by \(continuity.supporting) other sweep(s)/volume(s)" : ""))
         }
         let rotational = Self.isRotational(m)
         if !rotational {
@@ -1093,10 +1197,15 @@ extension MCPToolbox {
         }
         let severe = flags.contains {
             $0.hasPrefix("dealiasing grade POOR") || $0.hasPrefix("an extreme gate has low") || $0.hasPrefix("125 m")
-                || $0.hasPrefix("isolated") || $0.hasPrefix("weak") || $0.hasPrefix("velocity not")
+                || $0.hasPrefix("isolated") || $0.hasPrefix("uncorroborated") || $0.hasPrefix("weak") || $0.hasPrefix("velocity not")
         }
-        func gateJSON(_ g: CaliperGateCheck) -> JSONValue {
-            ["fold": g.fold.map { .int($0) } ?? .null, "confidence_pct": g.confidence.map { .rounded($0, 0) } ?? .null]
+        func gateJSON(_ g: CaliperGateCheck, _ check: CoupletCaliper.PeakCheck?) -> JSONValue {
+            var o: [String: JSONValue] = ["fold": g.fold.map { .int($0) } ?? .null, "confidence_pct": g.confidence.map { .rounded($0, 0) } ?? .null]
+            if let check {
+                o["median_around_ms"] = .rounded(check.background, 1)
+                if let step = check.dualPRFStep { o["dual_prf_step_ms"] = .rounded(step, 1) }
+            }
+            return .object(o)
         }
         let grade = model.analysis.analysis(c.key)?.dealias[m.sweepIndex]
         let reliability = severe ? "low" : flags.isEmpty ? "higher" : "moderate"
@@ -1107,7 +1216,7 @@ extension MCPToolbox {
             "outbound_ms": .rounded(m.outbound.velocity, 1), "inbound_ms": .rounded(m.inbound.velocity, 1),
             "separation_km": .rounded(m.separation / 1000, 2), "shear_per_s": .rounded(m.shear, 4),
             "sense": .string(m.sense.rawValue), "rotation": .bool(rotational),
-            "outbound_gate": gateJSON(gates.outbound), "inbound_gate": gateJSON(gates.inbound),
+            "outbound_gate": gateJSON(gates.outbound, c.outboundCheck), "inbound_gate": gateJSON(gates.inbound, c.inboundCheck),
             "dealiasing_grade": grade.map { .string($0.grade.title.lowercased()) } ?? .null,
             "gate_to_gate": .bool(m.gateToGate),
             "at": c.midpoint.json, "range_km": .rounded(m.groundRange / 1000, 1),
@@ -1116,6 +1225,7 @@ extension MCPToolbox {
             "velocity_quantity": .string(m.velocityQuantity.name), "reflectivity_dbz": dbz,
             "reflectivity_median_dbz": c.reflectivity.map { $0.isFinite ? .rounded($0, 1) : "no echo" } ?? .null,
             "other_volumes_with_couplet": .int(continuity.volumes), "other_sweeps_with_couplet": .int(continuity.sweeps),
+            "supporting_couplets": .int(continuity.supporting),
             "high_nyquist_sweep": .bool((sweep.nyquistVelocity ?? 0) >= 20),
             "reliability": .string(reliability), "flags": .array(flags.map { .string($0) }),
         ]
@@ -1181,19 +1291,24 @@ extension MCPToolbox {
     }
 
     /// Continuity of a couplet: other volumes (±15 min) with a couplet of the same sense within 6 km, and other sweeps
-    /// of the same volume with one. `among` holds only couplets with echo (weaker ones are dropped before).
-    nonisolated static func continuity(_ c: MCPCouplet, among found: [MCPCouplet]) -> (volumes: Int, sweeps: Int) {
-        var volumes = Set<String>()
-        var sweeps = Set<Int>()
+    /// of the same volume with one; and of those, the ones that support it (`CoupletContinuity`). `among` holds only
+    /// couplets with echo (weaker ones are dropped before).
+    nonisolated static func continuity(_ c: MCPCouplet, among found: [MCPCouplet]) -> CoupletContinuity {
+        var volumes = Set<String>(), sweeps = Set<Int>()
+        var supportingVolumes = Set<String>(), supportingSweeps = Set<Int>()
         for o in found where o.measurement.sense == c.measurement.sense
             && abs(o.time.timeIntervalSince(c.time)) <= 900 && o.midpoint.distanceAndAzimuth(to: c.midpoint).distance <= 6000 {
+            let supports = o.measurement.rotationalVelocity >= 0.5 * c.measurement.rotationalVelocity && !o.dualPRFSuspect
             if o.key != c.key {
                 volumes.insert(o.key)
+                if supports { supportingVolumes.insert(o.key) }
             } else if o.measurement.sweepIndex != c.measurement.sweepIndex {
                 sweeps.insert(o.measurement.sweepIndex)
+                if supports { supportingSweeps.insert(o.measurement.sweepIndex) }
             }
         }
-        return (volumes.count, sweeps.count)
+        return CoupletContinuity(volumes: volumes.count, sweeps: sweeps.count, supportingVolumes: supportingVolumes.count,
+                                 supportingSweeps: supportingSweeps.count)
     }
 
     /// Rotation only for cyclonic/anticyclonic shear (`CaliperResult.isRotational`); radial shear is not rotation.
@@ -1241,24 +1356,16 @@ extension MCPToolbox {
             let f = (h - lo.height) / (hi.height - lo.height)
             return WindVector(u: lo.wind.u + f * (hi.wind.u - lo.wind.u), v: lo.wind.v + f * (hi.wind.v - lo.wind.v))
         }
-        let base = levels[0]
-        var shear: [String: JSONValue] = [:]
-        for top in [1.0, 3, 6] {
-            let h = loaded.volume.site.height + top * 1000
-            if let w = wind(at: h) {
-                shear["0_\(Int(top))_km_ms"] = .rounded(hypot(w.u - base.wind.u, w.v - base.wind.v), 1)
-            } else {
-                shear["0_\(Int(top))_km_ms"] = .null
-            }
-        }
+        let siteHeight = loaded.volume.site.height
+        let shear = Self.bulkShear(levels: levels.map { (height: $0.height - siteHeight, wind: $0.wind) }, wind: { wind(at: $0 + siteHeight) })
         var motion: JSONValue = .null
         if let m = analysis.motion {
             motion = ["from_deg": .rounded(m.directionFrom, 0), "speed_ms": .rounded(m.speed, 1), "source": .string(analysis.motionTitle)]
         }
-        let result: JSONValue = [
+        var result: JSONValue = [
             "radar": radarDescription(loaded), "time": Self.iso(loaded.time), "velocity": .string(vad.velocityQuantity.name),
             "levels": .array(rows),
-            "mean_wind_0_6_km": analysis.meanWind.map { ["from_deg": .rounded($0.directionFrom, 0), "speed_ms": .rounded($0.speed, 1)] } ?? .null,
+            "mean_wind": analysis.meanWind.map(Self.meanWindJSON) ?? .null,
             "bulk_shear": .object(shear), "storm_motion_for_srv": motion,
             "flags": .array(([
                 "VAD assumes uniform wind over each ring around the radar: convective outflows and storms distort it",
@@ -1267,11 +1374,54 @@ extension MCPToolbox {
                  ? [String(format: "levels reach only %.1f km: shear over deeper layers is not available (null)", (levels.last?.height ?? 0) / 1000)]
                  : [])).map { .string($0) }),
         ]
+        if case .object(var o) = result {
+            // The old key only where its name is true: a mean from near the ground to 4 km or more.
+            if let m = analysis.meanWind, m.bottom <= Self.bulkShearMaximumBase, m.deepEnough {
+                o["mean_wind_0_6_km"] = ["from_deg": .rounded(m.wind.directionFrom, 0), "speed_ms": .rounded(m.wind.speed, 1)]
+            }
+            if analysis.motion == nil {
+                o["storm_motion_note"] = .string("No storm motion, so no SRV: " + analysis.motionTitle.replacingOccurrences(of: "none: ", with: "")
+                    .replacingOccurrences(of: Self.viewerHowTo, with: Self.claudeHowTo))
+            }
+            result = .object(o)
+        }
         let lowest = levels[0]
-        return .data(String(format: "VAD at %@: %d levels %.1f–%.1f km; lowest %.0f° %.1f m/s", ISOTime.string(loaded.time), levels.count,
+        return .data(String(format: "VAD at %@: %d levels %.1f–%.1f km MSL; lowest %.0f° %.1f m/s", ISOTime.string(loaded.time), levels.count,
                             lowest.height / 1000, (levels.last?.height ?? 0) / 1000, lowest.wind.directionFrom, lowest.wind.speed)
-                     + (analysis.meanWind.map { String(format: "; 0–6 km mean from %.0f° at %.1f m/s.", $0.directionFrom, $0.speed) } ?? "."),
+                     + (analysis.meanWind.map { "; " + $0.title + String(format: " from %.0f° at %.1f m/s.", $0.wind.directionFrom, $0.wind.speed) } ?? "."),
                      result)
+    }
+
+    /// Bulk shear may start only from a near-surface wind: the lowest VAD level at most this high (m above the radar).
+    nonisolated static let bulkShearMaximumBase = 500.0
+
+    /// Bulk shear (vector difference) from the lowest level to 1, 3 and 6 km above the radar, with the real base height.
+    /// `levels` are sorted, heights above the radar; `wind(h)` interpolates (nil outside the levels). All null, with the
+    /// reason, when the lowest level is above `bulkShearMaximumBase`: a shear from 1.5 km is not a 0–1 km shear.
+    nonisolated static func bulkShear(levels: [(height: Double, wind: WindVector)], wind: (Double) -> WindVector?) -> [String: JSONValue] {
+        guard let base = levels.first else { return [:] }
+        var shear: [String: JSONValue] = ["base_km_agl": .rounded(base.height / 1000, 2)]
+        let nearSurface = base.height <= bulkShearMaximumBase
+        for top in [1.0, 3, 6] {
+            let key = "0_\(Int(top))_km_ms"
+            if nearSurface, top * 1000 > base.height, let w = wind(top * 1000) {
+                shear[key] = .rounded(hypot(w.u - base.wind.u, w.v - base.wind.v), 1)
+            } else {
+                shear[key] = .null
+            }
+        }
+        shear["note"] = nearSurface
+            ? .string(String(format: "from the lowest VAD level (%.2f km AGL) to 1, 3 and 6 km AGL; null where the levels do not reach", base.height / 1000))
+            : .string(String(format: "null: the lowest VAD level is %.1f km AGL, above %.1f km, so there is no near-surface wind to start from",
+                             base.height / 1000, bulkShearMaximumBase / 1000))
+        return shear
+    }
+
+    nonisolated static func meanWindJSON(_ m: VADMeanWind) -> JSONValue {
+        ["from_deg": .rounded(m.wind.directionFrom, 0), "speed_ms": .rounded(m.wind.speed, 1),
+         "layer_bottom_km_agl": .rounded(m.bottom / 1000, 2), "layer_top_km_agl": .rounded(m.top / 1000, 2), "levels": .int(m.levels),
+         "weighting": "thickness (trapezoids between levels)", "label": .string(m.title),
+         "default_storm_motion": .bool(m.deepEnough)]
     }
 
     // MARK: sweep_summary
@@ -1350,6 +1500,17 @@ extension MCPToolbox {
         let analysis = model.analysis.analysis(loaded.key)
         var volumeNotes: [String] = []
         if let p = loaded.parts, !p.missing.isEmpty { volumeNotes.append("Incomplete volume: \(p.missingText).") }
+        for (i, sweep) in volume.sweeps.enumerated() {
+            if let bad = sweep.attributes[ODIMReader.undecodableAttribute] {
+                volumeNotes.append(String(format: "Sweep %d (%.1f°): moment(s) could not be decoded and are missing: ", i, sweep.elevation)
+                                   + bad + ".")
+            }
+            if sweep.isTerrainFollowing {
+                let e = (0..<sweep.rayCount).map { sweep.rayElevation($0) }
+                volumeNotes.append(String(format: "Sweep %d is terrain-following: its elevation varies by azimuth (%.1f–%.1f°; %.1f° is "
+                                          + "nominal); heights use each ray's elevation.", i, e.min() ?? 0, e.max() ?? 0, sweep.elevation))
+            }
+        }
         let dealias = analysis?.dealias ?? [:]
         for grade in [SweepDealiasInfo.Grade.poor, .fair] {
             let sweeps = dealias.filter { $0.value.grade == grade }.keys.sorted()
@@ -1384,7 +1545,7 @@ extension MCPToolbox {
         if let p = args.point() {
             let polar = Self.polar(volume, p)
             let ppi = Self.ppiSweeps(volume)
-            let beams = ppi.map { Self.beam(volume, sweep: volume.sweeps[$0], groundRange: polar.range) }
+            let beams = ppi.map { Self.beam(volume, sweep: volume.sweeps[$0], groundRange: polar.range, azimuth: polar.azimuth) }
             if let lowest = beams.first {
                 pointNotes.append(String(format: "Range %.0f km: the lowest beam's centre is %.1f km above sea level (bottom %.1f km); "
                                          + "nothing below is seen.", polar.range / 1000, lowest["beam_centre_km_msl"]?.doubleValue ?? 0,
@@ -1400,7 +1561,7 @@ extension MCPToolbox {
                     pointNotes.append("The elevations reach above any storm top here; echo tops are limited by the gaps between elevations, not by the highest beam.")
                 }
             }
-            pointNotes += sweepFlags(loaded, sweepIndex: ppi.first ?? 0, groundRange: polar.range, velocity: false)
+            pointNotes += sweepFlags(loaded, sweepIndex: ppi.first ?? 0, groundRange: polar.range, azimuth: polar.azimuth, velocity: false)
             pointJSON = ["point": p.json, "range_km": .rounded(polar.range / 1000, 1), "beams": .array(beams)]
         }
         let limits = [

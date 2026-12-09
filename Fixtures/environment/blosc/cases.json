@@ -1,0 +1,126 @@
+{
+ "library": "c-blosc 1.21.6",
+ "cases": [
+  {
+   "name": "lz4_shuffle_split",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "lz4",
+   "shuffle": 1,
+   "blocksize": 16384,
+   "splitmode": 1,
+   "flags": 33,
+   "compressed": 10865
+  },
+  {
+   "name": "lz4_shuffle_nosplit",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "lz4",
+   "shuffle": 1,
+   "blocksize": 65536,
+   "splitmode": 2,
+   "flags": 49,
+   "compressed": 10756
+  },
+  {
+   "name": "lz4_bitshuffle",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "lz4",
+   "shuffle": 2,
+   "blocksize": 16384,
+   "splitmode": 1,
+   "flags": 36,
+   "compressed": 14514
+  },
+  {
+   "name": "lz4_noshuffle",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "lz4",
+   "shuffle": 0,
+   "blocksize": 65536,
+   "splitmode": 2,
+   "flags": 48,
+   "compressed": 16615
+  },
+  {
+   "name": "lz4hc_shuffle",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "lz4hc",
+   "shuffle": 1,
+   "blocksize": 16384,
+   "splitmode": 1,
+   "flags": 33,
+   "compressed": 6193
+  },
+  {
+   "name": "zlib_shuffle",
+   "raw": "f32",
+   "typesize": 4,
+   "cname": "zlib",
+   "shuffle": 1,
+   "blocksize": 16384,
+   "splitmode": 1,
+   "flags": 97,
+   "compressed": 5710
+  },
+  {
+   "name": "lz4_i64_shuffle",
+   "raw": "i64",
+   "typesize": 8,
+   "cname": "lz4",
+   "shuffle": 1,
+   "blocksize": 0,
+   "splitmode": 4,
+   "flags": 33,
+   "compressed": 419
+  },
+  {
+   "name": "lz4_i64_bitshuffle",
+   "raw": "i64",
+   "typesize": 8,
+   "cname": "lz4",
+   "shuffle": 2,
+   "blocksize": 2048,
+   "splitmode": 2,
+   "flags": 52,
+   "compressed": 1051
+  },
+  {
+   "name": "lz4_memcpy",
+   "raw": "rnd",
+   "typesize": 1,
+   "cname": "lz4",
+   "shuffle": 0,
+   "blocksize": 0,
+   "splitmode": 4,
+   "flags": 34,
+   "compressed": 3016
+  },
+  {
+   "name": "zstd_shuffle",
+   "raw": "i64",
+   "typesize": 8,
+   "cname": "zstd",
+   "shuffle": 1,
+   "blocksize": 0,
+   "splitmode": 4,
+   "flags": 145,
+   "compressed": 320
+  },
+  {
+   "name": "blosclz_shuffle",
+   "raw": "i64",
+   "typesize": 8,
+   "cname": "blosclz",
+   "shuffle": 1,
+   "blocksize": 0,
+   "splitmode": 4,
+   "flags": 1,
+   "compressed": 860
+  }
+ ]
+}

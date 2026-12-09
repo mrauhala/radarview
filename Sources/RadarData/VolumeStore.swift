@@ -19,6 +19,9 @@ public actor VolumeStore {
 
     /// Hidden temporary files older than this are leftovers from a crash and are deleted during eviction.
     static let stalePartAge: TimeInterval = 3600
+    /// An eviction frees the cache down to this fraction of `byteLimit`: a full cache is otherwise rescanned (every
+    /// file enumerated) after every download that pushes it over again.
+    static let evictionLowWater = 0.9
 
     private final class Download {
         let generation: UInt64
@@ -152,9 +155,22 @@ public actor VolumeStore {
             .appendingPathComponent(name, isDirectory: false)
     }
 
-    /// Evicts least recently used files until the cache holds at most `byteLimit` bytes.
+    /// Evicts least recently used files until the cache holds at most `byteLimit` bytes (then down to
+    /// `evictionLowWater` of it).
     public func trim() {
         evict(protecting: [])
+    }
+
+    /// Deletes a cached download that turned out unreadable (damaged in an earlier session or download), so the
+    /// next open downloads it again instead of failing on the same bytes. Only files inside the cache directory
+    /// are touched, never the user's own files. Returns true when a file was deleted.
+    @discardableResult
+    public nonisolated func discardUnreadable(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        let root = cacheDirectory.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        guard path.hasPrefix(root) else { return false }
+        return (try? FileManager.default.removeItem(at: url)) != nil
     }
 
     // MARK: - Download bookkeeping
@@ -286,8 +302,9 @@ public actor VolumeStore {
         }
         defer { estimatedBytes = total }
         guard total > byteLimit else { return }
+        let target = Int(Double(byteLimit) * Self.evictionLowWater)
         items.sort { $0.date < $1.date }
-        for item in items where total > byteLimit {
+        for item in items where total > target {
             if protected.contains(item.url.path) { continue }
             if (try? fileManager.removeItem(at: item.url)) != nil { total -= item.size }
         }

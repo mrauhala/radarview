@@ -230,6 +230,52 @@ private final class ProgressLog: Sendable {
         #expect(!(await store.isCached(b)))
     }
 
+    /// Regression: an eviction freed only down to the limit, so with a full cache every new download pushed it over
+    /// again and enumerated the whole cache (60,000 files: seconds per download). It frees down to 90 % now.
+    @Test func evictionFreesDownToNinetyPercent() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let site = directory.appendingPathComponent("fmi/fivih", isDirectory: true)
+        try FileManager.default.createDirectory(at: site, withIntermediateDirectories: true)
+        for i in 0..<12 {
+            let file = site.appendingPathComponent("f\(i).h5")
+            try testBytes(100).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: Double(i - 100))], ofItemAtPath: file.path)
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session(), byteLimit: 1000)
+        await store.trim()
+        let left = try FileManager.default.contentsOfDirectory(atPath: site.path).sorted()
+        // 1200 bytes → at most 900: the three oldest go (before: two, leaving exactly the limit).
+        #expect(left.count == 9)
+        #expect(!left.contains("f0.h5") && !left.contains("f2.h5") && left.contains("f3.h5"))
+    }
+
+    /// Regression: a cached download that could not be read (damaged earlier) failed every later open the same way,
+    /// since the cache served the same bytes. It is deleted on the failed read, so the next open downloads it again.
+    @Test(.enabled(if: DataFixtures.exists("dwd/ras07-pcpng01_sweeph5onem_dbzh_00-2026120820353300-isn-10873-hd5.h5")))
+    func unreadableCachedFileIsDownloadedAgain() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let good = try DataFixtures.data("dwd/ras07-pcpng01_sweeph5onem_dbzh_00-2026120820353300-isn-10873-hd5.h5")
+        let served = Mutex(0)
+        let (host, log) = MockURLProtocol.register { _ in
+            // First a damaged copy (also of another size than the good one), then the real file.
+            served.withLock { $0 += 1; return $0 } == 1 ? .body(testBytes(good.count / 2)) : .body(good)
+        }
+        let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
+        let ref = reference(host, "sweep.h5", site: "deisn")
+        await #expect(throws: (any Error).self) { _ = try await store.volume(for: ref) }
+        #expect(!(await store.isCached(ref)))
+        let assembled = try await store.volume(for: ref)
+        #expect(assembled.volume.sweeps.count == 1)
+        #expect(log.count == 2)
+        // A file of the user's own is never deleted.
+        let own = directory.deletingLastPathComponent().appendingPathComponent("own-\(UUID().uuidString).h5")
+        try testBytes(10).write(to: own)
+        defer { try? FileManager.default.removeItem(at: own) }
+        #expect(!store.discardUnreadable(own) && FileManager.default.fileExists(atPath: own.path))
+    }
+
     @Test func staleTemporaryFilesAreSweptAndFreshOnesKept() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

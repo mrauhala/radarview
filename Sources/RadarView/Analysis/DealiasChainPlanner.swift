@@ -15,6 +15,8 @@ struct DealiasChainPlanner {
         var chain: DealiasChainLink?
         /// SRV and LLSD were made with the current storm motion and shear mask.
         var productsCurrent: Bool
+        /// The dealiasing was made with the environment first guess the settings want (false: redo it in full).
+        var dealiasCurrent = true
     }
 
     var nodes: [String: Node]
@@ -44,7 +46,9 @@ struct DealiasChainPlanner {
             if let m = memo[key] { return m }
             guard let e = nodes[key], let chain = e.chain, depth < 10_000 else { return false }
             let result: Bool
-            if !chaining {
+            if !e.dealiasCurrent {
+                result = false
+            } else if !chaining {
                 result = chain.previousKey == nil
             } else if let p = predecessor(of: key) {
                 result = !chain.provisional && chain.previousKey == p

@@ -90,12 +90,15 @@ extension Renderer {
             // from the left, then the title is shortened, rather than the time.
             var shownBadges = badges.count
             var detail: TextRun? = detailRuns.first { fits($0, badges: shownBadges, titleWidth: title.width) }
+            // The title's first word (the viewport letter of a multi-view layout) is never cut: the time yields to it.
+            let keep = Self.titleKeep(viewport.title)
             if detail == nil, let essential = detailRuns.last, !viewport.titleDetailAlternatives.isEmpty {
                 while shownBadges > 0, !fits(essential, badges: shownBadges, titleWidth: title.width) { shownBadges -= 1 }
                 detail = essential
                 if !fits(essential, badges: shownBadges, titleWidth: title.width) {
                     let room = end - essential.width - 12 * s - titleX
-                    title = shortened(viewport.title, toWidth: room)
+                    title = shortened(viewport.title, toWidth: room, keeping: keep)
+                    if title.width > room { detail = nil }
                 }
             }
             appendRun(title, origin: SIMD2(titleX, baseline), color: theme.titleText, halo: noHalo, to: &titles)
@@ -136,18 +139,35 @@ extension Renderer {
         drawGlyphs(labels, atlas: labelAtlas, encoder: encoder, arena: arena)
     }
 
-    /// `text` cut to fit `width` with an ellipsis (title font); empty when not even "…" fits.
-    func shortened(_ text: String, toWidth width: Float) -> TextRun {
+    /// The characters of `title` the strip never cuts: its first word ("A" of "A  DBZH 0.5°").
+    static func titleKeep(_ title: String) -> Int {
+        let trimmed = title.drop { $0 == " " }
+        let leading = title.count - trimmed.count
+        return leading + (trimmed.firstIndex(of: " ").map { trimmed.distance(from: trimmed.startIndex, to: $0) } ?? trimmed.count)
+    }
+
+    /// `text` cut to fit `width` with an ellipsis (title font), never shorter than its first `keep` characters:
+    /// those alone (with "…" when it fits) when nothing more fits, even past `width`. Empty when `keep` is 0 and not
+    /// even "…" fits.
+    func shortened(_ text: String, toWidth width: Float, keeping keep: Int = 0) -> TextRun {
         let full = titleCache.run(text, atlas: titleAtlas)
         guard full.width > width else { return full }
         let characters = Array(text)
-        var lo = 0, hi = characters.count
+        let minimum = min(max(keep, 0), characters.count)
+        func cut(_ n: Int) -> String { String(characters[..<n]).trimmingCharacters(in: .whitespaces) + "…" }
+        var lo = minimum, hi = characters.count
         while lo < hi {
             let mid = (lo + hi + 1) / 2
-            let candidate = String(characters[..<mid]).trimmingCharacters(in: .whitespaces) + "…"
-            if titleCache.run(candidate, atlas: titleAtlas).width <= width { lo = mid } else { hi = mid - 1 }
+            if titleCache.run(cut(mid), atlas: titleAtlas).width <= width { lo = mid } else { hi = mid - 1 }
         }
-        return titleCache.run(lo > 0 ? String(characters[..<lo]).trimmingCharacters(in: .whitespaces) + "…" : "", atlas: titleAtlas)
+        if lo > minimum { return titleCache.run(cut(lo), atlas: titleAtlas) }
+        if minimum == 0 {
+            let ellipsis = titleCache.run("…", atlas: titleAtlas)
+            return ellipsis.width <= width ? ellipsis : titleCache.run("", atlas: titleAtlas)
+        }
+        let withEllipsis = titleCache.run(cut(minimum), atlas: titleAtlas)
+        if withEllipsis.width <= width { return withEllipsis }
+        return titleCache.run(String(characters[..<minimum]).trimmingCharacters(in: .whitespaces), atlas: titleAtlas)
     }
 
     /// The cached text layout of `scale`'s colour bar.

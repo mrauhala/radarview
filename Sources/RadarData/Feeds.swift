@@ -269,8 +269,10 @@ public struct DWDLiveFeed: VolumeFeed {
             let code = try DWDSource.code(for: site.id)
             let configuration = source.configuration
             var latestBySweep: [Int: DWDFile] = [:]
-            var emitted = Set<String>()
-            var completed = Set<Date>()
+            // Bounded: a live session runs for days (10 sweeps every 5 minutes).
+            var emitted = RecentKeys(capacity: 4096)
+            var completed = RecentKeys(capacity: 512)
+            func slotKey(_ slot: Date) -> String { String(slot.timeIntervalSince1970) }
             var lastEnd = Date.distantPast
             var misses = 0
 
@@ -290,16 +292,16 @@ public struct DWDLiveFeed: VolumeFeed {
             }
             /// Yields a newly seen sweep and, when its slot is then complete, the volume.
             func accept(_ file: DWDFile, publishedAt: Date?) {
-                guard emitted.insert(file.name(for: .dbzh, filter: configuration.filter)).inserted else { return }
+                guard emitted.insert(file.name(for: .dbzh, filter: configuration.filter)) else { return }
                 latestBySweep[file.sweep] = newer(file, latestBySweep[file.sweep])
                 lastEnd = max(lastEnd, file.endTime)
                 continuation.yield(.partAvailable(part(file, publishedAt: publishedAt)))
                 let slotFiles = latestBySweep.values.filter { $0.slot == file.slot }
-                if !completed.contains(file.slot), Set(slotFiles.map(\.sweep)) == Set(0..<product.sweepCount),
+                if !completed.contains(slotKey(file.slot)), Set(slotFiles.map(\.sweep)) == Set(0..<product.sweepCount),
                    let reference = DWDSource.reference(slot: file.slot, anchors: slotFiles.sorted { $0.sweep < $1.sweep },
                                                        product: product, siteID: site.id, configuration: configuration,
                                                        baseURL: source.baseURL) {
-                    completed.insert(file.slot)
+                    _ = completed.insert(slotKey(file.slot))
                     continuation.yield(.volumeComplete(reference))
                 }
             }
@@ -312,10 +314,10 @@ public struct DWDLiveFeed: VolumeFeed {
                     let references = DWDSource.volumes(from: files, product: product, siteID: site.id, code: code,
                                                        configuration: configuration, baseURL: source.baseURL)
                     if let complete = references.last(where: \.isComplete) {
-                        completed.insert(complete.nominalTime)
+                        _ = completed.insert(slotKey(complete.nominalTime))
                         continuation.yield(.volumeComplete(complete))
                         for file in files where file.slot <= complete.nominalTime {
-                            emitted.insert(file.name(for: .dbzh, filter: configuration.filter))
+                            _ = emitted.insert(file.name(for: .dbzh, filter: configuration.filter))
                             lastEnd = max(lastEnd, file.endTime)
                         }
                     }
@@ -453,7 +455,7 @@ public struct MeteoGateLiveFeed: VolumeFeed {
             // Start listening before the bootstrap listing so nothing published meanwhile is lost.
             let messages = client.events(subscribing: [Self.topic(platform: platform)])
             var objects: [String: ORDObject] = [:]
-            var emittedVolumes = Set<String>()
+            var emittedVolumes = RecentKeys(capacity: 1024)
             var dedupe = RecentKeys(capacity: 4096)
             /// Files already yielded from the bootstrap listing, and when they were listed: an announcement
             /// published before that is the same upload.
@@ -474,7 +476,7 @@ public struct MeteoGateLiveFeed: VolumeFeed {
                 if let complete = references.last(where: \.isComplete) {
                     continuation.yield(.volumeComplete(complete))
                     for reference in references where reference.nominalTime <= complete.nominalTime {
-                        emittedVolumes.insert(reference.id)
+                        _ = emittedVolumes.insert(reference.id)
                     }
                     for reference in references where reference.nominalTime > complete.nominalTime {
                         for file in reference.allParts {
@@ -515,7 +517,7 @@ public struct MeteoGateLiveFeed: VolumeFeed {
                     // A multi-part group is complete only against a known expected count (history).
                     for reference in references where reference.isComplete
                         && (!reference.isMultiPart || reference.expectedPartCount != nil)
-                        && emittedVolumes.insert(reference.id).inserted
+                        && emittedVolumes.insert(reference.id)
                         && reference.nominalTime >= (volume?.nominalTime ?? .distantFuture).addingTimeInterval(-900) {
                         continuation.yield(.volumeComplete(reference))
                     }
@@ -545,6 +547,8 @@ struct RecentKeys: Sendable {
         }
         return true
     }
+
+    func contains(_ key: String) -> Bool { members.contains(key) }
 
     var count: Int { members.count }
 }
@@ -593,7 +597,9 @@ public struct ORDNotification: Sendable, Hashable {
     /// SCAN files.
     public var revision: String? {
         guard object != "PVOL", let dataTime else { return nil }
-        return UTC.iso8601(dataTime) + (rscale.map { "-\(Int($0))m" } ?? "")
+        // rscale comes from the network: only a plausible gate length becomes part of the revision.
+        let gate = rscale.flatMap { $0 > 0 && $0 <= Self.maximumRangeScale ? Int(exactly: $0.rounded()) : nil }
+        return UTC.iso8601(dataTime) + (gate.map { "-\($0)m" } ?? "")
     }
 
     public init?(payload: Data, topic: String) {
@@ -625,9 +631,9 @@ public struct ORDNotification: Sendable, Hashable {
         self.dataTime = (properties["datetime"] as? String).flatMap(UTC.parseISO8601)
         self.publishedAt = (properties["pubtime"] as? String).flatMap(UTC.parseISO8601)
         self.object = meta["object"] as? String
-        self.nbins = Self.number(meta["nbins"]).map { Int($0) }
-        self.nrays = Self.number(meta["nrays"]).map { Int($0) }
-        self.rscale = Self.number(meta["rscale"])
+        self.nbins = Self.count(meta["nbins"])
+        self.nrays = Self.count(meta["nrays"])
+        self.rscale = Self.number(meta["rscale"]).flatMap { $0 > 0 && $0 <= Self.maximumRangeScale ? $0 : nil }
         self.length = Self.number(link["length"]).flatMap { $0 >= 0 && $0 < 1e10 ? Int($0) : nil }
         let geometry = root["geometry"] as? [String: Any]
         if let point = geometry?["coordinates"] as? [String: Any] {
@@ -635,6 +641,16 @@ public struct ORDNotification: Sendable, Hashable {
         } else if let pair = geometry?["coordinates"] as? [Any], pair.count >= 2 {
             longitude = Self.number(pair[0]); latitude = Self.number(pair[1])
         }
+    }
+
+    /// Largest gate length (m) taken from an announcement; anything else is treated as missing.
+    static let maximumRangeScale = 100_000.0
+
+    /// A whole count in 1…1 000 000 (bins, rays) from a JSON number or numeric string; nil otherwise (a
+    /// fraction, a huge or negative value would otherwise trap in `Int(_:)`).
+    static func count(_ value: Any?) -> Int? {
+        guard let n = number(value), n >= 1, n <= 1_000_000 else { return nil }
+        return Int(exactly: n)
     }
 
     /// A finite number from a JSON number or numeric string.

@@ -93,6 +93,10 @@ public enum VADProfiler {
         public var velocityQuantity: Quantity
         /// True when the volume was dealiased by this call.
         public var dealiasedHere: Bool
+        /// The highest the scan can reach (m MSL): the beam centre of the highest sweep used, at the outer range
+        /// limit (`Options.maximumRange` or the sweep's end). A scan strategy without high elevations stops lower
+        /// (FMI's 5-minute volumes: 9° → about 6.5 km), however deep the echo. nil without a usable sweep.
+        public var scanTop: Double? = nil
 
         /// The profile as a `WindProfile` (e.g. as the dealiaser's environmental reference).
         public var windProfile: WindProfile {
@@ -208,7 +212,19 @@ public enum VADProfiler {
         }
         let rings = slots.values().flatMap { $0 }.sorted { $0.height < $1.height }
         return Profile(site: volume.site, time: volume.nominalTime, levels: aggregate(rings, options: options),
-                       rings: rings, velocityQuantity: quantity, dealiasedHere: dealiasedHere)
+                       rings: rings, velocityQuantity: quantity, dealiasedHere: dealiasedHere,
+                       scanTop: scanTop(sweeps: indices.map { vol.sweeps[$0] }, siteHeight: volume.site.height, options: options))
+    }
+
+    /// `Profile.scanTop` of `sweeps` (those with the velocity).
+    public static func scanTop(sweeps: [Sweep], siteHeight: Double, options: Options = Options()) -> Double? {
+        sweeps.compactMap { sweep -> Double? in
+            guard abs(sweep.elevation) >= options.minimumElevation, abs(sweep.elevation) <= options.maximumElevation else { return nil }
+            let g = SweepGeometry(sweep)
+            let end = min(options.maximumRange, g.rangeStart + Double(g.bins) * g.rangeStep)
+            guard end > options.minimumRange else { return nil }
+            return options.beam.heightAboveAntenna(range: end, elevation: sweep.elevation) + siteHeight
+        }.max()
     }
 
     /// Layer aggregation of ring fits.

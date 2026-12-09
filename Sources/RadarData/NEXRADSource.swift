@@ -255,12 +255,15 @@ public struct NEXRADSource: RadarSource {
     }
 
     /// Candidates for the newest volume directory: the last number of every run of consecutive numbers
-    /// (wrapping 999 → 1), the run before the widest gap first. Stray old directories also end runs, so the
-    /// caller compares the candidates' times. Empty when every number 1…999 is present.
+    /// (wrapping 999 → 1), the run before the widest gap first, each followed by the (up to
+    /// `strayAllowance`) numbers before it: a stray old directory right after the live one (the radar writing
+    /// 867, a stray 868) ends the live run, so the newest directory is then not itself a run end. The caller
+    /// compares the candidates' times. Empty when every number 1…999 is present.
     static func newestVolumeCandidates(_ numbers: [Int]) -> [Int] {
         let sorted = Array(Set(numbers.filter { (1...999).contains($0) })).sorted()
         guard sorted.count < 999, !sorted.isEmpty else { return [] }
         func next(_ n: Int) -> Int { n == 999 ? 1 : n + 1 }
+        func previous(_ n: Int) -> Int { n == 1 ? 999 : n - 1 }
         let present = Set(sorted)
         var ends: [(number: Int, gap: Int)] = []
         for (i, n) in sorted.enumerated() where !present.contains(next(n)) {
@@ -268,11 +271,35 @@ public struct NEXRADSource: RadarSource {
             let gap = (following - n + 999) % 999
             ends.append((n, gap == 0 ? 999 : gap))
         }
-        return ends.sorted { $0.gap > $1.gap }.map(\.number)
+        let runEnds = ends.sorted { $0.gap > $1.gap }.map(\.number)
+        var candidates = runEnds
+        for end in runEnds {
+            var n = end
+            for _ in 0..<strayAllowance {
+                n = previous(n)
+                guard present.contains(n) else { break }
+                if !candidates.contains(n) { candidates.append(n) }
+            }
+        }
+        return candidates
     }
 
-    /// The chunk reference of a (possibly unfinished) volume: complete once the end chunk is listed.
+    /// Stray directories tolerated right after the newest one (`newestVolumeCandidates`).
+    static let strayAllowance = 2
+
+    /// The chunks of a directory's newest volume, in sequence order; empty unless its start chunk (`S`) is among
+    /// them. A directory can hold a stray chunk of an older volume next to the current volume's chunks (KTLX/868 on
+    /// 2026-12-09 kept `20261206-043145-096-I`): mixing them would give the volume the stray's time and file.
+    static func newestVolumeChunks(_ chunks: [Chunk]) -> [Chunk] {
+        guard let newest = chunks.map(\.name.volumeTime).max() else { return [] }
+        let current = chunks.filter { $0.name.volumeTime == newest }.sorted { $0.name.sequence < $1.name.sequence }
+        return current.contains { $0.name.kind == "S" } ? current : []
+    }
+
+    /// The chunk reference of a directory's newest (possibly unfinished) volume (`newestVolumeChunks`): complete
+    /// once the end chunk is listed; nil when the directory holds no volume with its start chunk.
     static func chunkReference(siteID: String, chunks: [Chunk]) -> VolumeReference? {
+        let chunks = newestVolumeChunks(chunks)
         guard let first = chunks.first else { return nil }
         let parts = chunks.map { VolumePart(url: $0.url, byteCount: $0.size, time: $0.lastModified) }
         let complete = chunks.contains { $0.name.kind == "E" }

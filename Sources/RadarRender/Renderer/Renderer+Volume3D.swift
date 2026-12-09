@@ -76,6 +76,10 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
     let renderer3D: Volume3DRenderer
     let cache = BrickCache()
     private var states: [Int: ViewState] = [:]
+    /// Why a viewport's 3D image was not made this frame (the placeholder says it).
+    private var failures: [Int: String] = [:]
+
+    func placeholderReason(index: Int) -> String? { failures[index] }
     private var frameNumber = 0
     private var opacityTables: [Int: [Float]] = [:]
     private var levelTables: [Int: [IsoLevel]] = [:]
@@ -130,6 +134,7 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
 
     func prepare(_ viewport: Viewport, index: Int, commandBuffer: MTLCommandBuffer, renderer: Renderer) {
         let context = renderer.context
+        failures[index] = nil
         guard case .volume3D(let p) = viewport.content else {
             states[index]?.shown = nil
             return
@@ -142,6 +147,8 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
               let quantity = single?.quantity ?? compositeInput?.0.quantity,
               let layerScale = single?.scale ?? compositeInput?.0.scale else {
             states[index]?.shown = nil
+            failures[index] = viewport.volumeLayers.isEmpty && viewport.composite == nil
+                ? "No volume to build it from" : "No usable sweeps carry the quantity"
             return
         }
         let state = states[index] ?? ViewState()
@@ -212,7 +219,11 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
             }
             build.commit()
         }
-        guard let brick else { state.shown = nil; return }
+        guard let brick else {
+            state.shown = nil
+            failures[index] = "The volume brick could not be built (GPU memory)"
+            return
+        }
         state.brick = brick
 
         // Second quantity colouring the isosurfaces.
@@ -327,7 +338,11 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
             return renderer3D.makeTargets(width: width, height: height, label: "3D view \(index)\(reduced ? " (reduced)" : "")")
         }
         if reduced { state.reduced = targets(state.reduced) } else { state.full = targets(state.full) }
-        guard let target = reduced ? state.reduced : state.full else { state.shown = nil; return }
+        guard let target = reduced ? state.reduced : state.full else {
+            state.shown = nil
+            failures[index] = "No image buffer for the 3D view (GPU memory)"
+            return
+        }
         state.shown = target
         guard state.frames < goal else { return }
 
@@ -364,6 +379,7 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
         guard !states.isEmpty else { return }
         for index in states.keys where index >= scene.viewports.count || scene.viewports[index].content.kind != .volume3D {
             states[index] = nil
+            failures[index] = nil
         }
     }
 

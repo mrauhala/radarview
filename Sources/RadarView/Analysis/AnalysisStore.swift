@@ -26,9 +26,11 @@ nonisolated struct AnalysisSettings: Codable, Hashable, Sendable {
     var dimLowConfidence = false
     var dealiasPanel = false
     var shearMask: ShearConfidenceMask = .automatic
-    /// Velocity colour range: nil = adaptive (`DerivedEncoding.velocityLimit` of the dealiased field, ±32…±100).
+    /// Velocity colour range: nil = adaptive (`VelocityRange`: 99th percentile of the echo's |V|, ±8…±100 m/s).
     /// The user's window/level range of the velocity group overrides both.
     var adaptiveVelocityRange = true
+    /// Dealiasing first guess from the environment's wind profile (off by default; see `EnvironmentFirstGuess`).
+    var dealiasFirstGuess: EnvironmentFirstGuess = .off
 
     init() {}
 
@@ -52,6 +54,7 @@ nonisolated struct AnalysisSettings: Codable, Hashable, Sendable {
         dealiasPanel = try c.decodeIfPresent(Bool.self, forKey: .dealiasPanel) ?? d.dealiasPanel
         shearMask = try c.decodeIfPresent(ShearConfidenceMask.self, forKey: .shearMask) ?? d.shearMask
         adaptiveVelocityRange = try c.decodeIfPresent(Bool.self, forKey: .adaptiveVelocityRange) ?? d.adaptiveVelocityRange
+        dealiasFirstGuess = try c.decodeIfPresent(EnvironmentFirstGuess.self, forKey: .dealiasFirstGuess) ?? d.dealiasFirstGuess
     }
 }
 
@@ -168,13 +171,34 @@ final class AnalysisStore {
     private var cellSignature = ""
 
     /// The user's freezing level (m MSL) for POH: for this session only (a freezing level is a fact of one day;
-    /// it is not saved with the settings). Nil: each volume's bright-band estimate.
+    /// it is not saved with the settings). Nil: the environment's, else each volume's bright-band estimate.
     var userFreezingLevel: Double?
 
-    /// The freezing level POH uses for `key` (`FreezingLevel.level`: the user's, else a bright-band estimate with
-    /// confidence ≥ 0.5), nil when there is none (POH undefined).
+    /// The environment of each volume (`EnvironmentStore`, per volume key): storm motions and wind profile for the
+    /// analysis, and the freezing-level candidates.
+    var environment: [String: VolumeEnvironmentInputs] = [:]
+    var environmentFreezing: [String: VolumeFreezingInputs] = [:]
+    /// The user picked the nearest sounding's freezing level over the model's.
+    var preferSoundingFreezingLevel = false
+
+    /// The freezing level of `key` by the precedence rule (`FreezingLevel.choose`): the user's, else the model's
+    /// at the radar (or the nearest sounding's when picked), else a confident bright-band estimate; the others as
+    /// cross-checks. Nil when there is none (POH undefined).
+    func freezingChoice(_ key: String?) -> FreezingLevelChoice? {
+        let inputs = key.flatMap { environmentFreezing[$0] }
+        return FreezingLevel.choose(user: userFreezingLevel, model: inputs?.model, sounding: inputs?.sounding,
+                                    preferSounding: preferSoundingFreezingLevel, brightBand: analysis(key)?.freezingLevel)
+    }
+
+    /// The freezing level POH uses for `key` (m MSL; `freezingChoice`), nil when there is none.
     func freezingLevel(_ key: String?) -> Double? {
-        FreezingLevel.level(user: userFreezingLevel, estimate: analysis(key)?.freezingLevel)
+        freezingChoice(key)?.height
+    }
+
+    /// The 0 °C surface over the area when the model's value is the one used (cells take it at their centroid).
+    func freezingField(_ key: String?) -> IsothermSurface? {
+        guard let choice = freezingChoice(key), choice.used.origin == .model else { return nil }
+        return key.flatMap { environmentFreezing[$0]?.field }
     }
 
     // Couplet caliper
@@ -219,6 +243,29 @@ final class AnalysisStore {
         pump()
     }
 
+    /// New environment inputs (or the first-guess setting changed): SRV made from the environment and dealiasing
+    /// with its first guess are recomputed where they depend on it, the shown one first.
+    func environmentChanged(priority: String?) {
+        self.priority = priority ?? self.priority
+        pump()
+    }
+
+    /// Whether the analysis of `key` is current with the environment: SRV from the environment made with the
+    /// present inputs, the dealiasing first guess as the setting wants it.
+    private func environmentCurrent(_ e: Entry) -> (products: Bool, dealias: Bool) {
+        guard let a = e.analysis else { return (false, false) }
+        let inputs = environment[e.key]
+        let modelMotion: Bool
+        switch settings.motion {
+        case .model: modelMotion = true
+        case .vad: modelMotion = !(a.meanWind?.deepEnough ?? false)
+        case .fixed: modelMotion = false
+        }
+        let products = !modelMotion || a.environmentStamp == (inputs?.motions == nil ? nil : inputs?.stamp)
+        let wanted: Int? = settings.dealiasFirstGuess != .off && inputs?.windProfile != nil ? inputs?.stamp : nil
+        return (products, a.dealiasFirstGuessStamp == wanted && (wanted == nil || a.dealiasFirstGuessMode == settings.dealiasFirstGuess))
+    }
+
     /// Chaining on or off, or a new LLSD mask mode: affected volumes are recomputed, the shown one first.
     func settingsChanged(priority: String?) {
         self.priority = priority ?? self.priority
@@ -230,8 +277,11 @@ final class AnalysisStore {
     /// The chaining rule over the current entries.
     var chainPlanner: DealiasChainPlanner {
         DealiasChainPlanner(nodes: entries.mapValues { e in
-            DealiasChainPlanner.Node(key: e.key, site: e.site, time: e.time, generation: e.generation, chain: e.analysis?.chain,
-                                     productsCurrent: e.analysis.map { e.motion == settings.motion && $0.shearMask == settings.shearMask } ?? false)
+            let current = environmentCurrent(e)
+            return DealiasChainPlanner.Node(key: e.key, site: e.site, time: e.time, generation: e.generation, chain: e.analysis?.chain,
+                                            productsCurrent: e.analysis.map { e.motion == settings.motion && $0.shearMask == settings.shearMask } ?? false
+                                                && current.products,
+                                            dealiasCurrent: e.analysis == nil || current.dealias)
         }, chaining: settings.chainVolumes)
     }
 
@@ -291,10 +341,11 @@ final class AnalysisStore {
         busy = key
         let base = entry.base, prior = job == .products ? entry.analysis : nil
         let motion = settings.motion, mask = settings.shearMask, context = context, provisional = job == .provisional
+        let inputs = environment[key], guess = settings.dealiasFirstGuess
         Task.detached(priority: .utility) {
             let result = Self.compute(base: base, products: prior, motion: motion, shearMask: mask,
                                       previous: previous.map { ($0.volume, $0.key, $0.time, $0.generation) },
-                                      provisional: provisional, context: context)
+                                      provisional: provisional, context: context, environment: inputs, firstGuess: guess)
             await MainActor.run { self.finish(key, base: base, job: job, motion: motion, result: result) }
         }
     }
@@ -323,17 +374,18 @@ final class AnalysisStore {
     nonisolated static func compute(base: GPUVolume, products: VolumeAnalysis?, motion: StormMotion,
                                     shearMask: ShearConfidenceMask,
                                     previous: (volume: RadarVolume, key: String, time: Date, generation: Int)?,
-                                    provisional: Bool, context: RenderContext) -> (VolumeAnalysis, GPUVolume)? {
+                                    provisional: Bool, context: RenderContext, environment: VolumeEnvironmentInputs? = nil,
+                                    firstGuess: EnvironmentFirstGuess = .off) -> (VolumeAnalysis, GPUVolume)? {
         var analysis: VolumeAnalysis
         if var a = products {
             let applied = a.applied(to: base.volume)
-            let vector = motion.vector ?? a.meanWind
+            let (vector, title, fromEnvironment) = VolumeAnalyzer.stormMotion(motion, meanWind: a.meanWind, environment: environment?.motions)
             let srv = VolumeAnalyzer.stormRelative(applied, motion: vector)
             for i in a.derived.indices { a.derived[i][.stormRelativeVelocity] = srv.moments[i] }
             a.motion = vector
-            a.motionTitle = motion.vector != nil ? motion.title : (a.meanWind.map { m in
-                String(format: "VAD 0–6 km mean: from %03.0f° at %.1f m/s", m.directionFrom, m.speed)
-            } ?? "no VAD wind")
+            a.motionTitle = title
+            a.motionFromEnvironment = fromEnvironment
+            a.environmentStamp = fromEnvironment ? environment?.stamp : nil
             a.timings.stormRelative = srv.milliseconds
             if a.shearMask != shearMask {
                 let shear = VolumeAnalyzer.shear(applied, shearMask: shearMask)
@@ -347,7 +399,8 @@ final class AnalysisStore {
             }
             analysis = a
         } else {
-            analysis = VolumeAnalyzer.analyze(base.volume, motion: motion, previous: previous?.volume, shearMask: shearMask)
+            analysis = VolumeAnalyzer.analyze(base.volume, motion: motion, previous: previous?.volume, shearMask: shearMask,
+                                              environment: environment, dealiasFirstGuess: firstGuess)
             analysis.chain = DealiasChainLink(previousKey: previous?.key, previousTime: previous?.time,
                                               previousGeneration: previous?.generation ?? 0, provisional: provisional)
         }
@@ -365,7 +418,8 @@ final class AnalysisStore {
             let result = Self.compute(base: entry.base, products: job == .products ? entry.analysis : nil, motion: motion,
                                       shearMask: settings.shearMask,
                                       previous: previous.map { ($0.volume, $0.key, $0.time, $0.generation) },
-                                      provisional: job == .provisional, context: context)
+                                      provisional: job == .provisional, context: context, environment: environment[key],
+                                      firstGuess: settings.dealiasFirstGuess)
             busy = key
             finish(key, base: entry.base, job: job, motion: motion, result: result)
         }
@@ -395,10 +449,10 @@ final class AnalysisStore {
         cellsBusy = true
         let threshold = settings.cellThreshold, like = settings.likeWithLike, cache = cellCache
         let volumes = inputs.volumes
-        let levels = freezingLevels(volumes.map(\.key))
+        let levels = freezingLevels(volumes.map(\.key)), fields = freezingFields(volumes.map(\.key))
         Task.detached(priority: .utility) {
             let result = CellAnalyzer.run(volumes: volumes, threshold: threshold, likeWithLike: like, freezingLevels: levels,
-                                          cache: cache)
+                                          freezingFields: fields, cache: cache)
             await MainActor.run { self.finishCells(result, signature: inputs.signature) }
         }
     }
@@ -420,7 +474,7 @@ final class AnalysisStore {
         let series = volumes.filter { v in site == nil || Self.siteID(v.volume) == site }
         let result = CellAnalyzer.run(volumes: series.map { ($0.key, $0.volume) }, threshold: settings.cellThreshold,
                                       likeWithLike: settings.likeWithLike, freezingLevels: freezingLevels(series.map(\.key)),
-                                      cache: cellCache)
+                                      freezingFields: freezingFields(series.map(\.key)), cache: cellCache)
         cellCache.merge(result.computed) { _, new in new }
         cells = result.analysis
         cellSignature = cellsSignature(series)
@@ -432,11 +486,18 @@ final class AnalysisStore {
         return out
     }
 
+    private func freezingFields(_ keys: [String]) -> [String: IsothermSurface] {
+        var out: [String: IsothermSurface] = [:]
+        for key in keys { out[key] = freezingField(key) }
+        return out
+    }
+
     /// Threshold, mode and the volumes with their content (a replaced live volume re-segments) and freezing level
     /// (POH changes with it).
     private func cellsSignature(_ series: [LoadedVolume]) -> String {
         "\(settings.cellThreshold)|\(settings.likeWithLike)|"
-            + series.map { "\($0.key)#\(CellAnalyzer.fingerprint($0.volume))@\(freezingLevel($0.key).map { String(Int($0)) } ?? "-")" }
+            + series.map { "\($0.key)#\(CellAnalyzer.fingerprint($0.volume))@\(freezingLevel($0.key).map { String(Int($0)) } ?? "-")"
+                + CellAnalyzer.fieldTag(freezingField($0.key)) }
                 .joined(separator: ";")
     }
 
@@ -512,6 +573,13 @@ final class AnalysisStore {
                     result.warnings.insert("an extreme gate has low dealiasing confidence (\(low.map { String(format: "%.0f", $0) }.joined(separator: ", ")) %): "
                                            + "it may be off by 2·NI", at: 0)
                 }
+            }
+            // Dual-PRF: an extreme one unfolding step off the median around it may be an error the correction missed.
+            for (name, g) in [("outbound", m.outbound), ("inbound", m.inbound)] {
+                guard let c = CoupletCaliper.peakCheck(volume: volume, sweepIndex: r.sweepIndex, gate: g, quantity: m.velocityQuantity),
+                      let step = c.dualPRFStep else { continue }
+                result.warnings.insert(String(format: "%@ %+.1f m/s is %+.1f off the median around it: maybe a dual-PRF error (step %+.1f); "
+                                              + "check other sweeps and volumes", name, g.velocity, c.deviation, step), at: 0)
             }
             if !result.isRotational {
                 result.warnings.insert("\(m.sense.rawValue) (extremes along the beam): not rotation, Vrot does not apply", at: 0)

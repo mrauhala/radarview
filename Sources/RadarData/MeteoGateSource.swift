@@ -19,8 +19,9 @@ import Synchronization
 /// hold only the OPERA composites, which this source ignores). A missing archive month lists as empty.
 /// A listing that fails on the primary endpoint is retried once on the backup (24-hour bucket only).
 ///
-/// Listings are cached per day prefix and refreshed incrementally with `start-after`, at most every
-/// `minimumListingInterval` (30 s) for today and once for past days.
+/// Listings are cached per day prefix and refreshed by re-listing the newest scan cycle with `start-after`
+/// (merged by key; a re-uploaded key replaces the old entry), at most every `minimumListingInterval` (30 s)
+/// for today and once for past days.
 public struct MeteoGateSource: RadarSource {
     public static let sourceID = "meteogate"
     public let id = MeteoGateSource.sourceID
@@ -203,19 +204,31 @@ public struct MeteoGateSource: RadarSource {
     }
 }
 
-/// Day-prefix listings, refreshed with `start-after` from the last key seen.
+/// Day-prefix listings, refreshed by re-listing the newest scan cycle.
+///
+/// A refresh cannot continue from the last key seen: keys of one volume minute sort by their elevation *text*
+/// ("0.5" < "12.0" < "2.5" < "5.5"; FMI "11.0", "16.0", "25.0" before "5.0"), so sweeps uploaded after the
+/// listing that sort before its last key would never be seen. Instead every refresh lists again from the newest
+/// key minute minus one scan cycle (`<site>@<stamp>`, which sorts before every key of that minute) — one page
+/// per refresh — and merges by key, replacing an object whose ETag or size changed (FMI and ORD re-upload keys).
 final class ORDListingCache: Sendable {
     private struct Entry {
+        /// Sorted by key.
         var objects: [ORDObject]
         /// The `start-after` the entry was first listed from (it covers keys after it).
         var coveredAfter: String
-        var lastKey: String
         var fetched: Date
     }
     private let entries = Mutex<[String: Entry]>([:])
+    /// How far before the newest key minute a refresh re-lists.
+    let lookBack: TimeInterval
+
+    init(lookBack: TimeInterval = ORDGrouping.defaultCycle) {
+        self.lookBack = lookBack
+    }
 
     /// Objects after `startAfter`. A cached entry that covers `startAfter` is returned as is when
-    /// `refreshInterval` is nil (a past day) or not yet over, else extended with the keys after its last one.
+    /// `refreshInterval` is nil (a past day) or not yet over, else refreshed (`refreshStart`) and merged.
     func objects(base: String, prefix: String, startAfter: String, now: Date, refreshInterval: TimeInterval?,
                  list: @Sendable (String) async throws -> [ORDObject]) async throws -> [ORDObject] {
         let cacheKey = base + "|" + prefix
@@ -223,26 +236,41 @@ final class ORDListingCache: Sendable {
         if let cached, cached.coveredAfter <= startAfter {
             let fresh = refreshInterval.map { now >= cached.fetched && now.timeIntervalSince(cached.fetched) < $0 } ?? true
             if fresh { return cached.objects.filter { $0.key.key > startAfter } }
-            let newer = try await list(cached.lastKey)
+            let relisted = try await list(refreshStart(prefix: prefix, entry: cached))
             let merged = entries.withLock { entries -> Entry in
                 var entry = entries[cacheKey] ?? cached
-                let known = Set(entry.objects.map(\.key.key))
-                entry.objects += newer.filter { !known.contains($0.key.key) }
-                entry.lastKey = max(entry.lastKey, newer.last?.key.key ?? entry.lastKey)
+                entry.objects = Self.merge(entry.objects, relisted)
                 entry.fetched = now
                 entries[cacheKey] = entry
                 return entry
             }
             return merged.objects.filter { $0.key.key > startAfter }
         }
-        let objects = try await list(startAfter)
+        let objects = try await list(startAfter).sorted { $0.key.key < $1.key.key }
         entries.withLock { entries in
             // Keep a day's worth of prefixes per site and kind; drop entries untouched for 2 hours.
             entries = entries.filter { now.timeIntervalSince($0.value.fetched) < 7200 }
-            entries[cacheKey] = Entry(objects: objects, coveredAfter: startAfter,
-                                      lastKey: objects.last?.key.key ?? startAfter, fetched: now)
+            entries[cacheKey] = Entry(objects: objects, coveredAfter: startAfter, fetched: now)
         }
         return objects
+    }
+
+    /// `start-after` of a refresh: the newest key minute minus `lookBack`, as `<prefix><site>@<stamp>` (before every
+    /// key of that minute), never before what the entry covers; the entry's own start when it is still empty.
+    private func refreshStart(prefix: String, entry: Entry) -> String {
+        guard let newest = entry.objects.max(by: { $0.key.time < $1.key.time }) else { return entry.coveredAfter }
+        let from = prefix + newest.key.site + "@" + ORDKey.stamp(newest.key.time.addingTimeInterval(-lookBack))
+        return max(from, entry.coveredAfter)
+    }
+
+    /// `known` with `relisted` merged in by key: new keys added, a key whose ETag or size changed replaced.
+    static func merge(_ known: [ORDObject], _ relisted: [ORDObject]) -> [ORDObject] {
+        var byKey = Dictionary(known.map { ($0.key.key, $0) }, uniquingKeysWith: { _, b in b })
+        for object in relisted {
+            if let old = byKey[object.key.key], old.etag == object.etag, old.size == object.size { continue }
+            byKey[object.key.key] = object
+        }
+        return byKey.values.sorted { $0.key.key < $1.key.key }
     }
 }
 

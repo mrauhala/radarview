@@ -103,7 +103,8 @@ public actor VirtualVolume {
     private var status: [String: FeedStatus] = [:]
     private var subscribers: [UUID: AsyncStream<Snapshot>.Continuation] = [:]
     /// Parts already ingested (url + revision), so `.volumeComplete` fetches only what is new.
-    private var ingestedParts: Set<String> = []
+    /// Bounded (a live session runs for days): the parts' keys, oldest forgotten first.
+    private var ingestedParts = RecentKeys(capacity: 20_000)
 
     public init(site: RadarSite, store: VolumeStore = .shared, maximumAge: TimeInterval = 1800) {
         self.init(site: site, store: store, maximumAge: maximumAge, now: { Date() })
@@ -191,7 +192,7 @@ public actor VirtualVolume {
     @discardableResult
     public func ingest(_ part: FeedPart) async throws -> [Change] {
         let assembled = try await store.volume(for: part.reference)
-        for file in part.files { ingestedParts.insert(Self.partKey(file)) }
+        for file in part.files { _ = ingestedParts.insert(Self.partKey(file)) }
         return ingest(assembled.volume, sourceID: part.sourceID, receivedAt: part.receivedAt)
     }
 
@@ -208,8 +209,7 @@ public actor VirtualVolume {
                                         label: reference.label)
         }
         let assembled = try await store.volume(for: reference)
-        for file in reference.allParts { ingestedParts.insert(Self.partKey(file)) }
-        if ingestedParts.count > 20_000 { ingestedParts.removeAll() }
+        for file in reference.allParts { _ = ingestedParts.insert(Self.partKey(file)) }
         return ingest(assembled.volume, sourceID: reference.sourceID)
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import RadarCore
 import Testing
 @testable import RadarData
@@ -70,6 +71,21 @@ private func mockLightningSource(now: Date = utcDate(2026, 12, 9), directory: UR
         #expect(strokes[0].isCloudToGround == false && strokes[0].peakCurrent == -12.5 && strokes[0].multiplicity == nil)
         #expect(strokes[0].locationAccuracyKm == nil)
         #expect(strokes[1].isCloudToGround && strokes[1].peakCurrent == nil && strokes[1].multiplicity == 2)
+    }
+
+    /// Regression: a multiplicity of 1e20 from the service trapped in `Int(_:)`; out-of-range values are missing.
+    @Test func outOfRangeMultiplicityIsMissing() throws {
+        let xml = """
+        <wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2"
+          xmlns:gmlcov="http://www.opengis.net/gmlcov/1.0" xmlns:swe="http://www.opengis.net/swe/2.0"><wfs:member>
+        <gmlcov:SimpleMultiPoint srsDimension="3"><gmlcov:positions>60.0 25.0 1765000000 60.1 25.0 1765000001 60.2 25.0 1765000002</gmlcov:positions></gmlcov:SimpleMultiPoint>
+        <gml:doubleOrNilReasonTupleList>1e20 -12.0 0 1.0 -3 5 1 1.0 4 7 0 1.0</gml:doubleOrNilReasonTupleList>
+        <swe:field name="multiplicity"/><swe:field name="peak_current"/><swe:field name="cloud_indicator"/><swe:field name="ellipse_major"/>
+        </wfs:member></wfs:FeatureCollection>
+        """
+        let strokes = try FMILightningParser.parse(Data(xml.utf8))
+        #expect(strokes.map(\.multiplicity) == [nil, nil, 4])
+        #expect(strokes[0].peakCurrent == -12 && strokes[0].isCloudToGround)
     }
 
     @Test func mismatchedBlocksThrow() {
@@ -339,5 +355,46 @@ private func mockLightningSource(now: Date = utcDate(2026, 12, 9), directory: UR
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }
         gate.release()
+    }
+}
+
+/// Regression: an expired live entry left its key in the eviction order; the refetched entry was appended again, so
+/// the order held the key twice (overstating the count) and evicted the fresh entry at the old position.
+@Suite struct TileChunkCacheEvictionTests {
+    private struct Point: Codable, Sendable {
+        var latitude: Double
+        var longitude: Double
+    }
+
+    @Test func expiredEntriesLeaveTheEvictionOrder() async throws {
+        let cache = TileChunkCache<Point>(directory: nil, chunkLength: 3600, finalAge: 3600, liveTTL: 60, maxMemoryEntries: 16) {
+            TileIndex(latitude: $0.latitude, longitude: $0.longitude)
+        }
+        let fetches = Mutex(0)
+        let fetch: @Sendable (LatLonBox, DateInterval) async throws -> [Point] = { box, _ in
+            fetches.withLock { $0 += 1 }
+            return [Point(latitude: (box.south + box.north) / 2, longitude: (box.west + box.east) / 2)]
+        }
+        let now = utcDate(2026, 12, 9, 12, 0)
+        let live = DateInterval(start: now.addingTimeInterval(-600), end: now)
+        let box = LatLonBox(south: 60.2, west: 24.2, north: 60.8, east: 25.8)   // one tile
+        _ = try await cache.items(box: box, interval: live, variant: "v", now: now, fetch: fetch)
+        let perLookup = await cache.memoryCounts.entries                     // one entry per time chunk
+        // Three expiries and refetches of the same live tile.
+        for k in 1...3 {
+            _ = try await cache.items(box: box, interval: live, variant: "v", now: now.addingTimeInterval(Double(k) * 61), fetch: fetch)
+        }
+        #expect(fetches.withLock { $0 } == 4 * perLookup)
+        let counts = await cache.memoryCounts
+        #expect(counts.entries == perLookup && counts.order == counts.entries)
+        // Fill the rest of the memory with other tiles: the live tile, refetched last, stays.
+        let later = now.addingTimeInterval(3 * 61 + 1)
+        for t in 0..<(16 / perLookup - 1) {
+            let other = LatLonBox(south: 40.2 + Double(t), west: 10.2, north: 40.8 + Double(t), east: 11.8)
+            _ = try await cache.items(box: other, interval: live, variant: "v", now: later, fetch: fetch)
+        }
+        let before = fetches.withLock { $0 }
+        _ = try await cache.items(box: box, interval: live, variant: "v", now: later, fetch: fetch)
+        #expect(fetches.withLock { $0 } == before, "the fresh entry was evicted")
     }
 }

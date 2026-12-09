@@ -23,7 +23,8 @@ nonisolated enum MCPInstructions {
     3. list_cells (and cell_track) for cores: max dBZ and its height, echo tops, VIL/VILD, POH, motion; look \
     for cores aloft descending (hail, downburst) and collapse.
     4. find_couplets near the storm for rotation (Vrot, ΔV), reading every flag. vad_profile for the \
-    environment wind and shear.
+    environment wind and shear; environment for the model profile and nearest soundings (freezing level for \
+    POH, Bunkers motions; it states its cost first with fetch false).
     5. Look: set_view_state / render_image (protocol 2 = dual-pol 2×2, 5 = PPI + section, 7 = 3D quad; \
     quantities DBZH, VRADDH, ZDR, RHOHV, KDP), vertical_profile and cross_section_data through the core \
     (hook echo, BWER, hail core aloft, ZDR/KDP columns, RHOHV drop in hail), render_animation for a loop. Look \

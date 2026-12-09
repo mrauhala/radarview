@@ -99,10 +99,32 @@ extension VolumeStore {
                 return MergedVolume(volume: try NEXRADReader.read(chunks: urls, quantities: quantities),
                                     sourceCount: urls.count)
             }
+            // Cached files that cannot be read are deleted, so the next open downloads them again.
             if multiPart {
-                return try ODIMReader.readMerged(urls: urls, quantities: quantities, nominalTime: nominal)
+                let merged: MergedVolume
+                do {
+                    merged = try ODIMReader.readMerged(urls: urls, quantities: quantities, nominalTime: nominal)
+                } catch {
+                    for url in urls { self.discardUnreadable(url) }
+                    throw error
+                }
+                for case .unreadable(let file, _) in merged.issues {
+                    for url in urls where url.lastPathComponent == file { self.discardUnreadable(url) }
+                }
+                return merged
             }
-            return MergedVolume(volume: try ODIMReader.read(url: urls[0], quantities: quantities))
+            do {
+                let volume = try ODIMReader.read(url: urls[0], quantities: quantities)
+                // A damaged moment (left out, recorded on its sweep): this time's volume is used as it is, and the
+                // next open downloads the file again.
+                if volume.sweeps.contains(where: { $0.attributes[ODIMReader.undecodableAttribute] != nil }) {
+                    self.discardUnreadable(urls[0])
+                }
+                return MergedVolume(volume: volume)
+            } catch {
+                self.discardUnreadable(urls[0])
+                throw error
+            }
         }.value
         return AssembledVolume(volume: merged.volume, reference: reference, missingParts: fetched.missing,
                                issues: merged.issues)

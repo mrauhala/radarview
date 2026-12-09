@@ -93,6 +93,9 @@ final class ProbePanel: NSVisualEffectView {
             if let bottom = s.beamBottomHeight, let top = s.beamTopHeight {
                 beam += String(format: " (%.2f–%.2f)", bottom / 1000, top / 1000)
             }
+            if s.terrainFollowing, let elevation = s.beamElevation {
+                beam += String(format: " · %.2f° here (terrain-following)", elevation)
+            }
             line(beam, color: .secondaryLabelColor)
         }
         line(coordinates(s.point), color: .secondaryLabelColor)

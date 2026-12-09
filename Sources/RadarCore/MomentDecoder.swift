@@ -290,8 +290,9 @@ enum MomentDecoder {
                 let v = input[i]
                 let physical = v.doubleValue * scaling.gain + scaling.offset
                 var value: UInt16
-                if physical.isFinite {
-                    let code = ((physical - offset) * inverseStep).rounded()
+                let code = ((physical - offset) * inverseStep).rounded()
+                if physical.isFinite, !code.isNaN {
+                    // NaN when the file's gain makes the range overflow (offset or step NaN): nodata, not a trap.
                     value = UInt16(min(max(code, 1), 65534))
                 } else {
                     value = 65535

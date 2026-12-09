@@ -154,7 +154,8 @@ enum Presentation {
     /// "CAPPI 2.0 km", "Vertical section 120 km", …
     /// The product and its parameters: "CAPPI 1.5 km · interpolated", "Section 142 km · beam · slab ±2 km max",
     /// "MAX 0–12 km"; a sweep set other than all is named.
-    static func contentTitle(_ content: ViewportContent) -> String {
+    /// `quantity` decides how a mean is described (dB quantities: "dB mean of echo gates").
+    static func contentTitle(_ content: ViewportContent, quantity: Quantity? = nil) -> String {
         var parts: [String]
         switch content {
         case .ppi:
@@ -163,16 +164,16 @@ enum Presentation {
             parts = ["CAPPI \(kilometresPrecise(p.height)) km", p.mode.title]
             if !p.pseudo { parts.append("no fill") }
         case .max(let p):
-            let name = p.operator == .max ? "MAX" : "Layer \(p.operator.title)"
+            let name = p.operator == .max ? "MAX" : "Layer \(p.operator.title(for: quantity))"
             parts = ["\(name) \(kilometresPrecise(p.bottom))–\(kilometresPrecise(p.top)) km"]
         case .echoTop(let p):
-            parts = [String(format: "Echo top ≥ %.0f dBZ", p.threshold)]
+            parts = [String(format: "Echo top ≥ %.0f dBZ (beam top)", p.threshold)]
             if p.output == .uncertainty { parts.append("uncertainty") }
         case .vil:
             parts = ["VIL"]
         case .verticalSection(let p):
             parts = [String(format: "Section %.0f km", p.length / 1000), p.mode.title]
-            if p.slabHalfWidth > 0 { parts.append("slab ±\(kilometresPrecise(p.slabHalfWidth)) km \(p.slabOperator.title)") }
+            if p.slabHalfWidth > 0 { parts.append("slab ±\(kilometresPrecise(p.slabHalfWidth)) km \(p.slabOperator.title(for: quantity))") }
             if p.autoHeight { parts.append("auto height") }
         case .volume3D:
             return "3D volume"

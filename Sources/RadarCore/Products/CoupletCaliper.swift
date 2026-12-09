@@ -91,12 +91,18 @@ public enum CoupletCaliper {
               let centreRay = geometry.ray(azimuth: azimuth) else { return nil }
         let rayRadius = min(geometry.rays / 2, Int((radius / max(distance, 100) * 180 / .pi / geometry.typicalRayWidth).rounded(.up)) + 1)
         let binRadius = Int((radius / geometry.rangeStep).rounded(.up)) + 1
-        let centreBin = Int(((centreRange - geometry.rangeStart) / geometry.rangeStep).rounded(.down))
+        let binOffset = ((centreRange - geometry.rangeStart) / geometry.rangeStep).rounded(.down)
+        guard binOffset.isFinite, abs(binOffset) < Double(Int32.max) else { return nil }
+        let centreBin = Int(binOffset)
+        // A centre beyond the sweep's last gate (or before its first) by more than the search radius leaves an
+        // empty bin window: lo > hi would trap in the closed range below.
+        let lo = max(0, centreBin - binRadius), hi = min(geometry.bins - 1, centreBin + binRadius)
+        guard lo <= hi else { return nil }
         var best: (out: GatePick?, inb: GatePick?) = (nil, nil)
         for dr in -rayRadius...rayRadius {
             guard let ray = geometry.neighbourRay(centreRay, dr) else { continue }
             let a = geometry.azimuthCenter[ray]
-            for bin in max(0, centreBin - binRadius)...min(geometry.bins - 1, centreBin + binRadius) {
+            for bin in lo...hi {
                 guard let v = moment.encoding.value(moment.plane[ray, bin]) else { continue }
                 if options.minimumSupportingNeighbours > 0 {
                     let tolerance = max(5, 0.35 * abs(v))
@@ -149,6 +155,61 @@ public enum CoupletCaliper {
         let (out, inb) = p.velocity >= q.velocity ? (p, q) : (q, p)
         return measurement(volume: volume, sweepIndex: sweepIndex, quantity: quantity, outbound: out, inbound: inb,
                            geometry: geometry, options: options)
+    }
+
+    /// An extreme gate measured against its surroundings (`peakCheck`).
+    public struct PeakCheck: Sendable, Hashable {
+        /// Median of the valid gates around the gate (m/s).
+        public var background: Double
+        /// Gate velocity − background (m/s).
+        public var deviation: Double
+        /// On a dual-PRF sweep: the unfolding-error step (2Vh, 2Vl, 4Vh or 4Vl, signed like the deviation, m/s)
+        /// that the deviation matches; nil when none does or the sweep is not dual-PRF.
+        public var dualPRFStep: Double?
+        /// Valid gates the median was taken over.
+        public var gates: Int
+    }
+
+    /// Checks an extreme gate against the median of the valid gates within `radius` of it (at least ±4 rays and
+    /// ±8 bins; the gate's own 3 × 3 neighbourhood left out). On a dual-PRF sweep an extreme that deviates from
+    /// that background by an unfolding step (within max(3 m/s, 0.2·Vl)) cannot be told from a dual-PRF error:
+    /// errors the correction misses come in blocks a few rays wide and kilometres long, which pass `find`'s
+    /// neighbour support (Kuopio, 28 June 2009 14:50, 2.0°: +33.4 m/s over a +2 m/s background, one 2·Vh step).
+    /// A real vortex can deviate by such a step too, so this says "ambiguous", not "wrong": another sweep or
+    /// volume decides. Nil when the sweep lacks the quantity or fewer than 12 gates around have a value.
+    public static func peakCheck(volume: RadarVolume, sweepIndex: Int, gate: GatePick, quantity: Quantity,
+                                 radius: Double = 3000) -> PeakCheck? {
+        guard volume.sweeps.indices.contains(sweepIndex) else { return nil }
+        let sweep = volume.sweeps[sweepIndex]
+        guard let moment = sweep.moments[quantity] else { return nil }
+        let geometry = SweepGeometry(sweep)
+        guard gate.ray >= 0, gate.ray < geometry.rays, gate.bin >= 0, gate.bin < geometry.bins else { return nil }
+        let across = max(gate.range, 100) * geometry.typicalRayWidth * .pi / 180
+        let rayRadius = min(geometry.rays / 2, max(4, Int((radius / across).rounded(.up))))
+        let binRadius = max(8, Int((radius / geometry.rangeStep).rounded(.up)))
+        var values: [Double] = []
+        for dr in -rayRadius...rayRadius {
+            guard let ray = geometry.neighbourRay(gate.ray, dr) else { continue }
+            for db in -binRadius...binRadius where abs(dr) > 1 || abs(db) > 1 {
+                let bin = gate.bin + db
+                guard bin >= 0, bin < geometry.bins, let v = moment.encoding.value(moment.plane[ray, bin]) else { continue }
+                values.append(v)
+            }
+        }
+        guard values.count >= 12 else { return nil }
+        values.sort()
+        let n = values.count
+        let median = n % 2 == 1 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) / 2
+        let deviation = gate.velocity - median
+        var step: Double?
+        if let p = DualPRFCorrection.Parameters.from(sweep: sweep, wavelength: volume.wavelength) {
+            let tolerance = max(3, 0.2 * p.lowNyquist)
+            let steps = [2 * p.highNyquist, 2 * p.lowNyquist, 4 * p.highNyquist, 4 * p.lowNyquist]
+            if let s = steps.min(by: { abs(abs(deviation) - $0) < abs(abs(deviation) - $1) }), abs(abs(deviation) - s) <= tolerance {
+                step = deviation < 0 ? -s : s
+            }
+        }
+        return PeakCheck(background: median, deviation: deviation, dualPRFStep: step, gates: n)
     }
 
     static func velocity(_ sweep: Sweep, _ options: Options) -> (Quantity, Moment)? {

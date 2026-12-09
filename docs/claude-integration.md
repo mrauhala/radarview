@@ -32,7 +32,9 @@ The menu item is off by default and RadarView remembers the setting.
 Options:
 
 - `--output-dir DIR`: where images and loops are written. The default is `~/Pictures/RadarView`. The
-  environment variable `RADARVIEW_MCP_OUTPUT_DIR` can set this too.
+  environment variable `RADARVIEW_MCP_OUTPUT_DIR` can set this too. When `--mcp` attaches to the app window,
+  the app's own output directory is used and `--output-dir` is ignored, with a warning on stderr; use
+  `--headless` to write elsewhere.
 - `RADARVIEW_MCP_SOCKET`: a different socket path, for both the app and `--mcp`. This is useful for tests or
   for a second app instance.
 - `--help`.
@@ -165,7 +167,7 @@ Analysis results carry reliability flags and beam-height and resolution context.
 | Tool | What it does |
 |---|---|
 | `open_event` | Loads 1–4 radars for a UTC range of up to 12 h. Takes named sites, or the nearest radars to a place or point. Caps: 36 volumes per radar and 4 GiB in total. Reports what loaded, failures, missing parts, the scan-type cycle, the volumes with a high-Nyquist low sweep, and attribution. The load runs as a background job: `wait` is `all` (default: return when everything is loaded) or `first` (return once the first volume is shown, with a `job_id`; the rest keeps loading). |
-| `session_status` | What is loaded, the time shown, analysis still running, memory, live mode and the output folder, and the running load (volumes loaded and total, bytes read and downloaded, current volume, ETA). It does not queue behind a running tool, so it answers within a second during a load. |
+| `session_status` | What is loaded, the time shown, analysis still running, memory, live mode and the output folder, and the running load (volumes loaded and total, bytes read and downloaded, current volume, ETA). `environment` gives the shown radar's environment: status, policy, source, reason, cost, soundings, whether isotherms are shown and the freezing level in use. It does not queue behind a running tool, so it answers within a second during a load. |
 | `close_session` | Cancels a running load and unloads everything. |
 | `start_live`, `live_status`, `stop_live` | Follows one radar live. |
 
@@ -174,7 +176,7 @@ Analysis results carry reliability flags and beam-height and resolution context.
 | Tool | What it does |
 |---|---|
 | `get_view_state` | The whole view as one JSON document, including per viewport the colour range in effect (`colour_range`: min, max, units, and `source` = `set`, `adaptive`, `loop`, `nyquist` or `default`), the links, the annotations, the place-label setting and the lightning overlay (`overlays.lightning`: on, window, age colours, status, strokes in view, credit). |
-| `set_view_state` | Applies a partial view document. It can set: protocol or layout, time, and per viewport the content (`ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`), quantity, sweep or elevation, radar or composite, map camera, section line, CAPPI height, MAX layer, and the 3D preset, box, camera and exaggeration. It also sets the cursor, overlays (`labels`: `dense`, `normal`, `off`; `lightning`, below), storm motion, the velocity options (dealiased, chained dealiasing, dimmed low-confidence gates, adaptive colour range, LLSD confidence mask), the freezing level for POH, `links` (`elevation`, `camera`, `time`), `colour_range` and `annotations` (below). Requests the view could not honour are listed in `notes` with the reason. |
+| `set_view_state` | Applies a partial view document. It can set: protocol or layout, time, and per viewport the content (`ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`), quantity, sweep or elevation, radar or composite, map camera, section line, CAPPI height, MAX layer (`operator` `mean` is the dB mean of the gates with echo, `operator_meaning` in `get_view_state`; a composite `weighted_mean` averages reflectivity in linear Z across radars), and the 3D preset, box, camera and exaggeration. It also sets the cursor, overlays (`labels`: `dense`, `normal`, `off`; `lightning`, below; `isotherms`: the 0/−10/−20 °C lines from the environment), storm motion (also `model`: `bunkers_right`, `bunkers_left`, `mean_wind_0_6km` from the environment), the velocity options (dealiased, chained dealiasing, dimmed low-confidence gates, adaptive colour range, LLSD confidence mask), the freezing level for POH, `links` (`elevation`, `camera`, `time`), `colour_range` and `annotations` (below). Requests the view could not honour are listed in `notes` with the reason. |
 | `go_to` | Centres the map views on a point with an extent and pins the cursor there. |
 | `set_time` | Shows a time, an index, or steps forward or back. |
 | `run_command` | One command from the keyboard table, e.g. `toggle_dealiased`, `toggle_dealias_chain`, `cycle_shear_mask`, `next_3d_preset`, `max_layer 2`, `composite_method max`, `toggle_cells`. Commands that open windows or dialogs, start loads or need a mouse are not offered. Key-binding commands added later are refused (and logged) until they are added to the table. |
@@ -190,20 +192,21 @@ Analysis results carry reliability flags and beam-height and resolution context.
 
 | Tool | What it does |
 |---|---|
-| `probe` | Every quantity at a point on each PPI sweep, with beam heights and caveats. |
-| `vertical_profile` | The column above a point. For each elevation: beam centre, bottom and top, and the values. Also echo tops (18/30/45/50 dBZ), VIL, and the gaps between beams. |
+| `probe` | Every quantity at a point on each PPI sweep, with beam heights and caveats. On a terrain-following sweep (DWD's precipitation scan) the heights use the elevation of the ray at the point (`terrain_following`, `declared_elevation_deg`); the bottom and top use the vertical beam width. |
+| `vertical_profile` | The column above a point. For each elevation: beam centre, bottom and top, and the values. Also echo tops (18/30/45/50 dBZ, beam top: `echo_top_reference`), VIL, and the gaps between beams. `isotherms` gives the freezing level at the point by the precedence rule (below) with the lines saying which value is used and its cross-checks, and the −10/−20 °C heights from the environment (null without one). |
 | `cross_section_data` | A vertical section as a grid of numbers. `-` means measured but no echo; `x` means not measured. |
-| `list_cells` | 3D cells ranked by severity, with track ids. For each: max dBZ and its height, echo tops, VIL, VIL density, POH, dual-pol statistics, area and motion, a `new_updraft` flag (below) and, with `lightning` (default on, needs the network), the strokes near the cell in this volume's 5 minutes and on its track. POH needs a freezing level, either `freezing_level_km` or one estimated from a dual-pol melting layer. Only the elevations shared by every volume are used (like with like). |
-| `cell_track` | One track over time, with trends: core descent, VIL collapse, echo-top fall, peak values, the new updrafts along the track (`new_updrafts`), and lightning per volume with the lightning-jump cue. |
-| `column_history` | The column around a point (`radius_km`, default 3) over a time range: per volume and per sweep the maximum (or 90th percentile, `stat`) of a quantity over the gate centres within the radius, the beam-centre height over the point, the gate length, and where in the circle the maximum was. Every sweep is listed, also duplicate elevations with different gate lengths (each with its gate length), so scan-type cycles stay visible. Reports the first echo aloft (below) and can draw a time–height image (`image`). States the ray-azimuth convention used (`azimuth_convention`, with the radar's measured − nominal offset) and marks values whose gate lies within half a beam width of the circle's edge (`edge_sensitive`, `*` in the table and image, with the value inside the shrunk circle). |
-| `sweep_data` | Writes one sweep's gates in a box (`width_km`, `height_km`) or circle around a point to CSV: lat, lon, ground and slant range, azimuth, beam-centre height, ray, bin and the values of the quantities asked for (default DBZH, VRADH, VRADDH, VCONF, VFOLD). Empty cells are no data; `undetect` is measured, no echo. Capped at `max_gates` (default 250 000, at most 500 000): the call fails with the count when the area holds more. Returns the path, row count and per-quantity statistics. |
+| `list_cells` | 3D cells ranked by VIL (ties: max dBZ, the 45 dBZ top, volume; `ranking` says so), with track ids. For each: max dBZ and its height, echo tops (beam top), VIL, VIL density and POH (both from the echo top interpolated between the bracketing tilts, Lakshmanan et al. 2013; `heights` states each reference), dual-pol statistics, area and motion, a `new_updraft` flag (below) and, with `lightning` (default on, needs the network), the strokes near the cell in this volume's 5 minutes and on its track. POH needs a freezing level: `freezing_level_km` (or the viewer's own value), else the environment's (the `environment` tool; with ERA5 each cell takes the 0 °C height at its centroid, reported per cell as `poh_freezing_level_km_msl`), else one estimated from a dual-pol melting layer. `poh_echo_top_45_km_msl` is the interpolated 45 dBZ top behind the cell's POH; a flag says when it lies over 1 km above the beam-top ET45 (a far tilt above that still reads nearly 45 dBZ). `freezing_level` and `freezing_level_used` say which was used, with its reliability, typical error and the cross-checks. Only the elevations shared by every volume are used (like with like). |
+| `cell_track` | One track over time, with trends: core descent, VIL collapse, echo-top fall, peak values, the new updrafts along the track (`new_updrafts`), and lightning per volume with the lightning-jump cue. Each point's POH gives its `poh_freezing_level_km_msl` and `poh_echo_top_45_km_msl`; `freezing_level` names the source. |
+| `column_history` | The column around a point (`radius_km`, default 3) over a time range: per volume and per sweep the maximum (or 90th percentile, `stat`) of a quantity over the gate centres within the radius, the beam-centre height over the point, the gate length, and where in the circle the maximum was. Every sweep is listed, also duplicate elevations with different gate lengths (each with its gate length), so scan-type cycles stay visible. Reports the first echo aloft (below) and can draw a time–height image (`image`). States the ray-azimuth convention used (`azimuth_convention`, with the radar's measured − nominal offset) and marks values whose gate lies within half a beam width of the circle's edge (`edge_sensitive`, `*` in the table and image, with the value inside the shrunk circle). `isotherms` lists per volume the freezing level at the point (precedence rule) and the −10/−20 °C heights from the environment; the image draws them as dashed lines when `overlays.isotherms` is on, with the data credit. |
+| `sweep_data` | Writes one sweep's gates in a box (`width_km`, `height_km`) or circle around a point to CSV: lat, lon, ground and slant range, azimuth, beam-centre height, ray, bin and the values of the quantities asked for (default DBZH, VRADH, VRADDH, VCONF, VFOLD). Empty cells are no data; `undetect` is measured, no echo. Capped at `max_gates` (default 250 000, at most 500 000): the call fails with the count when the area holds more. The file is written under a temporary name and renamed when complete. On a terrain-following sweep the heights use each ray's elevation (`terrain_following`). Returns the path, row count and per-quantity statistics. |
 | `local_wind_profile` | A local VVP wind profile from the dealiased velocity of every sweep within `radius_km` (default 20) of a point: per layer (default 500 m to 8 km) the wind, its standard errors, along-beam and across-beam components, gate count and azimuth span; with `linear`, also divergence and deformation. Layers that fail the checks are listed with the reason. |
 | `lightning_summary` | Located lightning (FMI) in a circle or box over a time range, in bins (default 5 min, labelled by their start): total, CG and IC counts, peak current, the first stroke, the first active bin, the peak bin and the CG share. Says when the area lies outside the network. |
 | `surface_obs` | Weather-station observations (FMI) in a circle or box: per station the 10-minute gust, wind, direction and temperature (or the parameters asked for), the largest gust, and gust-front passages with the rule used. |
-| `find_couplets` | Velocity couplets on the low sweeps. For each: ΔV and, for rotation only (cyclonic or anticyclonic), Vrot; convergent and divergent pairs are radial shear and get no Vrot. Also separation, shear, height, range, sense, gate-to-gate, the median reflectivity of the pair, the fold number and dealiasing confidence of the two extreme gates, the sweep's dealiasing grade, continuity, and a reliability level with flags. Couplets in clear air are dropped (`min_dbz`, default 20 dBZ; the count dropped is reported); `min_reliability` (`low`, `moderate`, `higher`) and `sense` (`cyclonic`, `anticyclonic`, `rotation`, `convergent`, `divergent`, `radial_shear`) filter. By default results are grouped by time step (below), so weak couplets of one time are not hidden by stronger ones at another; `rank_by` (`reliability`, then Vrot; `vrot`; `time`) orders them. Continuity counts other volumes (±15 min) and other sweeps of the same volume with a couplet of the same sense within 6 km, separately; a couplet seen in no other volume is flagged isolated. Flags cover POOR dealiasing, low-confidence gates, 125 m dual-PRF noise, weak echo, range, beam width, under-sampling and isolated detections. Also marks couplets on a high-Nyquist low sweep. |
-| `vad_profile` | The VAD wind profile, the 0–6 km mean wind, bulk shear (0–1, 0–3 and 0–6 km) and the storm motion used for SRV. |
+| `environment` | The model environment and the nearest soundings (below): `source` (chosen and why, every source ranked), `cost` (model and soundings: bytes, seconds, cached), `profile` (valid time, distance, offset, model ground, grid, up to 16 levels), `diagnostics` (0/−10/−20 °C, wet-bulb zero and LCL in km, shear 0–1/0–3/0–6 km with the layer, 0–6 km mean wind, Bunkers right and left, SRH 0–1/0–3 km, CAPE/CIN surface-based, mixed-layer and most-unstable, lapse rate 700–500 hPa; each with `reliability`, `typical_error` and `reason`), `soundings` (station, distance, offset, the same levels and `minus_model` differences), `freezing_level_used`, `fetched` (bytes, seconds) and `attribution`. |
+| `find_couplets` | Velocity couplets on the low sweeps. For each: ΔV and, for rotation only (cyclonic or anticyclonic), Vrot; convergent and divergent pairs are radial shear and get no Vrot. Also separation, shear, height, range, sense, gate-to-gate, the median reflectivity of the pair, the fold number and dealiasing confidence of the two extreme gates, the sweep's dealiasing grade, continuity, and a reliability level with flags. Couplets in clear air are dropped (`min_dbz`, default 20 dBZ; the count dropped is reported); `min_reliability` (`low`, `moderate`, `higher`) and `sense` (`cyclonic`, `anticyclonic`, `rotation`, `convergent`, `divergent`, `radial_shear`) filter. By default results are grouped by time step (below), so weak couplets of one time are not hidden by stronger ones at another; `rank_by` (`reliability`, then Vrot; `vrot`; `time`) orders them. Continuity counts other volumes (±15 min) and other sweeps of the same volume with a couplet of the same sense within 6 km, separately; a couplet seen in no other volume is flagged isolated. Moderate or higher needs a supporting one there (at least half its ΔV/2, not suspect), else it is flagged uncorroborated and rated low; an extreme one dual-PRF unfolding step off the median of the gates around it is flagged, and such a couplet supports no other. Flags cover POOR dealiasing, low-confidence gates, 125 m dual-PRF noise, weak echo, range, beam width, under-sampling and isolated detections. Also marks couplets on a high-Nyquist low sweep. |
+| `vad_profile` | The VAD wind profile; `mean_wind`, the thickness-weighted mean of the levels 0–6 km above the radar with the layer it actually covers (`layer_bottom_km_agl`, `layer_top_km_agl`, `levels`, e.g. "VAD mean 0.2–2.0 km AGL (10 levels)"); bulk shear from the lowest level to 1, 3 and 6 km AGL with its real base (`base_km_agl`), all null with the reason when the lowest level is above 0.5 km AGL; and the storm motion used for SRV. The VAD mean is the default storm motion only when its levels reach 4 km AGL; otherwise SRV has no motion until one is given (`storm_motion_note` says how). `mean_wind_0_6_km` is deprecated: it is present only when the layer really runs from near the ground (≤ 0.5 km) to 4 km or more. |
 | `sweep_summary` | Every sweep: elevation, gate length, Nyquist velocity, PRFs, quantities, and how the velocity was dealiased. The dealiasing record has a grade (good, fair or poor) with reasons, refinement against a high-Nyquist sweep, the previous-volume check, mean confidence, unresolved gates and input quality. Also gives the LLSD shear settings, the dealiasing chain and the freezing level. |
-| `data_quality_notes` | Caveats for a write-up: incomplete volumes, fair or poor dealiasing grades (with reasons), skipped or provisional dealiasing, dual-PRF noise, scan strategy, time resolution, beam heights at a point, and what radar cannot show. |
+| `data_quality_notes` | Caveats for a write-up: incomplete volumes, moments that could not be decoded (a damaged dataset costs that moment, not the file), terrain-following sweeps, fair or poor dealiasing grades (with reasons), skipped or provisional dealiasing, dual-PRF noise, scan strategy, time resolution, beam heights at a point, and what radar cannot show. |
 
 ## Colour ranges, links and annotations
 
@@ -276,9 +279,14 @@ Analysis results carry reliability flags and beam-height and resolution context.
   volume without it; then the first later volume whose lowest beam reaches the threshold. The 15 dB contrast
   separates a new updraft from the advancing, tilted edge of a core that is already there. `list_cells` and `cell_track` apply it in 3 km
   columns on a 3 km grid over each cell (its equivalent radius plus 3 km, at least 4 km), in the volumes from
-  30 minutes before to 15 minutes after, so growth inside a cell that already exists is found too. The same
-  first-echo time within 6 km counts as one updraft. `list_cells` reports the newest (`new_updraft`) and up to
-  four (`new_updrafts`), and `cell_track` up to 12 along the track, e.g. "new updraft near 61.3650°N 23.4100°E: first echo ≥ 30 dBZ at 5.3 km at
+  30 minutes before to 15 minutes after, so growth inside a cell that already exists is found too. Two more
+  conditions keep it to new updrafts: no neighbouring column 3 km away has 6 dB more on its sweep then (so the
+  weak overhang of a core beside it does not count), and it grows (the column's maximum does
+  not fall in the next volume and is at least 5 dB above the first echo's within two volumes; the newest volume
+  therefore never has a finding). First echoes within 10 minutes and 8 km of each other are one updraft, unless
+  the earlier one's echo had reached the lowest beam by then.
+  `list_cells` reports the newest (`new_updraft`) and at most three (`new_updrafts`), and `cell_track` at most six
+  along the track (its trend line gives the total), e.g. "new updraft near 61.3650°N 23.4100°E: first echo ≥ 30 dBZ at 5.3 km at
   2026-08-16T13:15Z, reached the lowest beam (0.8 km) 10 min later (2026-08-16T13:25Z)". Columns are fixed in
   place: a cell moving faster than about 6 km per 5 minutes leaves the column between volumes.
 - **CSV, not NetCDF.** `sweep_data` writes CSV only. NetCDF would need a new dependency (netCDF-C, or HDF5
@@ -287,9 +295,21 @@ Analysis results carry reliability flags and beam-height and resolution context.
   attribution and "decision support, not a warning product". Files go to the output folder as
   `<site>-<yyyyMMdd-HHmm>Z-<elevation>deg-sweepdata.csv` (e.g. `fikan-20260816-1330Z-0.3deg-sweepdata.csv`)
   unless `filename` is given.
-- **Cached volumes.** RadarView keeps downloaded volumes at
-  `~/Library/Caches/RadarView/volumes/<source>/<site>/<yyyyMMddHHmm>_<site>_PVOL.h5`
-  (e.g. `fmi/fikan/202608161330_fikan_PVOL.h5`). They are ODIM HDF5 as the provider published them.
+- **Cached volumes.** RadarView keeps downloaded files at
+  `~/Library/Caches/RadarView/volumes/<source>/<site>/<file>`, each under the provider's own file name (characters
+  other than `A–Z a–z 0–9 . _ -` become `_`), as the provider published it:
+
+  | Source | Example under `volumes/` | Contents |
+  |---|---|---|
+  | `fmi` | `fmi/fikan/202608161330_fikan_PVOL.h5` | ODIM HDF5 volume |
+  | `dmi` | `dmi/dkrom/dkrom_202612090635.vol.h5` | ODIM HDF5 volume |
+  | `smhi` | `smhi/sekrn/radar_kiruna_qcvol_202612090635.h5` | ODIM HDF5 volume |
+  | `dwd` | `dwd/deisn/ras07-vol5minng01_sweeph5onem_attcorrzdrcorr_00-2026120907005700-isn-10873-hd5` | one sweep per file (`_00` … `_09`, `pcpng` for the precipitation scan) |
+  | `meteogate` | `meteogate/fivih/fivih_20261209T0015_0.3_DBZH_TH_VRADH.h5.86929f0d75d10c20` | one sweep or volume per file; the suffix is a hash of the object's revision, so a re-published file is a new name |
+  | `nexrad` | `nexrad/ktlx/KTLX20130520_200356_V06.gz`, `nexrad/kewx/KEWX20261209_062709_V06`; real-time chunks `20261209-062709-001-S` | NEXRAD Level II (Archive II; chunks are bzip2 records) |
+
+  A file whose name is unusable is stored under a 16-digit hash of its address. Local files are read where they
+  are and not copied.
 
 ## Lightning and station observations
 
@@ -325,6 +345,8 @@ nothing personal. A result outside the networks says so: no coverage is not "no 
   - Ranges are limited: 12 h for loading, 72 animation frames and 3200 px images.
   - Long operations report progress and can be cancelled. Tool calls run one at a time, except the status
     tools (`session_status`), which answer while another call runs. Loading continues in the background.
+  - When the client disconnects, the calls still running are cancelled (`render_animation`, `find_couplets`,
+    `list_cells`, `cross_section_data` and `open_event` stop within a frame, a volume or a fraction of a second).
   - `sweep_data` writes at most 500 000 gates per file.
   - Heavy work runs off the main thread, so the window keeps drawing.
 - **Prompt injection.** Text from data files and providers (site names, notes, live log lines) reaches Claude
@@ -333,8 +355,41 @@ nothing personal. A result outside the networks says so: no coverage is not "no 
   - Control is off until you turn it on in the RadarView menu.
   - Only your user account can connect to the socket, and the app shows a note when Claude connects or
     disconnects.
-  - Turning the menu item off closes the open sessions.
+  - Turning the menu item off closes the open sessions, cancels the calls they are running and stops a
+    background `open_event` load.
 - **Configuration.** RadarView never edits Claude's configuration. You add the server yourself (above).
+
+## Environment: model profiles and soundings
+
+`environment` fetches the environment the viewer uses (chapter 2 of the manual):
+
+- **Without `lat`/`lon`** it is the loaded radar's case (the shown radar, or `radar`) over its loaded times,
+  `time` picking the volume the result describes. The result is applied to the viewer as ⌥⇧E would: POH's
+  freezing level (user > model, or the nearest sounding if the user chose it > bright band), the model storm
+  motions, the isotherms and the environment panel. `applied_to_viewer` says so. A `time` outside the loaded span
+  (more than an hour) is a separate query at the radar's place.
+- **With `lat`/`lon`** (and `time`) it is a point query, not applied to the viewer.
+- A headless session (`--mcp --headless`) fetches no environment until `environment` is called; attached to the
+  app, the app's fetch policy applies (by default the offer bar in the window).
+- `source` forces a model (`era5-arco`, `open-meteo`, `fmi-meps`); `auto` takes the ranked choice and `source.reason`
+  says why. `soundings: false` leaves the soundings out.
+- **Costs first.** `fetch: false` returns the plan only: the source and `cost` (an uncached ERA5 hour is about
+  55 MB and 25 s; a station's IGRA archive 30–80 MB, downloaded once). Cached data costs nothing. The call reports
+  progress while it downloads and can be cancelled.
+- Every value has a reliability and a typical error. Model values describe a grid box (31 km for ERA5), not a
+  storm's inflow; CAPE/CIN are fragile; wet-bulb zero is low reliability. Soundings are beside the model, never
+  blended: read `minus_model`.
+- Offline, the call fails with a sentence; a freezing level given with `set_view_state`
+  (`analysis.freezing_level_km`) or `freezing_level_km` still works.
+
+Heights are km MSL throughout. Images with isotherms carry the source's credit (ERA5: "Contains modified
+Copernicus Climate Change Service information" and the year).
+
+The tool list (`tools/list`) is budgeted at 64,000 bytes in `Scripts/mcp-smoke.py`, raised from 60,000 with this
+tool: the limit that matters is Claude Code's tool search, which defers MCP tools once all their definitions
+exceed about 10 % of the context window (20k tokens of a 200k window, shared with other servers); 64 KB of JSON
+is about 16k tokens. The smoke test also checks each description against Claude Code's 4,096-character cut and
+each full tool name against 64 characters.
 
 ## Protocol details
 
@@ -363,7 +418,8 @@ nothing personal. A result outside the networks says so: no coverage is not "no 
     13:20Z lowest-beam value flagged edge-sensitive), a 2×2 of four elevations, VRADDH at ±8 m/s, observer
     annotations with the lightning overlay and its credit, `find_couplets` grouped by time (the 13:25–13:35Z
     cyclonic couplets in full, 13:40 and 13:45 listed) and with `sense`/`rank_by`, `sweep_data`, a 16:9 loop
-    with one VRADDH colour range and a 4-column contact sheet, `local_wind_profile`, `lightning_summary` and
+    with one VRADDH colour range and a 4-column contact sheet, `local_wind_profile`, `list_cells` and `cell_track`
+    (the 13:15Z new updraft at that point, and the cue on at most 3 of 5 cells), `lightning_summary` and
     `surface_obs`. It is skipped when the volumes are not cached and FMI cannot be reached.
 
   It saves the images and the JSON-RPC transcript, in `.build-mcp/mcp-smoke` by default. It needs a build

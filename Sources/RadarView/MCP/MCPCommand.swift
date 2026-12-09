@@ -3,18 +3,19 @@ import RadarMCP
 
 // MARK: MCP (M7)
 
-/// `RadarView --mcp [--headless | --attach] [--output-dir DIR]`: the MCP server on stdin/stdout.
+/// `RadarView --mcp [--headless | --attach] [--output-dir DIR] [--socket PATH]`: the MCP server on stdin/stdout.
 ///
 /// - default: when the RadarView app is running with "Allow Claude to Control This Window" on, bridge to it
 ///   (Claude drives the window the user sees); otherwise run headless.
 /// - `--headless`: always run a private, windowless viewer (offscreen rendering).
 /// - `--attach`: only bridge to the app; fail with a readable message when it is not listening.
+/// - `--socket PATH`: the app's socket to bridge to (default: the one in Application Support).
 ///
 /// stdout carries only protocol messages: the real stdout is kept for the transport and descriptor 1 is pointed
 /// at stderr, so a stray `print` anywhere cannot corrupt the stream. Exits when the client closes stdin.
 enum MCPCommand {
     static let version = "0.1"
-    static let usage = "usage: RadarView --mcp [--headless | --attach] [--output-dir DIR]"
+    static let usage = "usage: RadarView --mcp [--headless | --attach] [--output-dir DIR] [--socket PATH]"
 
     static func serverInfo() -> ServerInfo {
         ServerInfo(name: "radarview", title: "RadarView weather radar", version: version)
@@ -23,6 +24,15 @@ enum MCPCommand {
     static func makeServer(toolbox: MCPToolbox, gate: SerialGate = SerialGate()) -> MCPServer {
         MCPServer(info: serverInfo(), instructions: MCPInstructions.server, tools: toolbox.tools(),
                   prompts: [MCPInstructions.investigateReport], gate: gate, logger: { MCPLog.write($0) })
+    }
+
+    /// The window's own session writes the files (its output directory: ~/Pictures/RadarView unless the app was
+    /// started otherwise), so an `--output-dir` given to the bridge has no effect: said on stderr, not ignored silently.
+    static func attachWarning(outputDir: String?) -> String? {
+        guard let outputDir else { return nil }
+        return "warning: --output-dir \(outputDir) is ignored when attached to the app window: images and files go to the app's "
+            + "output directory (~/Pictures/RadarView unless RADARVIEW_MCP_OUTPUT_DIR was set for the app). Use --headless to write to "
+            + "\(outputDir)."
     }
 
     static func run(_ arguments: [String]) -> Int32 {
@@ -62,6 +72,7 @@ enum MCPCommand {
             do {
                 if let fd = try UnixSocket.connect(path) {
                     MCPLog.write("attached to the RadarView window (\(path))")
+                    if let warning = attachWarning(outputDir: outputDir) { MCPLog.write(warning) }
                     UnixSocket.bridge(socket: fd, input: STDIN_FILENO, output: protocolOut)
                     return 0
                 }

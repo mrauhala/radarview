@@ -23,8 +23,15 @@ public enum CompositeMethod: Int32, Sendable, Hashable, CaseIterable, Codable {
         case .max: "max"
         case .nearest: "nearest radar"
         case .lowestBeam: "lowest beam"
-        case .mean: "weighted mean"
+        case .mean: "linear-Z mean across radars"
         }
+    }
+
+    /// The method as the title strip and probe give it for `quantity`: a mean says what it averages —
+    /// reflectivity of point products in linear Z, column products (echo top, VIL) and other quantities as values.
+    public func title(for quantity: Quantity, pointProduct: Bool = true) -> String {
+        guard self == .mean else { return title }
+        return pointProduct && CompositeSampler.averagesLinearZ(quantity) ? "linear-Z mean across radars" : "mean across radars"
     }
 
     /// Short form for the title strip.

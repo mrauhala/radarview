@@ -150,6 +150,24 @@ struct DWDReaderTests {
         #expect(sweep.attributes["scan_index"] == "1")
     }
 
+    /// Regression: the column history placed the terrain-following precipitation scan at its placeholder elevation
+    /// (0.80°): at 100 km, azimuth 137° (measured 1.74° there) it said 2667 m MSL for a beam at about 4279 m.
+    @Test func columnHistoryUsesEachRaysElevation() throws {
+        let volume = try ODIMReader.read(url: Fixtures.dwd("ras07-pcpng01_sweeph5onem_dbzh_00-2026120820353300-isn-10873-hd5.h5"))
+        let sweep = volume.sweeps[0]
+        #expect(sweep.isTerrainFollowing)
+        let highest = (0..<sweep.rayCount).max { sweep.rayElevation($0) < sweep.rayElevation($1) } ?? 0
+        #expect(abs(Double(sweep.azimuthStart[highest]) - 137) < 1)
+        let point = LatLon(volume.site).destination(azimuth: Double(sweep.azimuthStart[highest]) + 0.5, distance: 100_000)
+        let samples = ColumnHistory.sample(volume: volume, centre: point, radius: 3000)
+        let sample = try #require(samples.first)                       // not excluded
+        #expect(abs(sample.centreHeight - 4279) < 60, "\(sample.centreHeight)")
+        #expect(abs(sample.elevation - sweep.rayElevation(highest)) < 0.05)
+        let heights = try #require(sample.heightRange)
+        #expect(heights.lowerBound > 3900 && heights.upperBound < 4700, "\(heights)")
+        if let top = sample.maximumHeight { #expect(top > 3900 && top < 4700) }
+    }
+
     @Test func explicitNominalTimeWins() throws {
         let urls = try Self.files { $0.hasPrefix("ras07-vol5minng01_sweeph5onem_dbzh_0") && $0.contains("-isn-") }
         let nominal = utc(2026, 12, 8, 20, 35, 0)

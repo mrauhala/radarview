@@ -104,15 +104,45 @@ struct ColumnProductsTests {
             checked += 1
         }
         #expect(checked == 5)
-        // Storm A reaches 45 dBZ high up; B (peak 48 at 6 km) lower; POH follows ET45 − H0.
+        // Storm A reaches 45 dBZ high up; B (peak 48 at 6 km) lower; POH follows ET45 − H0 (interpolated tops).
         let a = try #require(grid.index(x: 20_000, y: 45_000)), b = try #require(grid.index(x: -60_000, y: -30_000))
         #expect(et45.top[a] > et45.top[b])
         let poh = try #require(result.probabilityOfHail)
-        #expect(approx(Double(poh[a]), min(1, max(0, 0.319 + 0.133 * (Double(et45.top[a]) - 3000) / 1000)), 1e-4))
-        #expect(result.vilDensity[a] > 0 && approx(Double(result.vilDensity[a]), Double(result.vil[a] / et18.top[a] * 1000), 1e-4))
+        #expect(approx(Double(poh[a]), min(1, max(0, 0.319 + 0.133 * (Double(et45.interpolated[a]) - 3000) / 1000)), 1e-4))
+        #expect(result.vilDensity[a] > 0
+                && approx(Double(result.vilDensity[a]), Double(result.vil[a] / et18.interpolated[a] * 1000), 1e-4))
         // The open/closed top: the upper bound is the next beam centre above, NaN only above the highest sweep.
         #expect(!et18.upperBound[a].isNaN && et18.upperBound[a] > et18.top[a] - 2000)
         #expect(result.elevations == Storms.elevations)
+    }
+
+    /// Regression: POH and VIL density took the displayed echo top, the beam's *top* edge by default — half a beam
+    /// width (over 1 km at 100 km) above the gate — which enlarged the area with POH ≥ 50 % in the 2009 Kuopio case
+    /// by about 40 % (14:30, 2 km grid ±200 km, H0 3.0 km: 53 points with the beam top, 38 with the interpolated
+    /// top). They now use the interpolated top (Lakshmanan et al. 2013) whatever `echoTopReference` says.
+    @Test func hailProductsUseTheInterpolatedTopWhateverTheReference() throws {
+        let volume = Storms.volume([Storms.Core(x: 20_000, y: 85_000, peak: 62, sigma: 8000, top: 9000)])
+        let grid = GroundGrid(spacing: 2000, halfExtent: 110_000)
+        var options = ColumnProducts.Options()
+        options.freezingLevel = 3000
+        let beamTop = try ColumnProducts.compute(volume: volume, grid: grid, options: options)
+        options.echoTopReference = .beamCentre
+        let beamCentre = try ColumnProducts.compute(volume: volume, grid: grid, options: options)
+        let pohTop = try #require(beamTop.probabilityOfHail), pohCentre = try #require(beamCentre.probabilityOfHail)
+        let et45 = try #require(beamTop.echoTop(threshold: 45)), centre45 = try #require(beamCentre.echoTop(threshold: 45))
+        func poh(_ top: Float) -> Float { Float(min(1, max(0, 0.319 + 0.133 * (Double(top) - 3000) / 1000))) }
+        var compared = 0, differFromBeamTop = 0
+        for p in 0..<grid.count where !et45.top[p].isNaN {
+            #expect(pohTop[p] == pohCentre[p] && beamTop.vilDensity[p].bitPattern == beamCentre.vilDensity[p].bitPattern)
+            // The interpolated top lies between the top gate's centre and the next beam centre above.
+            #expect(et45.interpolated[p] >= centre45.top[p] - 0.01)
+            if !et45.upperBound[p].isNaN { #expect(et45.interpolated[p] <= et45.upperBound[p] + 0.01) }
+            #expect(abs(pohTop[p] - poh(et45.interpolated[p])) < 1e-5)
+            if abs(poh(et45.top[p]) - pohTop[p]) > 0.01 { differFromBeamTop += 1 }
+            compared += 1
+        }
+        #expect(compared > 20)
+        #expect(differFromBeamTop > 0)          // the reference matters in this storm
     }
 
     @Test func capAndExcludedSweeps() throws {

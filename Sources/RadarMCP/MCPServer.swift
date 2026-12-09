@@ -82,7 +82,9 @@ public actor MCPServer {
         self.logger = logger
     }
 
-    /// Serves until the client closes its side, then waits for calls in flight and closes the transport.
+    /// Serves until the client closes its side (or `shutdown` closes the connection), then cancels the calls still
+    /// in flight — nobody is left to read their answers, and a revoked session must not keep driving the app —,
+    /// waits until they have stopped and closes the transport.
     ///
     /// One server serves one connection at a time (its protocol state, calls in flight and output belong to that
     /// connection): make a server per connection, sharing a `SerialGate`. A second `run` while one is serving is
@@ -104,10 +106,32 @@ public actor MCPServer {
                     code: JSONRPCErrorCode.invalidRequest, message: "Message too large (\(count) bytes)")))
             }
         }
+        cancelAllCalls(reason: "the connection ended")
         for task in inFlight.values { await task.value }
         transport.close()
         self.transport = nil
     }
+
+    /// Cancels every call in flight; they get no response. Tools see it as task cancellation
+    /// (`ToolContext.checkCancellation`).
+    public func cancelAllCalls(reason: String) {
+        guard !inFlight.isEmpty else { return }
+        for (id, task) in inFlight {
+            cancelled.insert(id)
+            task.cancel()
+        }
+        logger("cancelled \(inFlight.count) call(s) in flight: \(reason)")
+    }
+
+    /// Ends the session from the server's side (the user revoked control): cancels the calls in flight and closes
+    /// the connection, so `run` returns once they have stopped.
+    public func shutdown(reason: String) {
+        cancelAllCalls(reason: reason)
+        transport?.close()
+    }
+
+    /// Calls in flight (tests).
+    var callsInFlight: Int { inFlight.count }
 
     // MARK: Dispatch
 

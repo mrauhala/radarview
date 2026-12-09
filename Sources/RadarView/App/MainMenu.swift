@@ -258,7 +258,10 @@ enum MainMenu {
         let method = NSMenu(title: "Composite Method")
         method.addItem(command(.nextCompositeMethod, title: "Next Method"))
         method.addItem(.separator())
-        for m in CompositeMethod.allCases { method.addItem(command(.compositeMethod(m), title: m.title.capitalized)) }
+        // Sentence case: the same words as the title strip and ⇧G ("linear-Z mean across radars").
+        for m in CompositeMethod.allCases {
+            method.addItem(command(.compositeMethod(m), title: m.title.prefix(1).uppercased() + m.title.dropFirst()))
+        }
         menu.addItem(submenu(method))
         let shows = NSMenu(title: "Composite Shows")
         shows.addItem(command(.nextCompositeDiagnostic, title: "Next"))
@@ -289,9 +292,14 @@ enum MainMenu {
         for entry in DerivedQuantityKeys.table { derived.addItem(command(.derived(entry.name))) }
         menu.addItem(submenu(derived))
         let motion = NSMenu(title: "Storm Motion")
-        motion.addItem(command(.stormMotionFromVAD, title: "VAD 0–6 km Mean Wind"))
+        motion.addItem(command(.stormMotionFromVAD, title: "VAD Mean Wind (Levels to 4 km AGL)"))
         motion.addItem(command(.stormMotionFromCell, title: "Tracked Cell Under the Cursor"))
         motion.addItem(command(.stormMotionEntry, title: "Enter Storm Motion…"))
+        motion.addItem(.separator())
+        for (word, title) in [("bunkersRight", "Bunkers Right Mover (Model)"), ("bunkersLeft", "Bunkers Left Mover (Model)"),
+                              ("meanWind06", "Model Mean Wind 0–6 km")] {
+            motion.addItem(command(.stormMotionModel(word), title: title))
+        }
         menu.addItem(submenu(motion))
         menu.addItem(.separator())
         menu.addItem(command(.toggleCells, title: "Cells (Outlines and Tracks)"))
@@ -306,6 +314,37 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(command(.vadPanel, title: "VAD Wind Profile"))
         menu.addItem(command(.qvpPanel, title: "Quasi-Vertical Profile (QVP)"))
+        menu.addItem(submenu(environmentMenu()))
+        return menu
+    }
+
+    /// Analysis ▸ Environment: model profiles and soundings (fetch, panel, isotherms, policy, sources, uses).
+    private static func environmentMenu() -> NSMenu {
+        let menu = NSMenu(title: "Environment")
+        menu.addItem(command(.fetchEnvironment, title: "Fetch Environment"))
+        menu.addItem(command(.environmentPanel, title: "Environment Panel"))
+        menu.addItem(command(.toggleIsotherms, title: "Isotherms 0/−10/−20 °C"))
+        menu.addItem(.separator())
+        let policy = NSMenu(title: "Fetch Policy")
+        for (word, title) in [("ask", "Ask Once per Case (Cheap and Cached at Once)"), ("always", "Always"), ("never", "Only When Asked")] {
+            policy.addItem(command(.environmentPolicy(word), title: title))
+        }
+        menu.addItem(submenu(policy))
+        let sources = NSMenu(title: "Sources")
+        for (id, name) in [("fmi-meps", "FMI MEPS (Live, Nordic)"), ("era5-arco", "ERA5 (1940 to ~6 Days Ago)"),
+                           ("open-meteo", "Open-Meteo (2021 on, Recent Days)"), ("fmi-sounding", "FMI Soundings"),
+                           ("igra", "IGRA Soundings (Large First Download)")] {
+            sources.addItem(command(.environmentSource(id), title: name))
+        }
+        menu.addItem(submenu(sources))
+        menu.addItem(command(.environmentSoundings, title: "Nearest Soundings"))
+        menu.addItem(command(.freezingLevelFromSounding, title: "Freezing Level from the Nearest Sounding"))
+        menu.addItem(.separator())
+        let guess = NSMenu(title: "Dealiasing First Guess (Model Wind)")
+        for (word, title) in [("off", "Off"), ("fallback", "Where the VAD Has No Reference"), ("override", "Instead of the VAD References")] {
+            guess.addItem(command(.dealiasFirstGuess(word), title: title))
+        }
+        menu.addItem(submenu(guess))
         return menu
     }
 

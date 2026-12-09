@@ -63,7 +63,6 @@ public struct HangingProtocol: Hashable, Sendable {
         Slot(.verticalSection, reflectivity),
     ])
 
-    /// ⌘1 … ⌘5.
     /// Multiplanar reconstruction (the medical crosshair MPR): a PPI, a CAPPI and two orthogonal sections through
     /// the cursor, which follow it while "Sections follow the cursor" is on.
     public static let mpr = HangingProtocol(name: "MPR 2 × 2 (PPI, CAPPI, W–E and S–N sections through the cursor)",
@@ -96,6 +95,7 @@ public struct HangingProtocol: Hashable, Sendable {
         Slot(.volume3D, reflectivity, source: .composite),
     ])
 
+    /// The presets in ⌘1 … ⌘9 order.
     public static let all: [HangingProtocol] = [singlePPI, dualPol, qualityControl, interrogation, ppiAndSection, mpr, quad3D, single3D,
                                                 multiRadar]
 

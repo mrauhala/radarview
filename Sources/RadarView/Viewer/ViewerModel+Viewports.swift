@@ -47,7 +47,7 @@ extension ViewerModel {
 
     // MARK: Layouts
 
-    /// ⌘1…⌘5: a hanging protocol (layout and what each viewport shows). Keeps the time, the camera's
+    /// ⌘1…⌘9: a hanging protocol (layout and what each viewport shows). Keeps the time, the camera's
     /// centre and visible extent, and the elevation.
     func applyProtocol(_ number: Int) {
         guard let preset = HangingProtocol.all[safe: number - 1] else { return }

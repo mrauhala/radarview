@@ -1,5 +1,8 @@
 import Foundation
 import RadarCore
+import RadarMCP
+import RadarModel
+import RadarRender
 import Testing
 @testable import RadarView
 
@@ -205,5 +208,94 @@ struct CaliperCheckTests {
             #expect(!r.isRotational)
             #expect(r.warnings.first?.contains("not rotation, Vrot does not apply") == true, "\(r.warnings)")
         }
+    }
+}
+
+/// Regression: the "VAD 0–6 km mean" was a plain mean of whatever levels existed (often only the lowest 2 km in
+/// stratiform rain or clear air), labelled 0–6 km and used as the default SRV motion; bulk shear started from the
+/// lowest level whatever its height.
+struct VADMeanWindTests {
+    private static func level(_ km: Double, _ u: Double, _ v: Double) -> (height: Double, wind: WindVector) {
+        (height: km * 1000, wind: WindVector(u: u, v: v))
+    }
+
+    @Test func thicknessWeightedAndLabelledWithItsLayer() throws {
+        // Dense levels low (slow wind), sparse high (fast): a plain mean over-weights the dense part.
+        let levels = [Self.level(0.2, 0, 0), Self.level(0.4, 0, 0), Self.level(0.6, 0, 0), Self.level(0.8, 0, 0),
+                      Self.level(1.0, 0, 0), Self.level(5.0, 20, 0), Self.level(7.0, 40, 0)]
+        let m = try #require(VADMeanWind(levels: levels))
+        #expect(m.levels == 6 && m.bottom == 200 && m.top == 5000)
+        // Trapezoids: 0.8 km of 0 and 4 km ramping 0 → 20 (mean 10) over 4.8 km.
+        #expect(abs(m.wind.u - 4 * 10 / 4.8) < 1e-9 && abs(m.wind.v) < 1e-12)
+        #expect(m.title == "VAD mean 0.2–5.0 km AGL (6 levels)")
+        #expect(m.deepEnough)
+        #expect(VADMeanWind(levels: Array(levels.prefix(2))) == nil)
+    }
+
+    @Test func shallowMeanIsNotADefaultStormMotion() throws {
+        let shallow = try #require(VADMeanWind(levels: stride(from: 0.2, through: 2.0, by: 0.2).map { Self.level($0, 5, 5) }))
+        #expect(shallow.title == "VAD mean 0.2–2.0 km AGL (10 levels)" && !shallow.deepEnough)
+        let (vector, title) = VolumeAnalyzer.stormMotion(.vad, meanWind: shallow)
+        #expect(vector == nil)
+        #expect(title.contains("VAD mean 0.2–2.0 km AGL (10 levels)") && title.contains("too shallow") && title.contains("Enter Storm Motion"))
+        let (none, why) = VolumeAnalyzer.stormMotion(.vad, meanWind: nil)
+        #expect(none == nil && why.contains("no VAD wind") && why.contains("Tracked Cell"))
+        // The user's motion is used whatever the VAD.
+        let (fixed, label) = VolumeAnalyzer.stormMotion(.fixed(u: 3, v: 4, label: "entered"), meanWind: shallow)
+        #expect(fixed == WindVector(u: 3, v: 4) && label.hasSuffix("(entered)"))
+        let deep = try #require(VADMeanWind(levels: stride(from: 0.3, through: 4.5, by: 0.3).map { Self.level($0, 8, 6) }))
+        let (vad, vadTitle) = VolumeAnalyzer.stormMotion(.vad, meanWind: deep)
+        #expect(vad.map { abs($0.u - 8) < 1e-9 && abs($0.v - 6) < 1e-9 } == true)
+        #expect(vadTitle.hasPrefix("VAD mean 0.3–4.5 km AGL (15 levels): from"))
+    }
+
+    @Test func bulkShearStatesItsBaseAndNeedsANearSurfaceLevel() throws {
+        func wind(_ levels: [(height: Double, wind: WindVector)]) -> (Double) -> WindVector? {
+            { h in
+                guard let lo = levels.last(where: { $0.height <= h }), let hi = levels.first(where: { $0.height >= h }) else { return nil }
+                if hi.height - lo.height < 1 { return lo.wind }
+                let f = (h - lo.height) / (hi.height - lo.height)
+                return WindVector(u: lo.wind.u + f * (hi.wind.u - lo.wind.u), v: lo.wind.v + f * (hi.wind.v - lo.wind.v))
+            }
+        }
+        let low = [Self.level(0.3, 0, 0), Self.level(1.0, 10, 0), Self.level(3.0, 20, 0)]
+        let s = MCPToolbox.bulkShear(levels: low, wind: wind(low))
+        #expect(s["base_km_agl"] == .rounded(0.3, 2) && s["0_1_km_ms"] == .rounded(10, 1) && s["0_3_km_ms"] == .rounded(20, 1))
+        #expect(s["0_6_km_ms"] == .null)
+        // Lowest level at 1.2 km: no near-surface wind, every value null with the reason.
+        let high = [Self.level(1.2, 0, 0), Self.level(3.0, 10, 0), Self.level(6.5, 20, 0)]
+        let h = MCPToolbox.bulkShear(levels: high, wind: wind(high))
+        #expect(h["base_km_agl"] == .rounded(1.2, 2))
+        #expect(h["0_1_km_ms"] == .null && h["0_3_km_ms"] == .null && h["0_6_km_ms"] == .null)
+        #expect(h["note"]?.stringValue?.contains("1.2 km AGL") == true)
+    }
+}
+
+/// Regression: a volume whose only DBZH sweep is terrain-following (DWD's precipitation scan) said "No sweeps carry
+/// DBZH" in sections, CAPPI and 3D, although the sweep is there: it is left out of views across sweeps on purpose.
+struct EmptyViewMessageTests {
+    private static func sweep(elevation: Double, terrainFollowing: Bool) -> Sweep {
+        let rays = 360
+        var s = Sweep(sourceIndex: 1, elevation: elevation, rayCount: rays, binCount: 10, rangeStart: 0, rangeStep: 1000,
+                      azimuthStart: (0..<rays).map { Float($0) }, azimuthStop: (0..<rays).map { Float(($0 + 1) % 360) },
+                      hasMeasuredAzimuths: true)
+        if terrainFollowing {
+            let e = (0..<rays).map { Float(0.5 + 1.2 * sin(Double($0) * .pi / 360)) }
+            s.rayElevationStart = e
+            s.rayElevationStop = e
+        }
+        let plane = PlaneBuffer(rays: rays, bins: 10) { $0.update(repeating: 100) }
+        s.moments[.dbzh] = Moment(quantity: .dbzh, sourceName: "DBZH", encoding: MomentEncoding(gain: 0.5, offset: -32),
+                                  sourceEncoding: SourceEncoding(dataType: "uint16", gain: 0.5, offset: -32, nodata: 65535, undetect: 0),
+                                  plane: plane)
+        return s
+    }
+
+    @Test func terrainFollowingSweepIsNamedAsTheReason() {
+        let site = RadarSite(id: "deisn", name: "Isen", latitude: 48.2, longitude: 12.1, height: 678)
+        let tf = RadarVolume(site: site, nominalTime: Date(), sweeps: [Self.sweep(elevation: 0.8, terrainFollowing: true)])
+        let message = ViewerModel.noVolumeSweepsMessage(tf, quantity: .dbzh, selection: .all)
+        #expect(message.contains("terrain-following") && !message.hasPrefix("No sweeps carry"))
+        #expect(ViewerModel.noVolumeSweepsMessage(tf, quantity: .vradh, selection: .all) == "No sweeps carry VRADH")
     }
 }

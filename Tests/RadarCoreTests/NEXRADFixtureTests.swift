@@ -137,6 +137,18 @@ struct NEXRADFixtureTests {
         #expect(vel.valid == 96_104 && vel.sum == 12_490_249 && vel.rangeFolded == 4_613)
     }
 
+    /// Regression: the TDWR Doppler cut ends at 88.7 km; the caliper trapped for a centre at 93 km and beyond
+    /// (find_couplets' default 120 km grid). It now returns nil there.
+    @Test func tdwrCaliperBeyondTheDopplerRange() throws {
+        let volume = try NEXRADReader.read(url: Fixtures.nexrad("TDFW20261208_000334_V08"))
+        #expect(abs(volume.sweeps[1].maxRange - 88_725) < 100)
+        let site = LatLon(volume.site)
+        for km in [80.0, 90.0, 92.0, 93.0, 95.0, 100.0, 120.0] {
+            let m = CoupletCaliper.find(volume: volume, sweepIndex: 1, centre: site.point(x: 0, y: km * 1000))
+            if km >= 93 { #expect(m == nil) }
+        }
+    }
+
     /// 1999-05-03 (Bridge Creek–Moore): legacy Message 1, VCP 11, 1 km reflectivity and 250 m Doppler gates.
     @Test func legacyVolume() throws {
         let volume = try NEXRADReader.read(url: Fixtures.nexrad("KTLX19990503_233134.gz"))

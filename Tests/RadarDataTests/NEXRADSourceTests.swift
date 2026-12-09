@@ -117,12 +117,62 @@ struct NEXRADSourceTests {
         // KTLX on 2026-12-09: a run 147…572 (newest 572) and stray old directories.
         let numbers = [89, 90, 113, 868, 870, 884, 891, 907] + Array(147...572)
         #expect(NEXRADSource.newestVolumeCandidates(numbers).first == 572)
-        // Wrapping past 999, with a stray directory leaving a wider gap: both are candidates.
+        // Wrapping past 999, with a stray directory leaving a wider gap: both run ends are candidates, each
+        // followed by the directories just before it.
         let wrapped = [300] + Array(900...999) + Array(1...50)
-        #expect(Set(NEXRADSource.newestVolumeCandidates(wrapped)) == [50, 300])
+        #expect(NEXRADSource.newestVolumeCandidates(wrapped) == [300, 50, 49, 48])
         #expect(NEXRADSource.newestVolumeCandidates(Array(1...999)).isEmpty)
         #expect(NEXRADSource.newestVolumeCandidates([]).isEmpty)
         #expect(NEXRADLiveFeed.next(999) == 1 && NEXRADLiveFeed.previous(1) == 999)
+    }
+
+    /// Regression: a stray directory touching the end of the live run (radar writing 867, stray 868) hid the
+    /// newest directory: the candidates were [907, 891, 870, 884, 868].
+    @Test func strayDirectoryAfterTheNewestKeepsItACandidate() {
+        let numbers = Array(147...868) + [870, 884, 891, 907]
+        let candidates = NEXRADSource.newestVolumeCandidates(numbers)
+        #expect(candidates.contains(867))
+        #expect(candidates.count <= 16)
+    }
+
+    /// A chunk `KTLX/<volume>/YYYYMMDD-HHMMSS-NNN-K` of the volume that started at `time`.
+    @Sendable private static func chunk(_ volume: Int, _ time: Date, _ sequence: Int, _ kind: Character) -> NEXRADSource.Chunk {
+        let c = UTC.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: time)
+        let name = String(format: "%04d%02d%02d-%02d%02d%02d-%03d-%@", c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0,
+                          c.minute ?? 0, c.second ?? 0, sequence, String(kind))
+        return NEXRADSource.chunk(forKey: "KTLX/\(volume)/\(name)", size: 100, lastModified: nil, icao: "KTLX", volume: volume,
+                                  bucketURL: "https://x.test/")!
+    }
+
+    static func stamp(_ time: Date) -> String {
+        let c = UTC.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: time)
+        return String(format: "%04d%02d%02d-%02d%02d%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
+    }
+
+    /// Regression: a stray chunk of an older volume in the directory (KTLX/868/20261206-043145-096-I on 2026-12-09)
+    /// sorted first and gave the reference its time and file.
+    @Test func strayChunkInTheDirectoryIsIgnored() throws {
+        let t0 = Self.date(2026, 12, 9, 0, 0)
+        let list = [Self.chunk(868, t0.addingTimeInterval(-3 * 86400), 96, "I"), Self.chunk(868, t0, 1, "S"), Self.chunk(868, t0, 2, "I")]
+        let reference = try #require(NEXRADSource.chunkReference(siteID: "ktlx", chunks: list))
+        #expect(reference.nominalTime == t0 && reference.parts.count == 2 && !reference.isComplete)
+        #expect(reference.parts.allSatisfy { $0.url.lastPathComponent.hasPrefix(Self.stamp(t0)) })
+        // Only stray chunks, or a volume without its start chunk: nothing.
+        #expect(NEXRADSource.chunkReference(siteID: "ktlx", chunks: [list[0]]) == nil)
+        #expect(NEXRADSource.chunkReference(siteID: "ktlx", chunks: [list[0], list[2]]) == nil)
+    }
+
+    /// The same with real chunks: KMOB volume 389 plus a copy of one of its chunks named as a stray from 2026-12-06.
+    @Test(.enabled(if: DataFixtures.exists("nexrad/chunks/KMOB/389"))) func strayChunkWithRealChunks() throws {
+        let source = DataFixtures.url("nexrad/chunks/KMOB/389")
+        let names = try FileManager.default.contentsOfDirectory(atPath: source.path).filter { !$0.hasPrefix(".") }.sorted()
+        try #require(names.contains("20261209-005741-040-I"))
+        let all = names + ["20261206-043145-096-I"]
+        let chunks = all.compactMap { NEXRADSource.chunk(forKey: "KMOB/389/" + $0, size: nil, lastModified: nil, icao: "KMOB", volume: 389) }
+        let reference = try #require(NEXRADSource.chunkReference(siteID: "kmob", chunks: chunks))
+        #expect(reference.nominalTime == Self.date(2026, 12, 9, 0, 57, 41))
+        #expect(reference.isComplete && reference.parts.count == names.count)
+        #expect(!reference.parts.contains { $0.url.lastPathComponent == "20261206-043145-096-I" })
     }
 
     @Test func chunkKeysAndReference() throws {
@@ -201,6 +251,46 @@ struct NEXRADSourceTests {
         // The newest of the candidates' first chunks decides: volume 7.
         #expect(listings.value.contains(7) && !listings.value.contains(4))
         if case .status(.connected(let text))? = events.first { #expect(text.contains("volume 7")) } else { Issue.record("no connected status first") }
+    }
+
+    /// Regression: after a finished volume the feed walked into the next directory number, which held a stray
+    /// complete volume from days before, and published it as the newest volume (and walked on through strays).
+    /// Now it waits until that directory holds a newer, recent volume.
+    @Test func liveFeedDoesNotWalkIntoAStrayDirectory() async throws {
+        let t0 = Self.date(2026, 12, 9, 0, 0)
+        @Sendable func volume(_ dir: Int, time: Date, n: Int) -> [NEXRADSource.Chunk] {
+            (1...n).map { i in Self.chunk(dir, time, i, i == 1 ? "S" : (i == n ? "E" : "I")) }
+        }
+        let polls = Box(0)
+        let directories = Box<[Int: [NEXRADSource.Chunk]]>([
+            5: volume(5, time: t0, n: 3),
+            6: volume(6, time: t0.addingTimeInterval(300), n: 3),
+            7: volume(7, time: t0.addingTimeInterval(-3 * 86400), n: 3),   // stray, 3 days old
+        ])
+        let api = NEXRADLiveFeed.API(
+            volumeNumbers: { _ in [5, 6, 7] },
+            chunks: { _, v, max in let c = directories.value[v] ?? []; return max.map { Array(c.prefix($0)) } ?? c },
+            scan: { ref in [NEXRADLiveFeed.SweepSummary(key: ref.id, elevation: 0.5, quantities: [.dbzh], time: ref.nominalTime)] })
+        let (base, now) = instantClock(start: t0.addingTimeInterval(700))
+        let clock = FeedClock(now: base.now, sleep: { seconds in
+            // The radar writes its next volume into directory 7 after a few polls.
+            if polls.update({ $0 += 1; return $0 }) == 4 {
+                directories.update { $0[7] = $0[7]! + volume(7, time: now.value, n: 2) }
+            }
+            try await base.sleep(seconds)
+        })
+        let feed = NEXRADLiveFeed(source: NEXRADSource(), interval: 20, clock: clock, api: api)
+        let site = try #require(NEXRADSource.site(id: "ktlx")).radarSite
+        let events = try await collect(feed.updates(for: site), limit: 200) { events in
+            events.contains { if case .partAvailable(let p) = $0 { return p.volumeTime ?? .distantPast > t0.addingTimeInterval(600) } else { return false } }
+        }
+        let complete = events.compactMap { if case .volumeComplete(let r) = $0 { return r.nominalTime } else { return nil } }
+        #expect(complete == [t0, t0.addingTimeInterval(300)], "\(complete)")
+        let parts = events.compactMap { if case .partAvailable(let p) = $0 { return p } else { return nil } }
+        #expect(parts.allSatisfy { ($0.volumeTime ?? .distantPast) >= t0 })
+        let newest = try #require(parts.last)
+        let stray = Self.stamp(t0.addingTimeInterval(-3 * 86400))
+        #expect(newest.files.count == 2 && newest.files.allSatisfy { !$0.url.lastPathComponent.hasPrefix(stray) })
     }
 }
 

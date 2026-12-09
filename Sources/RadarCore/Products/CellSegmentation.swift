@@ -33,6 +33,12 @@ public struct StormCell: Sendable, Identifiable {
     public var vilDensity: Double
     /// Highest POH over the footprint when a freezing level was given.
     public var probabilityOfHail: Double?
+    /// The freezing level POH used for this cell (m MSL): `Options.freezingLevelField` at the centroid, else
+    /// `Options.freezingLevel`; nil without one.
+    public var freezingLevel: Double? = nil
+    /// The 45 dBZ echo top POH was computed from where it is highest (m MSL; the interpolated top,
+    /// `ColumnProducts.hailEchoTopReference`), which can lie well above the beam-top `echoTops[45]`; nil without POH.
+    public var pohEchoTop: Double? = nil
     /// Dual-polarisation statistics over the member gates, where the sweep has the quantity.
     public var dualPolarisation: DualPolarisationStatistics?
     /// Lat/lon box of the member gate centres, and the beam-centre height range.
@@ -135,6 +141,9 @@ public struct CellSegmentation: Sendable {
         public var vilCap: Double? = 56
         /// Freezing level (m MSL) for POH.
         public var freezingLevel: Double? = nil
+        /// The 0 °C surface over the area (a model grid): its height at each cell's centroid replaces
+        /// `freezingLevel` there (where the surface has a value).
+        public var freezingLevelField: IsothermSurface? = nil
         /// Spacing of the local column grid used for footprint, tops and VIL (m).
         public var columnGridSpacing: Double = 500
         public var beamWidth: Double? = nil
@@ -401,9 +410,47 @@ public struct CellSegmentation: Sendable {
             slots.set(k, statistics(members: kept[k], label: labels, labelValue: Int32(k), threshold: t))
         }
         var cells = slots.values()
-        cells.sort { ($0.severityScore, $0.maxReflectivity) > ($1.severityScore, $1.maxReflectivity) }
+        cells.sort(by: Self.ranksBefore)
         for i in cells.indices { cells[i].id = i }
         return cells
+    }
+
+    /// A cell's VIL and VIL density from its footprint columns. VIL: the largest. VIL density: that column's, or
+    /// where it has no 18 dBZ echo top (an unsupported top gate, a top past the ceiling) the density of the column
+    /// with the most VIL that has one; a cell whose columns all have VIL 0 (a single covering sweep: nothing to
+    /// integrate) has density 0 where a column has a top. NaN (null) only when no column has an 18 dBZ top — before,
+    /// the density of the largest-VIL column alone was taken, NaN whenever that column had no top or every VIL was 0.
+    public static func vilAndDensity<C: Collection>(vil: [Float], density: [Float], points: C) -> (vil: Double, density: Double)
+        where C.Element == Int {
+        var best = 0.0, vild = Double.nan, bestWithDensity = -1.0
+        for p in points {
+            let v = Double(vil[p])
+            guard !v.isNaN else { continue }
+            best = max(best, v)
+            let d = Double(density[p])
+            if !d.isNaN && v > bestWithDensity {
+                bestWithDensity = v
+                vild = d
+            }
+        }
+        return (best, vild)
+    }
+
+    /// The ranking order (`Ranking`, VIL by default), with deterministic ties: the score, then max reflectivity,
+    /// then the 45 dBZ echo top (none last), then volume, then the centroid (north first, then west first).
+    public static let rankingTieBreaks = "then max dBZ, the 45 dBZ echo top, volume"
+
+    /// True when `a` ranks before `b` (see `rankingTieBreaks`).
+    public static func ranksBefore(_ a: StormCell, _ b: StormCell) -> Bool {
+        func top(_ c: StormCell) -> Double { c.echoTops[45].flatMap { $0.isFinite ? $0 : nil } ?? -1 }
+        if a.severityScore != b.severityScore { return a.severityScore > b.severityScore }
+        if a.maxReflectivity != b.maxReflectivity { return a.maxReflectivity > b.maxReflectivity }
+        if top(a) != top(b) { return top(a) > top(b) }
+        if a.volume != b.volume { return a.volume > b.volume }
+        if a.centroid.position.latitude != b.centroid.position.latitude {
+            return a.centroid.position.latitude > b.centroid.position.latitude
+        }
+        return a.centroid.position.longitude < b.centroid.position.longitude
     }
 
     /// The cell containing `seed` (lat/lon) at `threshold`: the lowest sweep's gate above the point if it is ≥
@@ -618,7 +665,8 @@ public struct CellSegmentation: Sendable {
         columnOptions.quantity = options.quantity
         columnOptions.echoTopThresholds = Array(Set(options.echoTopThresholds + [18, 45])).sorted()
         columnOptions.vilCap = options.vilCap
-        columnOptions.freezingLevel = options.freezingLevel
+        let freezingLevel = options.freezingLevelField?.height(at: centroid.position) ?? options.freezingLevel
+        columnOptions.freezingLevel = freezingLevel
         columnOptions.echoTopRequiresSupport = options.echoTopRequiresSupport
         columnOptions.echoTopCeiling = options.echoTopCeiling
         let columns = plan.evaluate(volume: volume_all(), options: columnOptions)
@@ -647,16 +695,18 @@ public struct CellSegmentation: Sendable {
             tops[field.threshold] = best.isFinite ? best : .nan
             open[field.threshold] = best.isFinite ? bestOpen : false
         }
-        var vil = 0.0, vild = Double.nan
         var poh: Double? = columns.probabilityOfHail == nil ? nil : 0
+        var pohTop: Double?
+        let h45 = columns.echoTops.first { abs($0.threshold - 45) < 0.5 }?.interpolated
         for p in footprintPoints {
-            let v = Double(columns.vil[p])
-            if !v.isNaN && v > vil {
-                vil = v
-                vild = Double(columns.vilDensity[p])
+            guard let ph = columns.probabilityOfHail, !ph[p].isNaN else { continue }
+            let top = h45.map { Double($0[p]) }.flatMap { $0.isNaN ? nil : $0 }
+            if Double(ph[p]) > (poh ?? 0) || (Double(ph[p]) == poh && (top ?? 0) > (pohTop ?? 0)) {
+                poh = Double(ph[p])
+                pohTop = top
             }
-            if let ph = columns.probabilityOfHail, !ph[p].isNaN { poh = max(poh ?? 0, Double(ph[p])) }
         }
+        let (vil, vild) = Self.vilAndDensity(vil: columns.vil, density: columns.vilDensity, points: footprintPoints)
         var footprintKeys = Set<Int64>()
         for p in footprintPoints {
             footprintKeys.insert(CellMask.footprintKey(x: grid.x(column: p % grid.nx), y: grid.y(row: p / grid.nx)))
@@ -677,7 +727,8 @@ public struct CellSegmentation: Sendable {
                          gateCount: members.count, volume: volume, beamVolume: beamVolume, areaBySweep: areaBySweep,
                          footprintArea: Double(footprintPoints.count) * spacing * spacing / 1e6,
                          maxReflectivity: maxZ, maxLocation: maxPoint, centroid: centroid, echoTops: tops,
-                         echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh,
+                         echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh, freezingLevel: freezingLevel,
+                         pohEchoTop: poh == nil ? nil : pohTop,
                          dualPolarisation: dual, boundingBox: (south, north, west, east),
                          heightRange: minH <= maxH ? minH...maxH : 0...0, elevations: elevations.sorted(),
                          scanElevations: Array(Set(layers.map(\.elevation))).sorted(),

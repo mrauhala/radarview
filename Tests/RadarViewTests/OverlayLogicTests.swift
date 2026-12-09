@@ -41,6 +41,41 @@ struct VelocityRangeTests {
     }
 }
 
+/// Section auto-placement: the strongest echo of the lowest sweep in ~3° blocks.
+struct SectionPlacementTests {
+    /// Uniform 30 dBZ, 55 dBZ on the last ray at 50–52 km (1 km gates); `n` rays with measured azimuths.
+    private static func volume(rays n: Int) -> RadarVolume {
+        let bins = 60
+        let plane = PlaneBuffer(rays: n, bins: bins) { b in
+            for r in 0..<n { for k in 0..<bins { b[r * bins + k] = UInt16(((r == n - 1 && (50...51).contains(k) ? 55 : 30) + 32) / 0.5) } }
+        }
+        let z = Moment(quantity: .dbzh, sourceName: "DBZH", encoding: MomentEncoding(gain: 0.5, offset: -32),
+                       sourceEncoding: SourceEncoding(dataType: "uint8", gain: 0.5, offset: -32, nodata: 255, undetect: 0),
+                       plane: plane)
+        let width = 360 / Float(n)
+        let sweep = Sweep(sourceIndex: 1, elevation: 0.5, rayCount: n, binCount: bins, rangeStart: 0, rangeStep: 1000,
+                          azimuthStart: (0..<n).map { Float($0) * width }, azimuthStop: (0..<n).map { Float($0 + 1) * width },
+                          hasMeasuredAzimuths: true, moments: [.dbzh: z])
+        let site = RadarSite(id: "test", name: "Test", latitude: 62.86, longitude: 27.38, height: 200)
+        return RadarVolume(site: site, nominalTime: Date(timeIntervalSince1970: 1_246_200_000), sweeps: [sweep],
+                           beamWidthH: 1, beamWidthV: 1)
+    }
+
+    /// Regression: the last block of a ray count not divisible by the block size (241 rays in blocks of 2, the
+    /// 1999 KTLX legacy sweeps) read the azimuth of a ray past the end and trapped.
+    @Test func everyRayCountFrom241To723() throws {
+        for n in 241...723 {
+            let volume = Self.volume(rays: n)
+            let hit = try #require(ViewerModel.strongestEcho(volume, near: nil, radius: 0), "\(n) rays")
+            // The maximum is in the last (possibly short) block: its azimuth lies within that block.
+            let block = max(1, n / 120), r0 = (n - 1) / block * block
+            let lo = Double(volume.sweeps[0].azimuthStart[r0])
+            #expect(hit.azimuth >= lo - 1e-6 && hit.azimuth < 360, "\(n) rays: \(hit.azimuth) outside [\(lo), 360)")
+            #expect(abs(hit.range - 51_000) < 1500, "\(n) rays: range \(hit.range)")
+        }
+    }
+}
+
 /// The observer form and the geometry of rays and rings on the sphere.
 struct AnnotationGeometryTests {
     static let tahmela = GeoPoint(latitude: 61.497, longitude: 23.725)

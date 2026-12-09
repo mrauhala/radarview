@@ -63,7 +63,7 @@ extension ViewerModel {
         var d = ViewportDerived()
         let state = viewports[i]
         let prefix = viewports.count > 1 ? viewportLetter(i) + "  " : ""
-        let what = Presentation.contentTitle(state.content)
+        let what = Presentation.contentTitle(state.content, quantity: state.quantity)
         guard let loaded = loaded(i) else {
             d.title = prefix + what
             return d
@@ -166,11 +166,9 @@ extension ViewerModel {
             d.detail = Presentation.utcStamp(volume.nominalTime)
             d.tags = analysisTags(key: loaded.key, volume: volume, sweepIndex: nil, quantity: quantity).tags
             d.dataTime = volume.nominalTime
-            let selection = state.content.sweepSelection
-            if state.content.kind != .volume3D,
-               context.volumeSamplers.sampler(loaded.gpu, quantity: quantity, selection: selection) == nil {
-                d.message = selection == .all ? "No sweeps carry \(quantity.name)"
-                    : "No \(selection.title) sweeps carry \(quantity.name) (G: sweep set)"
+            let selection = state.content.kind == .volume3D ? SweepSelection.all : state.content.sweepSelection
+            if context.volumeSamplers.sampler(loaded.gpu, quantity: quantity, selection: selection) == nil {
+                d.message = Self.noVolumeSweepsMessage(volume, quantity: quantity, selection: selection)
             }
         }
         d.badge = d.dataTime.flatMap { Presentation.recentAgeBadge(from: $0, now: now) }
@@ -178,6 +176,27 @@ extension ViewerModel {
         LiveAnnotations.decorate(&d, loaded: loaded, sweepIndex: state.sweepIndex, content: state.content,
                                  quantity: state.quantity, now: now)
         return d
+    }
+
+    /// Why a view across sweeps (section, CAPPI, MAX, echo top, VIL, 3D) has nothing to draw: no sweep carries the
+    /// quantity, or those that do are left out — terrain-following (the elevation varies by azimuth, so no cone
+    /// describes them), vertically pointing, or outside the chosen sweep set.
+    static func noVolumeSweepsMessage(_ volume: RadarVolume, quantity: Quantity, selection: SweepSelection) -> String {
+        let carrying = volume.sweepIndices(with: quantity)
+        guard !carrying.isEmpty else { return "No sweeps carry \(quantity.name)" }
+        let terrain = carrying.filter { volume.sweeps[$0].isTerrainFollowing }
+        let birdbath = carrying.filter { abs(volume.sweeps[$0].elevation) >= VolumeSweepTable.maxElevation }
+        if terrain.count + birdbath.count >= carrying.count {
+            var why: [String] = []
+            if !terrain.isEmpty {
+                why.append(terrain.count == 1 ? "its sweep is terrain-following (the elevation varies by azimuth)"
+                           : "its \(terrain.count) sweeps are terrain-following (the elevation varies by azimuth)")
+            }
+            if !birdbath.isEmpty { why.append("vertically pointing sweeps are left out") }
+            return "\(quantity.name) cannot be shown across sweeps: " + why.joined(separator: "; ") + " — see it in a PPI"
+        }
+        return selection == .all ? "No usable sweeps carry \(quantity.name)"
+            : "No \(selection.title) sweeps carry \(quantity.name) (G: sweep set)"
     }
 
     /// A composite viewport: every visible radar's volume nearest its time, combined natively (see CompositeLayer).
@@ -195,7 +214,7 @@ extension ViewerModel {
         let diagnostic: CompositeDiagnostic? = content.kind == .volume3D ? .value : nil
         d.dataTime = loaded.time
         d.badge = Presentation.recentAgeBadge(from: loaded.time, now: now)
-        let what = content.kind == .ppi ? "lowest sweep" : Presentation.contentTitle(content)
+        let what = content.kind == .ppi ? "lowest sweep" : Presentation.contentTitle(content, quantity: quantity)
         guard let (layer, excluded) = compositeLayer(i, quantity: quantity, valueScale: valueScale, diagnostic: diagnostic) else {
             d.title = prefix + ["Composite", quantity.name, what].joined(separator: " · ")
             d.message = "No radar has \(quantity.name) within ±\(Int(compositeSettings.tolerance / 60)) min"
@@ -204,7 +223,7 @@ extension ViewerModel {
         d.composite = layer
         d.scale = layer.scale
         d.defaultScale = layer.diagnostic == .value ? valueScale : layer.scale
-        let text = compositeTitle(layer, excluded: excluded)
+        let text = compositeTitle(layer, excluded: excluded, quantity: quantity, pointProduct: content.kind != .echoTop && content.kind != .vil)
         var parts = [text.name, quantity.name]
         if case .volume3D(let p) = content {
             parts.append(title3D(p, quantity: quantity, exaggeration: geometry3D(i)?.exaggeration))
@@ -279,6 +298,13 @@ extension ViewerModel {
                     .filter { $0.isDrawn(in: result[i].content.kind) }
             }
         }
+        // Environment isotherms (0/−10/−20 °C) in sections (sloping where the model's grid was fetched) and 3D.
+        if environment.preferences.isotherms {
+            for i in result.indices {
+                result[i].localizers += isothermLocalizers(i)
+                result[i].isotherms = sectionIsotherms(i)
+            }
+        }
         var cursor: SceneCursor?
         if let pinned {
             cursor = SceneCursor(cursor: pinned.cursor, pinned: true, sourceViewport: pinned.viewport)
@@ -292,7 +318,8 @@ extension ViewerModel {
     func localizers(from j: Int) -> [Localizer] {
         let state = viewports[j]
         let site = loaded(j)?.volume.site
-        let elevation = derived[safe: j]?.layer?.sweep?.elevation
+        // A terrain-following sweep has no single beam cone: no reference line for it in the sections.
+        let elevation = derived[safe: j]?.layer?.sweep.flatMap { $0.isTerrainFollowing ? nil : $0.elevation }
         let letter = viewportLetter(j)
         let color = Self.localizerColors[j % Self.localizerColors.count]
         var traces = state.content.localizerTraces(site: site, elevation: elevation)
@@ -339,9 +366,12 @@ extension ViewerModel {
                 guard several else { continue }
                 let value = sample.values.first { $0.quantity == layer.quantity }
                 let elevation = layer.sweep.map { Presentation.elevation($0.elevation) } ?? ""
+                // The dealias grade too: a narrow viewport's title strip drops its pill first.
+                let grade = d.tags.first { $0.text.hasPrefix("dealias ") }
+                    .map { " · " + ($0.text.components(separatedBy: " · ").first ?? $0.text) } ?? ""
                 lines.append(ProbeLine(letter: letter, quantity: layer.quantity.name,
                                        value: value.map(Presentation.gateText) ?? Presentation.stateText(sample.state),
-                                       context: elevation, isSource: i == source, hasValue: value?.state == .value))
+                                       context: elevation + grade, isSource: i == source, hasValue: value?.state == .value))
             } else if several {
                 let name = viewports[i].quantity?.name ?? viewports[i].quantities.first?.name ?? ""
                 let pending = viewports[i].content.kind == .ppi ? (d.message ?? "—") : "view pending"

@@ -73,8 +73,14 @@ public enum VelocityDealiaser {
         /// Run the dual-PRF outlier correction first on sweeps whose PRFs can be determined.
         public var correctDualPRF: Bool = true
         public var dualPRF = DualPRFCorrection.Options()
-        /// Environmental wind (NWP, sounding) for anchoring; overrides the VAD references.
+        /// Environmental wind (NWP, sounding) for anchoring; how it is used: `environmentalWindRole`.
         public var environmentalWind: WindProfile? = nil
+        /// `override` (default): the environmental wind replaces the VAD references. `fallback`: the volume's own
+        /// VAD reference profile stays first; the environmental wind is used where it has none (no validated
+        /// high-Nyquist sweep: the whole profile; otherwise only heights more than `environmentalExtension` above or
+        /// below the profile's levels).
+        public var environmentalWindRole: EnvironmentalWindRole = .override
+        public var environmentalExtension: Double = 1000
         /// Volume mode: sweeps with at least this Nyquist velocity (m/s) build the VAD reference profile.
         public var referenceNyquist: Double = 25
         /// Volume mode: vertical-continuity pass.
@@ -119,6 +125,13 @@ public enum VelocityDealiaser {
         public var unresolvedConfidence: Double = 0.5
         /// Write unresolved gates as nodata in VRADDH (the fold numbers and confidence keep them).
         public var maskUnresolved: Bool = false
+        /// A gate unfolded by 3 or more intervals with confidence (0…1) below this is nodata in VRADDH (VFOLD and
+        /// VCONF keep it): where a wrong fold costs most (+3 at NI 7.6 m/s adds 46 m/s) and the evidence is against
+        /// it. 0 turns it off.
+        public var largeFoldMinimumConfidence: Double = 0.25
+        /// Sample a dual-PRF reference sweep through a spike filter: the nearest gate unless it is an outlier from
+        /// the median of the gates covering this gate (`reference(from:)`); off: the nearest gate always.
+        public var dualPRFReferenceMedian: Bool = true
         /// VRADDH encoding: ±L with L the sweep's largest |v| rounded up to 8 m/s, at least 32, at most this
         /// (`DerivedEncoding.velocity(limit:)`; read back with `DerivedEncoding.velocityLimit(of:)`); nil = the
         /// fixed ±327 m/s encoding (`DerivedEncoding.velocity`).
@@ -219,6 +232,11 @@ public enum VelocityDealiaser {
     }
 
     /// What decided the fold of a sweep's largest component.
+    /// How `Options.environmentalWind` is used.
+    public enum EnvironmentalWindRole: String, Sendable, Hashable, Codable {
+        case override, fallback
+    }
+
     public enum Anchor: String, Sendable, Hashable, Codable {
         case environmentalWind, volumeProfile, sweepVAD, centred, verticalContinuity
     }
@@ -234,6 +252,8 @@ public enum VelocityDealiaser {
         public var largestComponentGates = 0
         /// Gates whose fold number is not zero.
         public var unfoldedGates = 0
+        /// Gates left out of VRADDH as large folds with low confidence (`Options.largeFoldMinimumConfidence`).
+        public var maskedLargeFoldGates = 0
         /// Fold number → gates.
         public var foldHistogram: [Int: Int] = [:]
         public var mainAnchor: Anchor = .centred
@@ -432,7 +452,7 @@ public enum VelocityDealiaser {
             var work = SweepWork(sweep: sweep, index: index, nyquist: sweep.nyquistVelocity ?? 1,
                                  wavelength: volume.wavelength, siteHeight: volume.site.height, options: options)
             work.unfoldRegions(options: options)
-            if let wind = options.environmentalWind, !wind.isEmpty {
+            if let wind = options.environmentalWind, !wind.isEmpty, options.environmentalWindRole == .override {
                 work.anchorAll(reference: work.reference(profile: wind, beam: options.beam), options: options,
                                anchor: .environmentalWind)
             } else {
@@ -444,10 +464,21 @@ public enum VelocityDealiaser {
         let usable = all.map { !options.validateReferences || $0.statistics.inputQuality.usableAsReference }
 
         // 2. Reference profile from the validated high-Nyquist sweeps; re-anchor every sweep against it.
-        var profile = options.environmentalWind
-        if profile == nil || profile?.isEmpty == true {
+        let environmental = (options.environmentalWind?.isEmpty ?? true) ? nil : options.environmentalWind
+        var profile = options.environmentalWindRole == .override ? environmental : nil
+        if profile == nil {
             let sources = all.indices.filter { Double(all[$0].nyquist) >= options.referenceNyquist && usable[$0] }.map { all[$0] }
             profile = referenceProfile(from: sources, beam: options.beam)
+            var anchor = Anchor.volumeProfile
+            if let environmental {
+                // Fallback: the environmental wind where the volume has no reference of its own.
+                if let own = profile, !own.isEmpty {
+                    profile = Self.extended(own, with: environmental, margin: options.environmentalExtension)
+                } else {
+                    profile = environmental
+                    anchor = .environmentalWind
+                }
+            }
             if let profile, !profile.isEmpty {
                 let p = profile
                 let shared = ConcurrentSlots<SweepWork>(count: all.count)
@@ -455,7 +486,7 @@ public enum VelocityDealiaser {
                 parallelFor(snapshot.count) { k in
                     var work = snapshot[k]
                     work.anchorAll(reference: work.reference(profile: p, beam: options.beam), options: options,
-                                   anchor: .volumeProfile)
+                                   anchor: anchor)
                     shared.set(k, work)
                 }
                 all = shared.values()
@@ -477,7 +508,7 @@ public enum VelocityDealiaser {
                 if let ref = referenceCandidates.min(by: {
                     (abs(all[$0].elevation - elevation), -all[$0].nyquist) < (abs(all[$1].elevation - elevation), -all[$1].nyquist)
                 }) {
-                    let reference = all[k].reference(from: all[ref], beam: options.beam, shear: profileReference)
+                    let reference = all[k].reference(from: all[ref], beam: options.beam, shear: profileReference, median: options.dualPRFReferenceMedian)
                     all[k].statistics.continuityReferenceSweep = all[ref].index
                     all[k].anchorAll(reference: reference, options: options, anchor: .verticalContinuity,
                                      continuity: true)
@@ -548,7 +579,7 @@ public enum VelocityDealiaser {
                                         && abs(all[$0].elevation - elevation) <= options.verticalRefinementElevationGap })
                .min(by: nearest) {
             let gap = abs(all[vertical].elevation - elevation)
-            let reference = all[k].reference(from: all[vertical], beam: options.beam, shear: profile, maximumHeightDifference: options.verticalRefinementMaximumHeightDifference)
+            let reference = all[k].reference(from: all[vertical], beam: options.beam, shear: profile, maximumHeightDifference: options.verticalRefinementMaximumHeightDifference, median: options.dualPRFReferenceMedian)
             let weight = Float(0.5 * (1 - gap / (2 * max(options.verticalRefinementElevationGap, 1e-6))))
             weak.append(.init(values: reference, weight: weight, mask: all[k].aliasConsistencyMask(reference)))
             all[k].statistics.verticalReferenceSweep = all[vertical].index
@@ -580,7 +611,7 @@ public enum VelocityDealiaser {
         all[k].evidence += weak + [vad].compactMap { $0 }
 
         if let c = coincident {
-            let reference = all[k].reference(from: all[c], beam: options.beam)
+            let reference = all[k].reference(from: all[c], beam: options.beam, median: options.dualPRFReferenceMedian)
             all[k].statistics.regionsShiftedByContinuity += all[k].refineRegions(reference: reference, options: options)
             all[k].statistics.refinedAgainstReference = true
             all[k].statistics.refinementStatus = .refined
@@ -647,6 +678,13 @@ public enum VelocityDealiaser {
 
     /// VAD reference profile (heights MSL) from dealiased sweeps: rings with good azimuthal coverage, binned
     /// into 250 m layers, median wind per layer.
+    /// `own` with the levels of `environmental` more than `margin` below its lowest or above its highest level.
+    static func extended(_ own: WindProfile, with environmental: WindProfile, margin: Double) -> WindProfile {
+        guard let low = own.levels.first?.height, let high = own.levels.last?.height else { return environmental }
+        let outside = environmental.levels.filter { $0.height < low - margin || $0.height > high + margin }
+        return outside.isEmpty ? own : WindProfile(levels: own.levels + outside)
+    }
+
     static func referenceProfile(from works: [SweepWork], beam: BeamGeometry) -> WindProfile? {
         var layers: [Int: (u: [Double], v: [Double])] = [:]
         for work in works where abs(work.elevation) <= 45 && abs(work.elevation) >= 0.2 {
@@ -1307,11 +1345,16 @@ struct SweepWork: @unchecked Sendable {
         return out
     }
 
+    /// How far (m/s) a dual-PRF reference gate may lie from the median around it before it counts as a residual
+    /// unfolding error: half the smaller unfolding step of FMI's 1200/900 Hz scans (2·Vl ≈ 24 m/s at C band); real
+    /// shear across a few gates stays below it.
+    static let dualPRFSpike: Float = 12
+
     /// Per-gate reference from another finalised sweep at the same ground position. Gates the other sweep's
     /// validation excluded (`referenceMask`) give none. With `shear`, the wind change between the two beam
     /// heights (from that profile) is added, so a sweep 1–2° higher still predicts the fold.
     func reference(from other: SweepWork, beam: BeamGeometry, shear: WindProfile? = nil,
-                   maximumHeightDifference: Double = .infinity) -> [Float] {
+                   maximumHeightDifference: Double = .infinity, median: Bool = true) -> [Float] {
         let bins = geometry.bins, rays = geometry.rays
         var otherBin = [Int](repeating: -1, count: bins)
         var du = [Double](repeating: 0, count: bins), dv = du
@@ -1338,7 +1381,61 @@ struct SweepWork: @unchecked Sendable {
         let useMask = mask.count == other.values.count
         let otherConfidence = other.confidence
         let useConfidence = otherConfidence.count == other.values.count
+        func usable(_ g: Int) -> Bool {
+            !(other.gateRegion[g] < 0 || (useMask && !mask[g]) || (useConfidence && otherConfidence[g] < 50))
+        }
         var out = [Float](repeating: .nan, count: rays * bins)
+        // A dual-PRF reference keeps residual unfolding errors (±2Vh, ±2Vl) the validation missed, one gate here and
+        // there: a single gate would vote them in (Paula, fiuta 2021-06-22 14:05: 0.3° unfolded one interval too far
+        // where its 0.4° reference had −5 and −38 m/s among +30, and most gates there were left out by its
+        // validation). The nearest gate is taken unless it lies more than `dualPRFSpike` from the median of the gates
+        // covering this gate (±1 ray, at least ±1 gate along the ray; 3 usable at least) or is unusable: then that
+        // median. The fill is what fixes Paula (without it the gates there stay +3 at low confidence and are left
+        // out); it costs some smoothness elsewhere: Ahti 2021-06-21 11:40 and 11:45 0.3° have 5–6 % more fold-sized
+        // jumps between neighbouring gates than with the nearest gate alone.
+        if other.statistics.dualPRFApplied && median {
+            let obins = other.geometry.bins, orays = other.geometry.rays
+            var span = [(Int, Int)](repeating: (-1, -1), count: bins)
+            for b in 0..<bins where otherBin[b] >= 0 {
+                let range = geometry.rangeCenter(bin: b), half = geometry.rangeStep / 2
+                func otherBinAt(_ r: Double) -> Int? {
+                    beam.slantRange(groundDistance: beam.groundDistance(range: r, elevation: elevation), elevation: other.elevation)
+                        .flatMap { other.geometry.bin(slantRange: $0) }
+                }
+                let lo = min(otherBinAt(range - half) ?? otherBin[b], otherBin[b] - 1)
+                let hi = max(otherBinAt(range + half) ?? otherBin[b], otherBin[b] + 1)
+                span[b] = (max(0, lo), min(obins - 1, hi))
+            }
+            let fullCircle = other.geometry.isFullCircle
+            var samples: [Float] = []
+            for ray in 0..<rays {
+                guard let oray = other.geometry.ray(azimuth: geometry.azimuthCenter[ray]) else { continue }
+                let a = geometry.azimuthCenter[ray] * .pi / 180
+                let s = sin(a), c = cos(a)
+                let neighbourRays = [oray - 1, oray, oray + 1].compactMap { r -> Int? in
+                    if r >= 0 && r < orays { return r }
+                    return fullCircle ? (r + orays) % orays : nil
+                }
+                for b in 0..<bins where otherBin[b] >= 0 {
+                    samples.removeAll(keepingCapacity: true)
+                    for r in neighbourRays {
+                        for ob in span[b].0...span[b].1 {
+                            let g = r * obins + ob
+                            if usable(g) { samples.append(other.dealiased(g)) }
+                        }
+                    }
+                    guard samples.count >= 3 else { continue }
+                    samples.sort()
+                    let n = samples.count
+                    let median = n % 2 == 1 ? samples[n / 2] : 0.5 * (samples[n / 2 - 1] + samples[n / 2])
+                    let nearest = oray * obins + otherBin[b]
+                    let single = usable(nearest) ? other.dealiased(nearest) : .nan
+                    let value = !single.isNaN && abs(single - median) <= Self.dualPRFSpike ? single : median
+                    out[ray * bins + b] = value + Float(du[b] * s + dv[b] * c)
+                }
+            }
+            return out
+        }
         for ray in 0..<rays {
             guard let oray = other.geometry.ray(azimuth: geometry.azimuthCenter[ray]) else { continue }
             let a = geometry.azimuthCenter[ray] * .pi / 180
@@ -1347,7 +1444,7 @@ struct SweepWork: @unchecked Sendable {
                 let ob = otherBin[b]
                 if ob < 0 { continue }
                 let g = oray * other.geometry.bins + ob
-                if other.gateRegion[g] < 0 || (useMask && !mask[g]) || (useConfidence && otherConfidence[g] < 50) { continue }
+                if !usable(g) { continue }
                 out[ray * bins + b] = other.dealiased(g) + Float(du[b] * s + dv[b] * c)
             }
         }
@@ -1750,6 +1847,7 @@ struct SweepWork: @unchecked Sendable {
         var stats = statistics
         var histogram: [Int: Int] = [:]
         let maskBelow = UInt8(max(0, min(100, Int((options.unresolvedConfidence * 100).rounded()))))
+        let largeFoldBelow = UInt8(max(0, min(100, Int((options.largeFoldMinimumConfidence * 100).rounded()))))
         let haveConfidence = confidence.count == count
         for g in 0..<count {
             let r = Int(gateRegion[g])
@@ -1759,6 +1857,10 @@ struct SweepWork: @unchecked Sendable {
             histogram[k, default: 0] += 1
             if k != 0 { stats.unfoldedGates += 1 }
             if options.maskUnresolved && haveConfidence && confidence[g] < maskBelow { continue }
+            if abs(k) >= 3 && haveConfidence && confidence[g] < largeFoldBelow {
+                stats.maskedLargeFoldGates += 1
+                continue
+            }
             out[g] = values[g] + 2 * nyquist * Float(k)
         }
         stats.foldHistogram = histogram

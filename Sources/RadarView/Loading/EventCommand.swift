@@ -274,10 +274,12 @@ enum ExportCredit {
     static let pointsPerCharacter = 5.3
 
     /// `overlays`: the credits of drawn overlays ("Lightning: FMI open data (CC BY 4.0)"), kept beside the data's.
-    static func make(data: String?, width: Double, scale: Double, overlays: [String] = []) -> String {
-        let map = "Map " + Basemap.attribution
+    /// `mapCredit`: the map's credit for the view (`ViewerModel.mapCredit`); the full `Basemap.attribution` by default.
+    static func make(data: String?, width: Double, scale: Double, overlays: [String] = [],
+                     mapCredit: String = Basemap.attribution) -> String {
+        let map = "Map " + mapCredit
         let data = ([data].compactMap { $0 } + overlays).filter { !$0.isEmpty }.joined(separator: " · ")
-        guard !data.isEmpty else { return Basemap.attribution }
+        guard !data.isEmpty else { return mapCredit }
         let fits = { (text: String) in Double(text.count) * pointsPerCharacter * scale + 20 * scale <= width }
         let full = data + " · " + map
         if fits(full) { return full }

@@ -38,6 +38,11 @@ public struct GateSample: Sendable {
     public var beamCentreHeight: Double?
     public var beamBottomHeight: Double?
     public var beamTopHeight: Double?
+    /// Elevation (degrees) the heights were computed with: the sweep's, or on a terrain-following sweep the
+    /// measured elevation of the ray over the point.
+    public var beamElevation: Double?
+    /// The sweep is terrain-following (`Sweep.isTerrainFollowing`): its elevation varies with azimuth.
+    public var terrainFollowing = false
     /// Centre azimuth of the ray that covers the point.
     public var rayAzimuth: Double?
     public var values: [GateValue]
@@ -93,10 +98,15 @@ public enum PolarSampler {
                                 slantRange: located.slantRange, values: [])
         if let r = located.slantRange {
             let antenna = volume.site.height
-            sample.beamCentreHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: sweep.elevation)
+            // A terrain-following sweep's declared elevation is a placeholder: heights from the ray's own elevation.
+            let rayAtPoint = located.ray ?? lut.ray(atAzimuth: polar.azimuth)
+            sample.terrainFollowing = sweep.isTerrainFollowing
+            let elevation = rayAtPoint.map { sample.terrainFollowing ? sweep.rayElevation($0) : sweep.elevation } ?? sweep.elevation
+            sample.beamElevation = elevation
+            sample.beamCentreHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: elevation)
             let halfWidth = (beamWidth ?? volume.beamWidthV ?? volume.beamWidthH ?? 1.0) / 2
-            sample.beamBottomHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: sweep.elevation - halfWidth)
-            sample.beamTopHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: sweep.elevation + halfWidth)
+            sample.beamBottomHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: elevation - halfWidth)
+            sample.beamTopHeight = antenna + geometry.heightAboveAntenna(range: r, elevation: elevation + halfWidth)
         }
         if let ray = located.ray, lut.rays.indices.contains(ray) {
             sample.rayAzimuth = Double(lut.rays[ray].x)

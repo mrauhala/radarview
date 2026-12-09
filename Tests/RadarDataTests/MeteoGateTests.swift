@@ -1,5 +1,6 @@
 import Foundation
 import RadarModel
+import Synchronization
 import Testing
 @testable import RadarData
 
@@ -256,5 +257,76 @@ private func site(_ id: String) -> RadarSite { RadarSite(id: id, name: id, latit
     @Test func rejectsBadSiteIDs() async {
         let source = MeteoGateSource()
         await #expect(throws: RadarDataError.self) { _ = try await source.latestVolumes(site: site("../x"), count: 1) }
+    }
+}
+
+/// The day-prefix listing cache against a bucket that plays S3: keys sorted lexicographically, `start-after`
+/// returns only keys strictly greater.
+@Suite struct ORDListingCacheTests {
+    final class FakeBucket: Sendable {
+        private let objects = Mutex<[String: (size: Int, etag: String)]>([:])
+        let starts = Mutex<[String]>([])
+        func put(_ key: String, size: Int = 1, etag: String = "a") { objects.withLock { $0[key] = (size, etag) } }
+        func list(after: String) -> [ORDObject] {
+            starts.withLock { $0.append(after) }
+            return objects.withLock { objects in
+                objects.keys.sorted().filter { $0 > after }.compactMap { key in
+                    guard let k = ORDKey(key: key), let url = URL(string: "https://x.test/b/" + key), let o = objects[key] else { return nil }
+                    return ORDObject(key: k, url: url, size: o.size, etag: o.etag, lastModified: nil)
+                }
+            }
+        }
+    }
+
+    /// Regression: the refresh continued after the last key seen, and keys of one minute sort by elevation text
+    /// (DWD's 5.5, 4.5, … 0.5, 8.0, 12.0, 17.0, 25.0): sweeps uploaded later but sorting earlier were never listed.
+    @Test func lateSweepsThatSortBeforeTheLastKeyAreListed() async throws {
+        let bucket = FakeBucket()
+        let prefix = "2026/12/08/DE/deess/SCAN/"
+        let order = ["5.5", "4.5", "3.5", "2.5", "1.5", "0.5", "8.0", "12.0", "17.0", "25.0"]
+        func key(_ e: String, _ minute: String = "1755") -> String { prefix + "deess@20261208T\(minute)@\(e)@DBZH.h5" }
+        let cache = ORDListingCache()
+        let t0 = Date(timeIntervalSince1970: 1_765_216_500)
+        for e in order where e != "5.5" { bucket.put(key(e, "1750")) }
+        bucket.put(key(order[0])); bucket.put(key(order[1]))
+        let first = try await cache.objects(base: "b", prefix: prefix, startAfter: prefix, now: t0, refreshInterval: 30) { bucket.list(after: $0) }
+        #expect(first.count == 11)
+        for e in order.dropFirst(2) { bucket.put(key(e)) }
+        let second = try await cache.objects(base: "b", prefix: prefix, startAfter: prefix, now: t0.addingTimeInterval(400),
+                                             refreshInterval: 30) { bucket.list(after: $0) }
+        #expect(second.map(\.key.key) == bucket.list(after: prefix).map(\.key.key))
+        #expect(ORDGrouping.volumes(second, siteID: "deess").last?.parts.count == 10)
+        // The refresh re-listed one scan cycle before the newest key minute, not the whole day.
+        #expect(bucket.starts.withLock { $0.dropLast().last } == prefix + "deess@20261208T1750")
+        // FMI: "11.0", "16.0", "25.0" sort before "5.0".
+        let fi = "2026/12/08/FI/fivih/SCAN/", fiBucket = FakeBucket(), fiCache = ORDListingCache()
+        for e in ["0.3", "0.7", "1.5", "3.0", "5.0"] { fiBucket.put(fi + "fivih@20261208T1810@\(e)@DBZH.h5") }
+        _ = try await fiCache.objects(base: "b", prefix: fi, startAfter: fi, now: t0, refreshInterval: 30) { fiBucket.list(after: $0) }
+        for e in ["11.0", "16.0", "25.0"] { fiBucket.put(fi + "fivih@20261208T1810@\(e)@DBZH.h5") }
+        let refreshed = try await fiCache.objects(base: "b", prefix: fi, startAfter: fi, now: t0.addingTimeInterval(60),
+                                                  refreshInterval: 30) { fiBucket.list(after: $0) }
+        #expect(refreshed.count == 8)
+    }
+
+    /// Regression: a re-uploaded key (new ETag or size) kept the first upload's entry, so its revision never changed.
+    @Test func reuploadedKeysReplaceTheirEntry() async throws {
+        let bucket = FakeBucket()
+        let prefix = "2026/12/08/FI/fivih/SCAN/"
+        let k = prefix + "fivih@20261208T1810@0.7@DBZH.h5"
+        bucket.put(k, size: 100, etag: "first")
+        bucket.put(prefix + "fivih@20261208T1810@0.3@DBZH.h5")
+        let cache = ORDListingCache()
+        let t0 = Date(timeIntervalSince1970: 1_765_216_500)
+        _ = try await cache.objects(base: "b", prefix: prefix, startAfter: prefix, now: t0, refreshInterval: 30) { bucket.list(after: $0) }
+        bucket.put(k, size: 100, etag: "second")
+        let afterEtag = try await cache.objects(base: "b", prefix: prefix, startAfter: prefix, now: t0.addingTimeInterval(31),
+                                                refreshInterval: 30) { bucket.list(after: $0) }
+        #expect(afterEtag.first { $0.key.key == k }?.etag == "second")
+        bucket.put(k, size: 250, etag: "second")
+        let afterSize = try await cache.objects(base: "b", prefix: prefix, startAfter: prefix, now: t0.addingTimeInterval(62),
+                                                refreshInterval: 30) { bucket.list(after: $0) }
+        #expect(afterSize.first { $0.key.key == k }?.size == 250)
+        #expect(ORDGrouping.part(try #require(afterSize.first { $0.key.key == k })).revision == "second")
+        #expect(afterSize.count == 2)
     }
 }

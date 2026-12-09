@@ -320,12 +320,13 @@ extension ViewerModel {
     }
 
     /// Title parts of a composite: "Composite of 3 · max" and the per-radar time offsets.
-    func compositeTitle(_ layer: CompositeLayer, excluded: [String]) -> (name: String, method: String, offsets: String) {
+    func compositeTitle(_ layer: CompositeLayer, excluded: [String], quantity: Quantity, pointProduct: Bool = true)
+        -> (name: String, method: String, offsets: String) {
         let method: String
         if layer.resolvedMethod != layer.method {
             method = "nearest radar (velocity never averaged)"
         } else {
-            method = layer.method.title
+            method = layer.method.title(for: quantity, pointProduct: pointProduct)
         }
         let offsets = layer.members.map { m -> String in
             let minutes = (m.timeOffset / 60).rounded()
@@ -364,10 +365,10 @@ extension ViewerModel {
             what = String(format: "CAPPI %.2f km", p.height / 1000)
         case .max(let p):
             result = reference.plan(.layer(bottom: p.bottom, top: p.top, operator: p.operator), at: cursor.point)
-            what = String(format: "%@ %g–%g km", p.operator.title, p.bottom / 1000, p.top / 1000)
+            what = String(format: "%@ %g–%g km", p.operator.title(for: layer.quantity), p.bottom / 1000, p.top / 1000)
         case .echoTop(let p):
             result = reference.plan(.echoTop(threshold: p.threshold, output: p.output), at: cursor.point)
-            what = String(format: "top ≥ %.0f dBZ", p.threshold)
+            what = String(format: "beam top ≥ %.0f dBZ", p.threshold)
         case .vil(let p):
             result = reference.plan(.vil(cap: p.cap), at: cursor.point)
             what = "VIL"
@@ -399,7 +400,9 @@ extension ViewerModel {
             shownValue = result.value.map { String(format: "%+.1f (%@ − %@)", $0, radars[safe: a]?.id ?? "?", radars[safe: b]?.id ?? "?") }
                 ?? "—"
         }
-        var parts = [what, layer.resolvedMethod.shortTitle]
+        var parts = [what, layer.resolvedMethod == .mean
+                     ? layer.resolvedMethod.title(for: quantity, pointProduct: content.kind != .echoTop && content.kind != .vil)
+                     : layer.resolvedMethod.shortTitle]
         if let s = result.source, let c = result.contributions.first(where: { $0.index == s }) {
             var from = "from \(c.label) " + String(format: "%.0f km", c.distance / 1000)
             if let lb = c.lowestBeam { from += ", lowest beam " + Presentation.altitude(lb) }

@@ -16,8 +16,11 @@ import RadarModel
 ///
 /// Start: the volume directories are listed once (`delimiter=/`), the newest is found from the chunk times
 /// of the candidates (stray old directories are skipped), the previous volume is yielded complete, the
-/// current one from its complete sweeps. When no chunk arrives for 10 minutes (radar down, numbering
-/// restarted), the directories are listed again, at most every 5 minutes.
+/// current one from its complete sweeps. In every directory only the chunks of its newest volume count, and
+/// only with their start chunk (a stray old chunk can sit next to them). After a volume completes, the feed
+/// moves to the next directory only once that holds a newer volume that started within the last 30 minutes
+/// (until then it may hold a stray volume from days before). When no chunk arrives for 10 minutes (radar
+/// down, numbering restarted), the directories are listed again, at most every 5 minutes.
 ///
 /// Requests per 6-minute volume: ~18 listings of one directory (≤ 40 kB each) and ~55 chunk downloads
 /// (4–10 MB in all, each once).
@@ -33,6 +36,9 @@ public struct NEXRADLiveFeed: VolumeFeed {
     public static let minimumInterval: TimeInterval = 15
     static let quietBeforeRediscovery: TimeInterval = 600
     static let rediscoveryInterval: TimeInterval = 300
+    /// The next directory's volume must have started within this of now (a volume lasts 4–10 minutes) to be
+    /// moved into; the previous volume at start within this before the current one.
+    static let recentVolume: TimeInterval = 1800
 
     /// A complete sweep as the feed's scan sees it.
     struct SweepSummary: Sendable, Hashable {
@@ -96,28 +102,33 @@ public struct NEXRADLiveFeed: VolumeFeed {
             let icao = try NEXRADSource.icao(for: site.id)
             let siteID = site.id.lowercased()
 
-            /// The newest volume directory: the candidate whose first chunk is newest.
-            func discover() async throws -> Int? {
+            /// The newest volume directory and its volume time: the candidate whose newest volume (its chunks
+            /// listed in full: a stray old chunk sorts first) is newest.
+            func discover() async throws -> (volume: Int, time: Date)? {
                 let numbers = try await api.volumeNumbers(icao)
                 guard !numbers.isEmpty else { return nil }
                 var candidates = NEXRADSource.newestVolumeCandidates(numbers)
                 if candidates.isEmpty { candidates = Array(numbers.sorted().suffix(8)) }   // all 999 present: rare
                 var best: (volume: Int, time: Date)?
-                for volume in candidates.prefix(12) {
-                    guard let first = try await api.chunks(icao, volume, 1).first else { continue }
-                    if first.name.volumeTime > (best?.time ?? .distantPast) { best = (volume, first.name.volumeTime) }
+                for volume in candidates.prefix(16) {
+                    let chunks = NEXRADSource.newestVolumeChunks(try await api.chunks(icao, volume, nil))
+                    guard let time = chunks.first?.name.volumeTime else { continue }
+                    if time > (best?.time ?? .distantPast) { best = (volume, time) }
                 }
-                return best?.volume
+                return best
             }
 
             var volume: Int?
+            /// The time of the volume of `volume` once it is complete: the feed then waits for the next
+            /// directory to hold a newer, recent volume before moving on.
+            var finished: Date?
             var emitted = Set<String>()
             var delivered = 0   // chunks included in the last part
             var scanned = 0     // chunks seen by the last scan
             var lastNewChunk = clock.now()
             var lastDiscovery = Date.distantPast
             var failures = 0
-            var completed = Set<String>()
+            var completed = RecentKeys(capacity: 64)
 
             while !Task.isCancelled {
                 do {
@@ -125,19 +136,22 @@ public struct NEXRADLiveFeed: VolumeFeed {
                                          && clock.now().timeIntervalSince(lastDiscovery) > Self.rediscoveryInterval) {
                         lastDiscovery = clock.now()
                         let found = try await discover()
-                        if let found, found != volume {
+                        if let found, found.volume != volume {
                             let bootstrap = volume == nil
-                            volume = found
+                            volume = found.volume
+                            finished = nil
                             emitted = []
                             delivered = 0
                             scanned = 0
                             lastNewChunk = clock.now()
-                            continuation.yield(.status(.connected("real-time chunks, volume \(found)")))
-                            // At start, the previous volume complete (if it is).
+                            continuation.yield(.status(.connected("real-time chunks, volume \(found.volume)")))
+                            // At start, the previous volume complete (if it is, and is the one just before).
                             if bootstrap {
-                                let previous = try await api.chunks(icao, Self.previous(found), nil)
+                                let previous = try await api.chunks(icao, Self.previous(found.volume), nil)
                                 if let reference = NEXRADSource.chunkReference(siteID: siteID, chunks: previous),
-                                   reference.isComplete, completed.insert(reference.id).inserted {
+                                   reference.isComplete, reference.nominalTime < found.time,
+                                   found.time.timeIntervalSince(reference.nominalTime) < Self.recentVolume,
+                                   completed.insert(reference.id) {
                                     continuation.yield(.volumeComplete(reference))
                                 }
                             }
@@ -146,9 +160,25 @@ public struct NEXRADLiveFeed: VolumeFeed {
                         }
                     }
                     if let current = volume {
-                        let chunks = try await api.chunks(icao, current, nil)
+                        // After a complete volume, the next directory; it may still hold a stray older volume
+                        // (or nothing yet): then wait (and rediscover after `quietBeforeRediscovery`).
+                        let target = finished == nil ? current : Self.next(current)
+                        var chunks = NEXRADSource.newestVolumeChunks(try await api.chunks(icao, target, nil))
                         failures = 0
-                        if chunks.count > scanned, let reference = NEXRADSource.chunkReference(siteID: siteID, chunks: chunks) {
+                        if let done = finished {
+                            if let time = chunks.first?.name.volumeTime, time > done,
+                               abs(clock.now().timeIntervalSince(time)) < Self.recentVolume {
+                                volume = target
+                                finished = nil
+                                emitted = []
+                                delivered = 0
+                                scanned = 0
+                            } else {
+                                chunks = []
+                            }
+                        }
+                        if finished == nil, chunks.count > scanned,
+                           let reference = NEXRADSource.chunkReference(siteID: siteID, chunks: chunks) {
                             lastNewChunk = clock.now()
                             scanned = chunks.count
                             let sweeps = try await api.scan(reference)
@@ -168,12 +198,8 @@ public struct NEXRADLiveFeed: VolumeFeed {
                                     publishedAt: chunks.last?.lastModified, receivedAt: clock.now())))
                             }
                             if reference.isComplete {
-                                if completed.insert(reference.id).inserted { continuation.yield(.volumeComplete(reference)) }
-                                if completed.count > 64 { completed = [reference.id] }
-                                volume = Self.next(current)
-                                emitted = []
-                                delivered = 0
-                                scanned = 0
+                                if completed.insert(reference.id) { continuation.yield(.volumeComplete(reference)) }
+                                finished = reference.nominalTime
                                 continue   // the next volume's first chunk is usually listed already
                             }
                         }

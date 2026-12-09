@@ -301,7 +301,8 @@ struct SyntheticFileTests {
     }
 
     /// A one-sweep file whose only chunk is `chunk` (stored as-is with filter mask 0).
-    private static func writeSingleChunkFile(_ path: String, chunk: [UInt8]) throws {
+    /// `goodVelocity`: a second, intact moment (VRADH) beside the DBZH chunk.
+    private static func writeSingleChunkFile(_ path: String, chunk: [UInt8], goodVelocity: Bool = false) throws {
         try HDF5ReferenceReader.withLibraryLock {
             let file = try create(H5Fcreate(path, rv_h5f_acc_trunc(), 0, 0), "file")
             defer { H5Fclose(file) }
@@ -326,6 +327,13 @@ struct SyntheticFileTests {
                                               write: false)
                     defer { H5Dclose(dataset) }
                     try writeChunk(dataset, offset: (0, 0), filterMask: 0, chunk)
+                }
+                if goodVelocity {
+                    try group(sweep, "data2") { data in
+                        try what(data, quantity: "VRADH", gain: 0.5, offset: -64, nodata: 255, undetect: 0)
+                        try dataset(data, fileType: rv_h5t_std_u8le(), memoryType: rv_h5t_native_uint8(), rays: rays, bins: bins,
+                                    [UInt8](repeating: 140, count: rays * bins))
+                    }
                 }
             }
         }
@@ -553,10 +561,67 @@ struct SyntheticFileTests {
         }
     }
 
+    /// Regression: one undecodable dataset (here DBZH's corrupt chunk) made the whole file unreadable, losing the
+    /// intact VRADH beside it. The moment is left out and the problem recorded on the sweep.
+    @Test func oneCorruptMomentLeavesTheOthers() throws {
+        let url = try Self.scratchFile("onebad.h5")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try Self.writeSingleChunkFile(url.path, chunk: [UInt8](repeating: 0x55, count: 1000), goodVelocity: true)
+        let volume = try ODIMReader.read(url: url)
+        let sweep = try #require(volume.sweeps.first)
+        #expect(sweep.moments[.dbzh] == nil)
+        let v = try #require(sweep.moments[.vradh])
+        #expect(v.encoding.value(v.plane[0, 0]).map { abs($0 - 6) < 1e-9 } == true)
+        let note = try #require(sweep.attributes[ODIMReader.undecodableAttribute])
+        #expect(note.hasPrefix("DBZH (") && note.contains("/dataset1/data1/data"))
+    }
+
     @Test func garbageChunkIsCorruptData() throws {
         let url = try Self.scratchFile("garbage.h5")
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         try Self.writeSingleChunkFile(url.path, chunk: [UInt8](repeating: 0x55, count: 1000))
         #expect(throws: ODIMError.self) { try ODIMReader.read(url: url) }
+    }
+
+    /// A one-sweep file with a float32 VRADH of `gain` and `values`, plus a sane uint8 DBZH.
+    private static func writeFloatFile(_ path: String, gain: Double, values: [Float]) throws {
+        try HDF5ReferenceReader.withLibraryLock {
+            let file = try create(H5Fcreate(path, rv_h5f_acc_trunc(), 0, 0), "file")
+            defer { H5Fclose(file) }
+            try group(file, "what") { what in
+                try string(what, "date", "20261208")
+                try string(what, "time", "120000")
+                try string(what, "source", "NOD:xxtst")
+            }
+            try group(file, "where") { place in
+                try number(place, "lat", 60)
+                try number(place, "lon", 25)
+            }
+            try group(file, "dataset1") { sweep in
+                try group(sweep, "where") { place in
+                    try number(place, "elangle", 0.5)
+                    try number(place, "rscale", 500)
+                }
+                try group(sweep, "data1") { data in
+                    try what(data, quantity: "VRADH", gain: gain, offset: 0, nodata: nil, undetect: nil)
+                    try dataset(data, fileType: rv_h5t_ieee_f32le(), memoryType: rv_h5t_native_float(), rays: rays, bins: bins, values)
+                }
+                try group(sweep, "data2") { data in
+                    try what(data, quantity: "DBZH", gain: 0.5, offset: -32, nodata: 255, undetect: 0)
+                    try dataset(data, fileType: rv_h5t_std_u8le(), memoryType: rv_h5t_native_uint8(), rays: rays, bins: bins,
+                                [UInt8](repeating: 100, count: rays * bins))
+                }
+            }
+        }
+    }
+
+    /// Regression: a float dataset whose gain overflows the physical range (gain 1e300, raw 0 and 1e10) gave the
+    /// requantisation a NaN offset, and `UInt16(NaN)` trapped. The gates become nodata instead.
+    @Test func overflowingGainDoesNotTrap() throws {
+        let url = try Self.scratchFile("gain.h5")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try Self.writeFloatFile(url.path, gain: 1e300, values: (0..<(Self.rays * Self.bins)).map { $0 % 2 == 0 ? 0 : 1e10 })
+        let volume = try ODIMReader.read(url: url)
+        #expect(volume.sweeps.count == 1 && volume.sweeps[0].moments[.dbzh] != nil)
     }
 }

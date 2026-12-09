@@ -56,7 +56,7 @@ enum LiveDemoCommand {
                 do {
                     var scene = model.makeScene()
                     scene.credit = ExportCredit.make(data: model.current?.attribution, width: Double(size.x), scale: 1.5,
-                                                     overlays: model.overlayCredits)
+                                                     overlays: model.overlayCredits, mapCredit: model.mapCredit())
                     renderer.loadBasemapDetail(for: scene)
                     let image = try renderer.renderImage(scene, width: size.x, height: size.y)
                     try writePNG(image, to: url)

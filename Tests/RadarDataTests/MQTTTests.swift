@@ -282,6 +282,19 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
         #expect(recent.count == 2 && recent.insert("a"))
     }
 
+    /// Regression: the DWD and MeteoGate live feeds kept every emitted file and volume key in plain sets for the life
+    /// of a live session. They use the bounded `RecentKeys` now, which forgets the oldest keys.
+    @Test func recentKeysForgetTheOldest() {
+        var recent = RecentKeys(capacity: 3)
+        var inserted = 0
+        for i in 0..<10 where recent.insert("k\(i)") { inserted += 1 }
+        #expect(inserted == 10 && recent.count == 3)
+        #expect(!recent.contains("k6") && recent.contains("k7") && recent.contains("k9"))
+        let again = recent.insert("k8"), back = recent.insert("k0")
+        #expect(!again && back)
+        #expect(!recent.contains("k7") && recent.count == 3)
+    }
+
     @Test func rejectsUnusablePayloads() {
         let bad: [String] = [
             "", "[]", "{}", #"{"links":[]}"#,
@@ -294,5 +307,26 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
         let minimal = #"{"links":[{"type":"application/x-odim","href":"https://x/b/2026/12/08/FI/fivih/SCAN/fivih@20261208T1810@0.3@DBZH.h5","length":"12"}],"properties":{"radar_meta":{"nbins":"NaN"}}}"#
         let note = ORDNotification(payload: Data(minimal.utf8), topic: "t")
         #expect(note?.siteID == "fivih" && note?.length == 12 && note?.nbins == nil)
+    }
+
+    /// Regression: `Int(_:)` of an announced nbins/nrays of 1e20 or an rscale of 1e300 (in `revision`) trapped.
+    /// Out-of-range numbers are missing now.
+    @Test func outOfRangeNumbersAreMissing() throws {
+        func note(nbins: String, nrays: String, rscale: String) throws -> ORDNotification {
+            let json = """
+            {"type":"Feature","properties":{"platform":"0-246-0-fivih","datetime":"2026-12-08T18:10:00Z",
+             "pubtime":"2026-12-08T18:11:00Z","radar_meta":{"object":"SCAN","nbins":\(nbins),"nrays":\(nrays),"rscale":\(rscale)}},
+             "links":[{"type":"application/x-odim","length":1000,
+               "href":"https://s3.r1.cloud.eumetsat.int/openradar-24h/2026/12/08/FI/fivih/SCAN/fivih@20261208T1810@0.3@DBZH.h5"}]}
+            """
+            return try #require(ORDNotification(payload: Data(json.utf8), topic: "ORD/FI/0-246-0-fivih/DBZH"))
+        }
+        let huge = try note(nbins: "1e20", nrays: "-1e20", rscale: "1e300")
+        #expect(huge.nbins == nil && huge.nrays == nil && huge.rscale == nil)
+        #expect(huge.revision == "2026-12-08T18:10:00Z")
+        let fraction = try note(nbins: "500.5", nrays: "360", rscale: "-500")
+        #expect(fraction.nbins == nil && fraction.nrays == 360 && fraction.rscale == nil)
+        let sane = try note(nbins: "500", nrays: "360", rscale: "500")
+        #expect(sane.nbins == 500 && sane.rscale == 500 && sane.revision == "2026-12-08T18:10:00Z-500m")
     }
 }

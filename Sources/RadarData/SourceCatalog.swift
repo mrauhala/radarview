@@ -154,6 +154,23 @@ public enum SourceAttribution {
         text(sourceID: reference.sourceID, siteID: reference.siteID)
     }
 
+    /// A local file's data credit, kept short: NEXRAD Level II → NOAA; an ODIM file → the national service of the
+    /// country its `what/source` names (NOD, else RAD, starts with the country code); otherwise "Data: local file".
+    public static func local(_ volume: RadarVolume) -> String {
+        if volume.conventions.hasPrefix("NEXRAD") { return "Data: NOAA National Weather Service (NEXRAD Level II), local file" }
+        var fields: [String: String] = [:]
+        for part in volume.sourceDescription.split(separator: ",") {
+            let pair = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if pair.count == 2, fields[pair[0].uppercased()] == nil { fields[pair[0].uppercased()] = pair[1] }
+        }
+        for code in [fields["NOD"], fields["RAD"]].compactMap({ $0 }) where code.count >= 2 {
+            if let provider = MeteoGateSource.providers[String(code.prefix(2)).uppercased()] {
+                return "Data: \(provider), local file"
+            }
+        }
+        return "Data: local file"
+    }
+
     /// Several sources' lines (a live volume assembled from MeteoGate sweeps and an FMI volume), de-duplicated.
     public static func combined(_ pairs: [(sourceID: String, siteID: String)]) -> String? {
         var seen = Set<String>()

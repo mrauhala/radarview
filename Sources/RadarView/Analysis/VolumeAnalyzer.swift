@@ -6,24 +6,151 @@ import Synchronization
 
 /// Storm motion for storm-relative velocity.
 nonisolated enum StormMotion: Codable, Hashable, Sendable {
-    /// Each volume's VAD 0–6 km mean wind.
+    /// Each volume's VAD mean wind over 0–6 km above the radar, used only when the VAD levels reach
+    /// `VADMeanWind.stormMotionDepth` (otherwise there is no default motion and SRV is not computed).
     case vad
     /// A fixed vector (manual entry, or the tracked motion of a cell), with where it came from.
     case fixed(u: Double, v: Double, label: String)
+    /// From the environment (model profile at the radar, interpolated to each volume's time): Bunkers right or left
+    /// mover, or the 0–6 km mean wind. None until an environment is loaded.
+    case model(ModelMotionKind)
 
     var vector: WindVector? {
         if case .fixed(let u, let v, _) = self { return WindVector(u: u, v: v) }
         return nil
     }
 
-    /// "VAD 0–6 km mean", "from 240° at 12 m/s (cell 3)".
+    /// "VAD mean wind (0–6 km AGL)", "from 240° at 12 m/s (cell 3)", "Bunkers right mover (model)".
     var title: String {
         switch self {
-        case .vad: return "VAD 0–6 km mean wind"
+        case .vad: return "VAD mean wind (0–6 km AGL)"
         case .fixed(let u, let v, let label):
             let w = WindVector(u: u, v: v)
             return String(format: "from %03.0f° at %.1f m/s", w.directionFrom, w.speed) + (label.isEmpty ? "" : " (\(label))")
+        case .model(let kind): return kind.title
         }
+    }
+}
+
+/// Storm motions from the environment's wind profile.
+nonisolated enum ModelMotionKind: String, Codable, Hashable, Sendable, CaseIterable {
+    case bunkersRight, bunkersLeft, meanWind06
+
+    /// "Bunkers right mover (model)", "model mean wind 0–6 km".
+    var title: String {
+        switch self {
+        case .bunkersRight: "Bunkers right mover (model)"
+        case .bunkersLeft: "Bunkers left mover (model)"
+        case .meanWind06: "model mean wind 0–6 km"
+        }
+    }
+}
+
+/// The storm motions of one volume's environment (model column at the radar at the volume time).
+nonisolated struct ModelMotions: Sendable, Hashable {
+    /// "ERA5 0.25°".
+    var source: String
+    var time: Date
+    var right: WindVector?
+    var left: WindVector?
+    var meanWind06: WindVector?
+    /// "Bunkers et al. (2000), 0–6 km".
+    var method: String
+    var bunkersReliability: EnvironmentReliability?
+    var meanReliability: EnvironmentReliability?
+
+    func vector(_ kind: ModelMotionKind) -> WindVector? {
+        switch kind {
+        case .bunkersRight: right
+        case .bunkersLeft: left
+        case .meanWind06: meanWind06
+        }
+    }
+
+    /// "Bunkers right (ERA5 0.25° at the radar 15:05Z, effective layer; moderate): from 250° at 23.0 m/s" — short
+    /// enough for a viewport's title strip.
+    func title(_ kind: ModelMotionKind, vector w: WindVector) -> String {
+        let what: String, reliability: EnvironmentReliability?
+        switch kind {
+        case .bunkersRight: (what, reliability) = ("Bunkers right", bunkersReliability)
+        case .bunkersLeft: (what, reliability) = ("Bunkers left", bunkersReliability)
+        case .meanWind06: (what, reliability) = ("model mean wind 0–6 km AGL", meanReliability)
+        }
+        // "Bunkers et al. (2014), effective layer" → "effective layer"; "… (2000), 0–6 km" → "0–6 km".
+        let layer = method.components(separatedBy: "), ").last ?? method
+        return what + " (" + source + " at the radar " + ModelMotions.hhmm(time) + "Z"
+            + (kind == .meanWind06 ? "" : ", " + layer) + (reliability.map { "; " + $0.rawValue } ?? "") + ")"
+            + String(format: ": from %03.0f° at %.1f m/s", w.directionFrom, w.speed)
+    }
+
+    static func hhmm(_ date: Date) -> String {
+        let s = ((Int(date.timeIntervalSince1970.rounded()) % 86_400) + 86_400) % 86_400
+        return String(format: "%02d:%02d", s / 3600, s % 3600 / 60)
+    }
+}
+
+/// What the environment gives one volume's analysis: the model storm motions, the wind profile for the
+/// dealiasing first guess, and a stamp that changes whenever these change (results made with another stamp are
+/// recomputed when they depend on it).
+nonisolated struct VolumeEnvironmentInputs: Sendable, Hashable {
+    var stamp: Int
+    var motions: ModelMotions?
+    /// Heights MSL, the model column at the radar.
+    var windProfile: WindProfile?
+    /// "ERA5 0.25° at the radar, 15:05Z".
+    var windSource: String
+}
+
+nonisolated extension StormMotion {
+    /// How to give SRV a motion when there is none.
+    static let howToSet = "set one with Analysis ▸ Storm Motion: Enter Storm Motion… (⌥M) or Tracked Cell Under the Cursor (⇧M)"
+}
+
+/// The VAD mean wind over the levels 0–6 km above the radar, weighted by the thickness each level represents
+/// (trapezoids between levels: unevenly spaced levels do not over-weight where they are dense), with the layer
+/// it covers. Heights are above the radar site (AGL).
+nonisolated struct VADMeanWind: Sendable, Hashable {
+    var wind: WindVector
+    /// Lowest and highest level used, m above the radar.
+    var bottom: Double
+    var top: Double
+    var levels: Int
+
+    /// The VAD mean is the default storm motion only when its levels reach this high (m above the radar): a mean
+    /// of the lowest kilometres is not a storm motion.
+    static let stormMotionDepth = 4000.0
+    static let layerTop = 6000.0
+
+    var deepEnough: Bool { top >= Self.stormMotionDepth }
+
+    /// "VAD mean 0.2–2.0 km AGL (10 levels)".
+    var title: String {
+        String(format: "VAD mean %.1f–%.1f km AGL (%d levels)", bottom / 1000, top / 1000, levels)
+    }
+
+    /// From `(height above the radar, wind)` levels; nil with fewer than 3 levels in 0–6 km.
+    init?(levels all: [(height: Double, wind: WindVector)]) {
+        let levels = all.filter { $0.height >= 0 && $0.height <= Self.layerTop && $0.wind.u.isFinite && $0.wind.v.isFinite }
+            .sorted { $0.height < $1.height }
+        guard levels.count >= 3, let first = levels.first, let last = levels.last else { return nil }
+        let depth = last.height - first.height
+        var u = 0.0, v = 0.0
+        if depth > 1 {
+            for (a, b) in zip(levels, levels.dropFirst()) {
+                let dz = b.height - a.height
+                u += dz * (a.wind.u + b.wind.u) / 2
+                v += dz * (a.wind.v + b.wind.v) / 2
+            }
+            u /= depth
+            v /= depth
+        } else {
+            u = levels.map(\.wind.u).reduce(0, +) / Double(levels.count)
+            v = levels.map(\.wind.v).reduce(0, +) / Double(levels.count)
+        }
+        wind = WindVector(u: u, v: v)
+        bottom = first.height
+        top = last.height
+        self.levels = levels.count
     }
 }
 
@@ -69,6 +196,8 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
     var meanConfidence = 0.0
     var unresolvedGates = 0
     var unfoldedGates = 0
+    /// Gates left out of VRADDH: unfolded by 3 or more intervals with confidence < 25 %.
+    var maskedLargeFolds = 0
     var validGates = 0
     var dualPRFCorrected = 0
     var fillRaysIgnored = 0
@@ -109,6 +238,9 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
             else { poor.append("low NI, " + why + ", no previous volume") }
         }
         if let q = inputQuality, !q.problems.isEmpty { fair.append("input: " + q.summary) }
+        if validGates > 0, Double(maskedLargeFolds) > 0.005 * Double(validGates) {
+            fair.append(String(format: "%.1f %% left out: ≥ 3 folds at confidence < 25 %%", 100 * Double(maskedLargeFolds) / Double(validGates)))
+        }
         if !poor.isEmpty { return (.poor, poor + fair) }
         if !fair.isEmpty { return (.fair, fair) }
         return (.good, [])
@@ -133,6 +265,7 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
         meanConfidence = s.meanConfidence
         unresolvedGates = s.unresolvedGates
         unfoldedGates = s.unfoldedGates
+        maskedLargeFolds = s.maskedLargeFoldGates
         validGates = s.validGates
         dualPRFCorrected = s.dualPRFCorrectedGates
         fillRaysIgnored = s.fillRaysIgnored
@@ -225,11 +358,19 @@ nonisolated struct VolumeAnalysis: Sendable {
     var vad: VADProfiler.Profile?
     /// The freezing level from the melting-layer signature of this volume's QVP (for POH, unless the user gave one).
     var freezingLevel: FreezingLevel.Estimate?
-    /// VAD mean wind 0–6 km above the radar.
-    var meanWind: WindVector?
+    /// Thickness-weighted mean of the VAD levels 0–6 km above the radar, with the layer it actually covers.
+    var meanWind: VADMeanWind?
     /// The motion SRV was computed with, and its description.
     var motion: WindVector?
     var motionTitle = ""
+    /// The motion came from the environment (a model motion, or the model fallback for a too-shallow VAD).
+    var motionFromEnvironment = false
+    /// The environment stamp SRV was computed with (nil: none was used).
+    var environmentStamp: Int?
+    /// The dealiasing used the environment's wind profile as first guess: its source; nil: not used.
+    var dealiasFirstGuess: String?
+    var dealiasFirstGuessStamp: Int?
+    var dealiasFirstGuessMode: EnvironmentFirstGuess?
     var timings = AnalysisTimings()
 
     /// `volume` with the derived moments added (a provider VRADDH that was rejected is replaced).
@@ -257,7 +398,8 @@ nonisolated enum VolumeAnalyzer {
     ///     (`VolumeAnalysis.applied(to:)`), for the dealiaser's temporal continuity; nil: none.
     ///   - shearMask: the LLSD confidence-mask mode.
     static func analyze(_ volume: RadarVolume, motion: StormMotion, previous: RadarVolume? = nil,
-                        shearMask: ShearConfidenceMask = .automatic) -> VolumeAnalysis {
+                        shearMask: ShearConfidenceMask = .automatic, environment: VolumeEnvironmentInputs? = nil,
+                        dealiasFirstGuess: EnvironmentFirstGuess = .off) -> VolumeAnalysis {
         let start = ContinuousClock.now
         var a = VolumeAnalysis(derived: Array(repeating: [:], count: volume.sweeps.count))
         a.shearMask = shearMask
@@ -271,6 +413,13 @@ nonisolated enum VolumeAnalyzer {
             var options = VelocityDealiaser.Options()
             options.quantity = hasRaw ? .vradh : .dealiasedVelocity
             a.dealiasInput = options.quantity
+            if dealiasFirstGuess != .off, let wind = environment?.windProfile, !wind.isEmpty {
+                options.environmentalWind = wind
+                options.environmentalWindRole = dealiasFirstGuess == .override ? .override : .fallback
+                a.dealiasFirstGuess = environment?.windSource
+                a.dealiasFirstGuessStamp = environment?.stamp
+                a.dealiasFirstGuessMode = dealiasFirstGuess
+            }
             let result = VelocityDealiaser.dealias(volume: volume, options: options, previous: previous)
             a.skippedSweeps = result.skippedSweeps
             for (i, r) in result.sweeps.enumerated() {
@@ -311,10 +460,8 @@ nonisolated enum VolumeAnalyzer {
         }
 
         // 3–5. Per sweep, in parallel: SRV, LLSD shear, TH − DBZH.
-        a.motion = motion.vector ?? a.meanWind
-        a.motionTitle = motion.vector != nil ? motion.title : (a.meanWind.map { m in
-            String(format: "VAD 0–6 km mean: from %03.0f° at %.1f m/s", m.directionFrom, m.speed)
-        } ?? "no VAD wind")
+        (a.motion, a.motionTitle, a.motionFromEnvironment) = stormMotion(motion, meanWind: a.meanWind, environment: environment?.motions)
+        a.environmentStamp = a.motionFromEnvironment ? environment?.stamp : nil
         let perSweep = perSweepProducts(dealiased, motion: a.motion, shearMask: shearMask)
         for (i, products) in perSweep.moments.enumerated() {
             for (q, m) in products { a.derived[i][q] = m }
@@ -342,13 +489,43 @@ nonisolated enum VolumeAnalyzer {
         return (slots.withLock { $0 }, start.duration(to: .now).milliseconds)
     }
 
-    /// Mean of the VAD levels 0–6 km above the radar (nil with fewer than 3 levels).
-    static func meanWind(_ profile: VADProfiler.Profile, siteHeight: Double) -> WindVector? {
-        let levels = profile.levels.filter { $0.height - siteHeight >= 0 && $0.height - siteHeight <= 6000 }
-        guard levels.count >= 3 else { return nil }
-        let u = levels.map(\.wind.u).reduce(0, +) / Double(levels.count)
-        let v = levels.map(\.wind.v).reduce(0, +) / Double(levels.count)
-        return WindVector(u: u, v: v)
+    /// Thickness-weighted mean of the VAD levels 0–6 km above the radar (nil with fewer than 3 levels).
+    static func meanWind(_ profile: VADProfiler.Profile, siteHeight: Double) -> VADMeanWind? {
+        VADMeanWind(levels: profile.levels.map { (height: $0.height - siteHeight, wind: $0.wind) })
+    }
+
+    /// The motion SRV uses and its description: the user's (or a cell's) motion, else the VAD mean when it is deep
+    /// enough, else none (the description says why and how to set one).
+    static func stormMotion(_ motion: StormMotion, meanWind: VADMeanWind?) -> (WindVector?, String) {
+        let r = stormMotion(motion, meanWind: meanWind, environment: nil)
+        return (r.0, r.1)
+    }
+
+    /// As `stormMotion(_:meanWind:)`, with the environment: a model motion is taken from `environment`, and when
+    /// the VAD is missing or too shallow the model 0–6 km mean wind becomes the default — only with an environment
+    /// loaded, and labelled as such. The third value says the motion came from the environment.
+    static func stormMotion(_ motion: StormMotion, meanWind: VADMeanWind?, environment: ModelMotions?) -> (WindVector?, String, Bool) {
+        if motion.vector != nil { return (motion.vector, motion.title, false) }
+        if case .model(let kind) = motion {
+            guard let environment else {
+                return (nil, "none: " + kind.title + " needs an environment — fetch one (Analysis ▸ Environment ▸ Fetch, ⌥⇧E)", false)
+            }
+            guard let w = environment.vector(kind) else {
+                return (nil, "none: " + environment.source + " has no " + kind.title + " (winds too shallow) — " + StormMotion.howToSet, false)
+            }
+            return (w, environment.title(kind, vector: w), true)
+        }
+        let why: String
+        if let m = meanWind {
+            if m.deepEnough { return (m.wind, m.title + String(format: ": from %03.0f° at %.1f m/s", m.wind.directionFrom, m.wind.speed), false) }
+            why = m.title + String(format: " is too shallow (needs levels to %.0f km AGL)", VADMeanWind.stormMotionDepth / 1000)
+        } else {
+            why = "no VAD wind"
+        }
+        if let environment, let w = environment.meanWind06 {
+            return (w, environment.title(.meanWind06, vector: w) + " — VAD default not usable: " + why, true)
+        }
+        return (nil, "none: " + why + " — " + StormMotion.howToSet, false)
     }
 
     /// LLSD only (the confidence-mask mode changed), from `analysed` (base volume with the derived moments).

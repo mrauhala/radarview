@@ -163,6 +163,8 @@ public struct Viewport {
     /// composite, CAPPI / MAX / echo top / VIL, sections and 3D of the composite. `layers` and `volumeLayers`
     /// are then ignored by the content (the map overlays still use the members' sites).
     public var composite: CompositeLayer?
+    /// Isotherms sloping along a vertical section (environment overlay; flat ones are `Localizer.height`).
+    public var isotherms: [SectionIsotherm] = []
 
     public init(rect: CGRect, camera: Camera, content: ViewportContent = .ppi, layers: [PPILayer] = [],
                 volumeLayers: [VolumeLayer] = [], overlays: OverlayOptions = OverlayOptions(),
@@ -315,5 +317,20 @@ public struct BasemapLineStyle: Hashable, Sendable {
         self.width = width
         self.casing = casing
         self.casingColor = casingColor
+    }
+}
+
+/// An isotherm across a vertical section: heights (m MSL) at distances (m) along the section line, drawn as a line
+/// with its label at the right end.
+public struct SectionIsotherm: Hashable, Sendable {
+    /// (distance along the section from its start, m; height, m MSL), in distance order.
+    public var points: [SIMD2<Double>]
+    public var color: RGBA8
+    public var label: String
+
+    public init(points: [SIMD2<Double>], color: RGBA8, label: String) {
+        self.points = points
+        self.color = color
+        self.label = label
     }
 }

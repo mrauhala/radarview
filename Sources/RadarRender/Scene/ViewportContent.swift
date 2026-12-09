@@ -131,6 +131,21 @@ extension VolumeOperator {
         case .min: "min"
         }
     }
+
+    /// The operator as captions give it for `quantity`: the single-radar mean averages the values of the gates with
+    /// echo (undetect left out) as they are — dB values in dB, not linear Z.
+    public func title(for quantity: Quantity?) -> String {
+        guard self == .mean else { return title }
+        return quantity.map(VolumeOperator.isDecibel) ?? true ? "dB mean of echo gates" : "mean of echo gates"
+    }
+
+    /// Quantities measured in dB (their mean is a dB mean).
+    public static func isDecibel(_ quantity: Quantity) -> Bool {
+        switch QuantityFamily(quantity) {
+        case .reflectivity, .differentialReflectivity, .signalToNoise, .linearDepolarisation, .clutterCorrection: true
+        default: false
+        }
+    }
 }
 
 extension SweepSelection {

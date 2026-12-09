@@ -168,6 +168,10 @@ nonisolated enum MCPImaging {
         writer.startSession(atSourceTime: .zero)
         let timescale: Int32 = 600
         for (n, frame) in frames.enumerated() {
+            if Task.isCancelled {
+                writer.cancelWriting()
+                throw CancellationError()
+            }
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
             guard let pool = adaptor.pixelBufferPool else { throw ImagingError.failed("MP4 buffer pool") }
             var buffer: CVPixelBuffer?

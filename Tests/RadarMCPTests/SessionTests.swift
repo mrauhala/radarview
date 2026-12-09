@@ -144,6 +144,28 @@ private let slow = MCPTool(
     }
 }
 
+/// A tool that runs until cancelled, counting its starts and the cancellations it saw (one per test: tests run in
+/// parallel).
+private final class Stubborn: Sendable {
+    let started = Mutex(0)
+    let cancelled = Mutex(0)
+    var tool: MCPTool {
+        MCPTool(name: "stubborn", title: "Stubborn", description: "Works until cancelled.", inputSchema: Schema.object([:]),
+                annotations: .reading) { [self] _, context in
+            started.withLock { $0 += 1 }
+            do {
+                while true {
+                    try context.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            } catch {
+                cancelled.withLock { $0 += 1 }
+                throw error
+            }
+        }
+    }
+}
+
 /// Answers at once, also while a serial call holds the gate (like `session_status`).
 private let status = MCPTool(
     name: "status", title: "Status", description: "Reports.", inputSchema: Schema.object([:]), annotations: .reading,
@@ -247,6 +269,44 @@ struct SessionTests {
         #expect(after["result"]?["structuredContent"]?["word"] == "after")
         #expect(!notes.contains { $0["id"] == 1 })
         try await h.finish()
+    }
+
+    /// Regression: when the client went away, `run` waited for the calls in flight to end by themselves — a long tool
+    /// kept driving the app for a client that was gone. They are cancelled now, and `run` returns once they stop.
+    @Test func disconnectCancelsTheCallsInFlight() async throws {
+        let stubborn = Stubborn()
+        let h = Harness(tools: [stubborn.tool])
+        _ = try await h.initialize()
+        h.call(1, "stubborn", [:])
+        try await bounded(5, "the call to start") {
+            while stubborn.started.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        // Before: finish() timed out, the server waiting for a call that only ends when cancelled.
+        try await h.finish()
+        #expect(stubborn.cancelled.withLock { $0 } == 1)
+    }
+
+    /// Turning Claude control off shuts the session down from the server's side: calls in flight are cancelled (and
+    /// get no answer), the connection closes and `run` returns.
+    @Test func shutdownCancelsTheCallsAndEndsTheSession() async throws {
+        let stubborn = Stubborn()
+        let h = Harness(tools: [stubborn.tool, echo])
+        _ = try await h.initialize()
+        h.call(1, "stubborn", [:])
+        h.call(2, "echo", ["word": "queued"])
+        let server = h.server
+        try await bounded(5, "the calls to start") {
+            while await server.callsInFlight < 2 || stubborn.started.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        await server.shutdown(reason: "test")
+        let run = h.runTask
+        try await bounded(10, "the session to end") { await run.value }
+        #expect(await server.callsInFlight == 0)
+        #expect(stubborn.cancelled.withLock { $0 } == 1)
+        // Nothing was answered: the output ended without a response to either call.
+        var answered: [JSONValue] = []
+        while let m = try? await h.next() { answered.append(m) }
+        #expect(!answered.contains { $0["id"] == 1 || $0["id"] == 2 })
     }
 
     /// A `.concurrent` tool answers while a serial call holds the gate; serial calls still wait their turn.

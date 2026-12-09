@@ -81,7 +81,7 @@ final class ViewerModel {
 
     // Viewports
     var layout: ViewportLayout = .single
-    /// The ⌘1…⌘5 preset in effect (nil after a raw layout change).
+    /// The ⌘1…⌘9 preset in effect (nil after a raw layout change).
     var protocolNumber: Int? = 1
     var viewports: [ViewportState] = [ViewportState(quantities: HangingProtocol.singlePPI.slots[0].quantities)]
     var derived: [ViewportDerived] = [ViewportDerived()]
@@ -158,11 +158,17 @@ final class ViewerModel {
 
     /// Derived moments, cells and couplet measurements (see ViewerModel+Analysis).
     let analysis: AnalysisStore
+    /// Model profiles and soundings per radar (see ViewerModel+Environment). Without persisted settings (offscreen
+    /// renders, tests, headless MCP) nothing is fetched until asked.
+    let environment: EnvironmentStore
 
     init(context: RenderContext, persists: Bool = true) {
         self.context = context
         self.persists = persists
         analysis = AnalysisStore(context: context)
+        var environmentPreferences = persists ? Preferences.environment : EnvironmentPreferences()
+        if !persists { environmentPreferences.policy = .never }
+        environment = EnvironmentStore(preferences: environmentPreferences)
         if persists {
             links = Preferences.links
             coloursLocked = Preferences.coloursLocked
@@ -172,6 +178,8 @@ final class ViewerModel {
         }
         analysis.onVolume = { [weak self] key, gpu in self?.installAnalysed(key, gpu: gpu) }
         analysis.onCells = { [weak self] in self?.cellsChanged() }
+        analysis.preferSoundingFreezingLevel = environment.preferences.preferSounding
+        environment.onChange = { [weak self] site, changed in self?.environmentChanged(site: site, dataChanged: changed) }
         // The age badges count in 10 s steps under 5 minutes.
         ageTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshTitles() }
@@ -183,6 +191,9 @@ final class ViewerModel {
         if change.contains(.list) {
             volumesChangedForAnalysis()
             refreshLightning()   // a no-op unless the overlay is on and the loaded span grew
+            refreshEnvironment()   // likewise: a new case (radar, span) is planned and fetched by the policy
+        } else if change.contains(.info), let site = environmentSite, environment.cases[site] == nil {
+            refreshEnvironment()   // another radar shown
         }
         onChange?(change)
     }

@@ -66,10 +66,10 @@ extension MCPToolbox {
             "cappi": Schema.object(["height_km": km("CAPPI height (km MSL)")], description: "CAPPI parameters."),
             "max": Schema.object([
                 "bottom_km": km("Layer bottom"), "top_km": km("Layer top"),
-                "operator": Schema.string("Column operator", enum: ["max", "mean", "min"]),
+                "operator": Schema.string("Column operator (mean: dB mean of the echo gates)", enum: ["max", "mean", "min"]),
             ], description: "MAX (column maximum) parameters."),
             "echo_top": Schema.object(["threshold_dbz": Schema.number("Echo-top threshold", minimum: 0, maximum: 70)],
-                                      description: "Echo-top parameters."),
+                                      description: "Echo-top parameters (height: beam top)."),
             "volume3d": Schema.object([
                 "preset": Schema.string("Look: cores, shell (isosurfaces), hail, winter, faint, columns/zdr (ZDR), lowrho (RHOHV)",
                                         enum: presetNames),
@@ -112,6 +112,7 @@ extension MCPToolbox {
                     "window_minutes": Schema.number("± minutes; 0 = half the volume interval", minimum: 0, maximum: 60),
                     "age_colours": Schema.boolean("Colour by age"),
                 ], description: "Lightning overlay (× ground, + cloud)"),
+                "isotherms": Schema.boolean("0/−10/−20 °C lines from the environment (environment tool) in sections, 3D, time–height"),
             ], description: "Overlays and display options."),
             "links": Schema.object([
                 "elevation": Schema.boolean("PPI viewports show the same elevation (a sweep set in one follows in all)"),
@@ -142,7 +143,8 @@ extension MCPToolbox {
             "storm_motion": Schema.object([
                 "from_deg": Schema.number("Direction the storm moves from", minimum: 0, maximum: 360),
                 "speed_ms": Schema.number("Speed", minimum: 0, maximum: 80),
-                "vad": Schema.boolean("Use each volume's VAD 0–6 km mean wind instead"),
+                "vad": Schema.boolean("Use each volume's VAD mean wind instead (only if its levels reach 4 km AGL)"),
+                "model": Schema.string("From the environment (environment tool)", enum: ["bunkers_right", "bunkers_left", "mean_wind_0_6km"]),
             ], description: "Storm motion for storm-relative velocity (SRV)."),
         ], description: "The view document (partial: only what is named changes).")
     }
@@ -248,13 +250,15 @@ extension MCPToolbox {
                     "start": p.start.latLon.json, "end": p.end.latLon.json, "length_km": .rounded(p.length / 1000, 1),
                     "bearing_deg": .rounded(p.bearing, 0), "bottom_km": .rounded(p.bottom / 1000, 1), "top_km": .rounded(p.top / 1000, 1),
                     "mode": .string(p.mode.title), "slab_km": .rounded(p.slabHalfWidth / 1000, 1),
+                    "slab_operator": .string(p.slabOperator.title(for: state.quantity)),
                 ]
             case .cappi(let p):
                 o["cappi"] = ["height_km": .rounded(p.height / 1000, 2)]
             case .max(let p):
-                o["max"] = ["bottom_km": .rounded(p.bottom / 1000, 1), "top_km": .rounded(p.top / 1000, 1), "operator": .string(p.operator.title)]
+                o["max"] = ["bottom_km": .rounded(p.bottom / 1000, 1), "top_km": .rounded(p.top / 1000, 1), "operator": .string(p.operator.title),
+                            "operator_meaning": .string(p.operator.title(for: state.quantity))]
             case .echoTop(let p):
-                o["echo_top"] = ["threshold_dbz": .rounded(p.threshold, 0)]
+                o["echo_top"] = ["threshold_dbz": .rounded(p.threshold, 0), "reference": .string(Self.displayedEchoTopReference)]
             case .vil(let p):
                 o["vil"] = ["cap_dbz": .rounded(p.cap, 0)]
             case .volume3D(let p):
@@ -286,6 +290,12 @@ extension MCPToolbox {
         if case .fixed(let u, let v, let label) = model.analysis.settings.motion {
             let w = WindVector(u: u, v: v)
             motion = ["from_deg": .rounded(w.directionFrom, 0), "speed_ms": .rounded(w.speed, 1), "label": .string(label)]
+        } else if case .model(let kind) = model.analysis.settings.motion {
+            // From the present inputs: the analysis' own title is stale until SRV is recomputed.
+            let key = model.current?.key
+            let label = VolumeAnalyzer.stormMotion(.model(kind), meanWind: key.flatMap { model.analysis.analysis($0) }?.meanWind,
+                                                   environment: key.flatMap { model.analysis.environment[$0] }?.motions).1
+            motion = ["model": .string(Self.modelMotionWords.first { $0.value == kind }?.key ?? kind.rawValue), "label": .string(label)]
         }
         let cursor: JSONValue = model.pinned.map { ["lat": .rounded($0.cursor.point.latitude, 4), "lon": .rounded($0.cursor.point.longitude, 4)] } ?? .null
         return [
@@ -307,6 +317,7 @@ extension MCPToolbox {
                 "reflectivity_range": .string(["standard", "snow", "clear_air"][safe: (model.activeRangePreset ?? 0) - 1] ?? "custom"),
                 "labels": .string(model.placeLabels.rawValue),
                 "lightning": lightningState(),
+                "isotherms": .bool(model.environment.preferences.isotherms),
             ],
             "velocity": [
                 "dealiased": .bool(model.analysis.settings.dealiased), "chain_volumes": .bool(model.analysis.settings.chainVolumes),
@@ -409,6 +420,10 @@ extension MCPToolbox {
                 model.notify(.scene)
             }
             if let l = o["lightning"] { applyLightning(l) }
+            if let v = o["isotherms"]?.boolValue, v != model.environment.preferences.isotherms {
+                model.toggleIsotherms()
+                if v, model.environmentCase?.data == nil { notes.append("isotherms are on but no environment is loaded: call environment first.") }
+            }
         }
         if let d = doc["velocity"]?["dealiased"]?.boolValue, d != model.analysis.settings.dealiased {
             model.analysis.settings.dealiased = d
@@ -448,6 +463,9 @@ extension MCPToolbox {
         if let m = doc["storm_motion"] {
             if m["vad"]?.boolValue == true {
                 model.setStormMotion(.vad)
+            } else if let word = m["model"]?.stringValue, let kind = Self.modelMotionWords[word] {
+                model.setStormMotion(.model(kind))
+                if model.environmentCase?.data == nil { notes.append("storm_motion.model needs an environment: call environment first (SRV has no motion until then).") }
             } else if let from = m["from_deg"]?.doubleValue, let speed = m["speed_ms"]?.doubleValue {
                 let w = WindVector(speed: speed, directionFrom: from)
                 model.setStormMotion(.fixed(u: w.u, v: w.v, label: "set by Claude"))
@@ -488,7 +506,7 @@ extension MCPToolbox {
             "window": .string(model.lightning.windowMinutes == nil ? "half the volume interval" : "set"),
             "age_colours": .bool(model.lightning.ageColours), "status": .string(model.lightning.shown ? status : "off"),
             "in_view": model.lightning.shown ? .string(model.lightningStatusText) : .null,
-            "credit": model.overlayCredits.first.map { .string($0) } ?? .null,
+            "credit": model.lightningCredits.first.map { .string($0) } ?? .null,
         ]
     }
 
@@ -653,6 +671,10 @@ extension MCPToolbox {
         return notes
     }
 
+    /// The viewer's "how to set a storm motion" and the tool's equivalent.
+    static let viewerHowTo = StormMotion.howToSet
+    static let claudeHowTo = "give one with set_view_state storm_motion {from_deg, speed_ms} (e.g. a tracked cell's motion from list_cells)"
+
     /// Quantity by name or alias; a derived quantity still being computed is shown when it arrives.
     func selectQuantity(_ name: String, viewport i: Int) throws -> [String] {
         let upper = name.uppercased()
@@ -676,6 +698,9 @@ extension MCPToolbox {
             model.rebuildDerived()
             model.notify(.all)
             return ["\(upper) is still being computed (\(model.analysis.pendingCount) volume(s) queued); the viewport shows it when ready."]
+        }
+        if upper == "SRV", let reason = model.stormRelativeMessage(i) {
+            throw ToolFailure(reason.replacingOccurrences(of: Self.viewerHowTo, with: Self.claudeHowTo))
         }
         let available = PolarSampler.orderedQuantities(Array(loaded.volume.quantities)).map(\.name).joined(separator: ", ")
         throw ToolFailure("\(upper) is not in this volume. Available: \(available).")
@@ -886,12 +911,19 @@ enum MCPCommandTable {
         simple("clear_calipers", .clearCalipers), simple("vad_panel", .vadPanel), simple("qvp_panel", .qvpPanel),
         simple("next_radar", .nextRadar), simple("previous_radar", .previousRadar), simple("toggle_composite", .toggleComposite),
         simple("next_composite_method", .nextCompositeMethod),
-        word("composite_method", Dictionary(uniqueKeysWithValues: CompositeMethod.allCases.map { ($0.title.lowercased().replacingOccurrences(of: " ", with: "_"),
-                                                                                                    ViewerCommand.compositeMethod($0)) })),
+        // Stable argument words (not derived from the titles, which describe the method).
+        word("composite_method", ["max": .compositeMethod(.max), "nearest_radar": .compositeMethod(.nearest),
+                                  "lowest_beam": .compositeMethod(.lowestBeam), "weighted_mean": .compositeMethod(.mean)]),
         simple("next_composite_diagnostic", .nextCompositeDiagnostic),
         number("composite_diagnostic", 0...4) { .compositeDiagnostic($0) },
         number("composite_tolerance", 1...30) { .compositeTolerance($0) },
         simple("dual_doppler_lobes", .dualDopplerLobes), simple("toggle_radar_in_composite", .toggleRadarInComposite),
+        simple("fetch_environment", .fetchEnvironment), simple("environment_panel", .environmentPanel),
+        simple("toggle_isotherms", .toggleIsotherms),
+        word("storm_motion_model", ["bunkers_right": .stormMotionModel("bunkersRight"), "bunkers_left": .stormMotionModel("bunkersLeft"),
+                                    "mean_wind_0_6km": .stormMotionModel("meanWind06")]),
+        word("dealias_first_guess", ["off": .dealiasFirstGuess("off"), "fallback": .dealiasFirstGuess("fallback"),
+                                     "override": .dealiasFirstGuess("override")]),
     ]
 
     /// The model-level half of `ViewerWindowController.perform` (the same calls, so keys and Claude agree). Only
@@ -982,10 +1014,18 @@ enum MCPCommandTable {
         case .compositeTolerance(let minutes): model.setCompositeTolerance(minutes: minutes)
         case .dualDopplerLobes: model.toggleDualDoppler()
         case .toggleRadarInComposite: model.toggleRadarInComposite()
+        case .fetchEnvironment, .environmentPanel, .toggleIsotherms, .stormMotionModel, .dealiasFirstGuess:
+            model.performEnvironmentCommand(command)
         default:
             // Windows, dialogs, held gestures, loading and live mode (not in `entries`), or a command added to the
             // key bindings since: logged rather than run.
             FileHandle.standardError.write(Data("radarview mcp: command \(command) is not available to Claude\n".utf8))
         }
     }
+}
+
+extension MCPToolbox {
+    /// `storm_motion.model` words.
+    static let modelMotionWords: [String: ModelMotionKind] = ["bunkers_right": .bunkersRight, "bunkers_left": .bunkersLeft,
+                                                              "mean_wind_0_6km": .meanWind06]
 }

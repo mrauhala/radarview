@@ -27,6 +27,20 @@ struct LoadedVolume {
 
     var volume: RadarVolume { gpu.volume }
     var time: Date { volume.nominalTime }
+
+    /// A local file without an attribution gets one from its contents (`SourceAttribution.local`): exports and
+    /// the status bar credit the data as they do for downloaded volumes.
+    init(key: String, reference: VolumeReference, gpu: GPUVolume, timings: LoadTimings, attribution: String?,
+         parts: PartsSummary? = nil, live: LiveVolumeInfo? = nil) {
+        self.key = key
+        self.reference = reference
+        self.gpu = gpu
+        self.timings = timings
+        let local = reference.sourceID == "local" || reference.sourceID.isEmpty
+        self.attribution = attribution ?? (local ? SourceAttribution.local(gpu.volume) : nil)
+        self.parts = parts
+        self.live = live
+    }
 }
 
 /// The loading pipeline: download (cache) → ODIM read → GPU upload. Everything heavy runs off the main thread.
@@ -87,11 +101,22 @@ enum VolumeLoader {
     }
 
     /// Reads `url` (all quantities, or only `quantities`) and makes every plane GPU-visible. Runs in a detached task.
+    /// A downloaded (cached) file that cannot be read is deleted, so the next open downloads it again.
     nonisolated static func decode(url: URL, quantities: Set<Quantity>?, context: RenderContext)
         async throws -> (volume: GPUVolume, readMilliseconds: Double, uploadMilliseconds: Double) {
         try await Task.detached(priority: .userInitiated) {
             let t0 = ContinuousClock.now
-            let volume = try ODIMReader.read(url: url, quantities: quantities)
+            let volume: RadarVolume
+            do {
+                volume = try ODIMReader.read(url: url, quantities: quantities)
+            } catch {
+                VolumeStore.shared.discardUnreadable(url)
+                throw error
+            }
+            // Read with a damaged moment left out: shown as it is, downloaded again next time.
+            if volume.sweeps.contains(where: { $0.attributes[ODIMReader.undecodableAttribute] != nil }) {
+                VolumeStore.shared.discardUnreadable(url)
+            }
             let t1 = ContinuousClock.now
             try Task.checkCancellation()
             let gpu = try GPUVolume.upload(volume, context: context)

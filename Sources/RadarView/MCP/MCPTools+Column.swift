@@ -115,9 +115,12 @@ extension MCPToolbox {
     /// Echo aloft before low-level echo anywhere in a cell (also inside a cell that already exists, or that a new
     /// cell merged into): 3 km columns on a 3 km grid over the cell's footprint (equivalent radius + 3 km, at least
     /// 4 km) in the volumes from 30 min before to 15 min after the probe's time, at `threshold` (the cell threshold
-    /// − 5 dBZ, at least 15: the first echo precedes the cell), through `ColumnHistory.firstEchoAloft`. The first
-    /// echo must be at or before the probe's time. Findings with the same first-echo time within 6 km are one
-    /// updraft (the strongest column kept); each probe's list is sorted by first-echo time.
+    /// − 5 dBZ, at least 15: the first echo precedes the cell), through `ColumnHistory.firstEchoAloft` with
+    /// `updraftGrowth`: the echo must grow over the next two volumes. The first echo must be at or before the probe's
+    /// time, and no weak overhang: no grid neighbour (3 km, diagonals included) had more than `overhangMargin` dB more
+    /// on that sweep then (the overhang of a core next to it falls off steeply away from the core; trombi's 13:15
+    /// first echo, 38 dBZ, had 40–42 dBZ 3 km west and is kept). Findings within 10 min and 8 km of each other are
+    /// one updraft (`merge`); each probe keeps its `maximumUpdrafts` latest, by time.
     nonisolated static func scanUpdrafts(_ probes: [UpdraftProbe], frames: [(time: Date, volume: RadarVolume)],
                                          threshold: Double) -> [Int: [UpdraftFinding]] {
         var out: [Int: [UpdraftFinding]] = [:]
@@ -127,33 +130,63 @@ extension MCPToolbox {
             guard window.count >= 3 else { continue }
             let reach = max(4000, (max(0, probe.area) * 1e6 / .pi).squareRoot() + 3000)
             let steps = Int((reach / spacing).rounded(.down))
+            func point(_ i: Int, _ j: Int) -> LatLon {
+                let dx = Double(i) * spacing, dy = Double(j) * spacing
+                let distance = (dx * dx + dy * dy).squareRoot()
+                return distance == 0 ? probe.centre : probe.centre.destination(azimuth: atan2(dx, dy) * 180 / .pi, distance: distance)
+            }
+            // One frame's column at a grid point, sampled once.
+            var cache: [SIMD3<Int>: [ColumnHistory.SweepSample]] = [:]
+            func samples(_ i: Int, _ j: Int, frame f: Int) -> [ColumnHistory.SweepSample] {
+                let key = SIMD3(i, j, f)
+                if let cached = cache[key] { return cached }
+                let sampled = ColumnHistory.sample(volume: window[f].volume, centre: point(i, j), radius: columnRadius)
+                cache[key] = sampled
+                return sampled
+            }
             var found: [UpdraftFinding] = []
             for i in -steps...steps {
                 for j in -steps...steps {
                     let dx = Double(i) * spacing, dy = Double(j) * spacing
-                    let distance = (dx * dx + dy * dy).squareRoot()
-                    guard distance <= reach else { continue }
-                    let point = distance == 0 ? probe.centre
-                        : probe.centre.destination(azimuth: atan2(dx, dy) * 180 / .pi, distance: distance)
-                    let columns = window.map { f in
-                        ColumnHistory.Column(time: f.time, sweeps: ColumnHistory.sample(volume: f.volume, centre: point, radius: columnRadius))
+                    guard (dx * dx + dy * dy).squareRoot() <= reach else { continue }
+                    let columns = window.indices.map { f in ColumnHistory.Column(time: window[f].time, sweeps: samples(i, j, frame: f)) }
+                    guard let r = ColumnHistory.firstEchoAloft(columns, threshold: threshold, minimumGrowth: updraftGrowth),
+                          r.time <= probe.time, let f = window.firstIndex(where: { $0.time == r.time }) else { continue }
+                    let neighbours = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+                    let isMaximum = neighbours.allSatisfy { d in
+                        let v = samples(i + d.0, j + d.1, frame: f).first { $0.sweepIndex == r.sweepIndex }?.value
+                        return (v ?? -.infinity) <= r.value + overhangMargin
                     }
-                    guard let r = ColumnHistory.firstEchoAloft(columns, threshold: threshold), r.time <= probe.time else { continue }
-                    found = merge(found, [UpdraftFinding(point: point, result: r)])
+                    guard isMaximum else { continue }
+                    found = merge(found, [UpdraftFinding(point: point(i, j), result: r)])
                 }
             }
-            if !found.isEmpty { out[probe.key] = found }
+            if !found.isEmpty { out[probe.key] = Array(found.suffix(maximumUpdrafts)) }
         }
         return out
     }
 
-    /// `a` and `b` as one list: the same first-echo time within 6 km is one updraft (the stronger kept); by time.
+    /// The growth a first echo aloft must show (dB over the next two volumes, `ColumnHistory.firstEchoAloft`).
+    nonisolated static let updraftGrowth = 5.0
+    /// How much more a neighbouring column may have on the first echo's sweep (dB) before the echo counts as the
+    /// overhang of a core beside it.
+    nonisolated static let overhangMargin = 6.0
+    /// Distinct updrafts kept per cell (the latest).
+    nonisolated static let maximumUpdrafts = 3
+
+    /// `a` and `b` as one list of distinct updrafts: first echoes within 10 min and 8 km of each other are one
+    /// updraft, the earliest kept (the stronger at the same time); by time. A later first echo is a new updraft when
+    /// the earlier one's echo had already reached the lowest beam by then (trombi: 13:05 reached it at 13:10, 5 km
+    /// from the first echo aloft of 13:15).
     nonisolated static func merge(_ a: [UpdraftFinding], _ b: [UpdraftFinding]) -> [UpdraftFinding] {
-        var out = a
-        for f in b {
-            if let k = out.firstIndex(where: { $0.result.time == f.result.time
-                && $0.point.distanceAndAzimuth(to: f.point).distance <= 6000 }) {
-                if f.result.value > out[k].result.value { out[k] = f }
+        var out: [UpdraftFinding] = []
+        for f in (a + b).sorted(by: { $0.result.time < $1.result.time }) {
+            if let k = out.firstIndex(where: { o in
+                f.result.time.timeIntervalSince(o.result.time) <= 600
+                    && (o.result.lowestBeamTime.map { f.result.time < $0 } ?? true)
+                    && o.point.distanceAndAzimuth(to: f.point).distance <= 8000 }) {
+                let o = out[k].result
+                if f.result.time < o.time || (f.result.time == o.time && f.result.value > o.value) { out[k] = f }
             } else {
                 out.append(f)
             }
@@ -464,9 +497,12 @@ extension MCPToolbox {
         }
         var content: [ContentBlock] = []
         if args.bool("image") ?? false {
+            let shown = columnIsotherms(columns, radar: radar, point: point)
+            let drawn = model.environment.preferences.isotherms
             let image = try timeHeightImage(columns, quantity: options.quantity, title: "\(radar) \(options.statistic.rawValue) \(options.quantity.name) within "
                                             + "\(Self.kilometresText(radius)) of \(point) (\(convention) azimuths)", groundRange: polar.distance,
-                                            first: first, edge: Set(edge.keys))
+                                            first: first, edge: Set(edge.keys), isotherms: drawn ? shown.lines : [],
+                                            isothermCredit: drawn ? shown.credit : nil)
             let url = try outputURL(filename: args.string("filename"),
                                     stem: "\(radar)-\(hhmm.string(from: columns[0].time).replacingOccurrences(of: ":", with: ""))Z-column-\(options.quantity.name)",
                                     extension: "png", allowed: ["png"])
@@ -477,6 +513,7 @@ extension MCPToolbox {
                                   mimeType: data.count <= 900_000 ? "image/png" : "image/jpeg"))
             content.append(.resourceLink(uri: url.absoluteString, name: url.lastPathComponent, description: "Time–height image", mimeType: "image/png"))
         }
+        if let iso = columnIsotherms(columns, radar: radar, point: point).json { result["isotherms"] = iso }
         let object = JSONValue.object(result)
         return ToolResult(content: [.text(summary + "\n\n" + object.prettyText)] + content, structured: ToolResult.withSummary(summary, object))
     }
@@ -521,12 +558,15 @@ extension MCPToolbox {
     /// Time (x) against height (y): each sweep's beam (half-power width at the point) as a bar for its volume's
     /// time step, coloured by the value; grey for no echo.
     func timeHeightImage(_ columns: [ColumnHistory.Column], quantity: Quantity, title: String, groundRange: Double,
-                         first: ColumnHistory.FirstEchoAloft?, edge: Set<ColumnEdgeKey> = []) throws -> CGImage {
-        let width = 1400, height = 820
+                         first: ColumnHistory.FirstEchoAloft?, edge: Set<ColumnEdgeKey> = [],
+                         isotherms: [MCPIsothermLine] = [], isothermCredit: String? = nil) throws -> CGImage {
+        // The isotherms' credit gets a footer line of its own.
+        let creditLine = isothermCredit == nil ? 0.0 : 22.0
+        let width = 1400, height = 820 + Int(creditLine)
         let ctx = try MCPImaging.context(width: width, height: height)
         ctx.setFillColor(MCPImaging.background)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        let left = 70.0, right = 120.0, bottom = 110.0, top = 50.0
+        let left = 70.0, right = 120.0, bottom = 110.0 + creditLine, top = 50.0
         let plotW = Double(width) - left - right, plotH = Double(height) - bottom - top
         let times = columns.map(\.time)
         let gaps = zip(times, times.dropFirst()).map { $1.timeIntervalSince($0) }.sorted()
@@ -578,6 +618,7 @@ extension MCPToolbox {
                 }
             }
         }
+        drawIsotherms(isotherms, x: x, y: y, plotRight: left + plotW, in: ctx)
         // Axes, ticks and labels.
         let axis = CGColor(srgbRed: 0.75, green: 0.78, blue: 0.82, alpha: 1)
         ctx.setStrokeColor(axis)
@@ -623,7 +664,10 @@ extension MCPToolbox {
         var foot = "Bands: each elevation's half-power beam at the point (km MSL), cut half-way to its neighbours; duplicate "
             + "elevations side by side with their gate length; grey: no echo. "
         if let f = first { foot += "White box: first echo aloft (\(ISOTime.string(f.time)))." }
-        MCPImaging.draw(foot, at: CGPoint(x: left, y: 62), size: 12, bold: false, color: axis, maxWidth: Double(width) - left - 20, in: ctx)
+        MCPImaging.draw(foot, at: CGPoint(x: left, y: 62 + creditLine), size: 12, bold: false, color: axis, maxWidth: Double(width) - left - 20, in: ctx)
+        if let isothermCredit {
+            MCPImaging.draw(isothermCredit, at: CGPoint(x: left, y: 62), size: 12, bold: false, color: axis, maxWidth: Double(width) - left - 20, in: ctx)
+        }
         // The edge note goes on the shorter data line.
         let edgeNote = edge.isEmpty ? "" : " · * edge-sensitive: the value's gate is within half a beam width of the circle's edge"
         MCPImaging.draw(((attribution().map { "Data: " + $0 + " · " } ?? "") + "UTC times" + edgeNote), at: CGPoint(x: left, y: 40), size: 12,
@@ -678,7 +722,9 @@ extension MCPToolbox {
             "# Gate centres; heights: beam centre, 4/3-earth model, km above sea level. Empty = no data; undetect = measured, no echo.",
             "# VRADDH: dealiased radial velocity (m/s, + away); VCONF: dealiasing confidence (%); VFOLD: Nyquist fold number.",
             "# Data: \(loaded.attribution ?? "see the provider's terms"). RadarView is decision support, not a warning product.",
-        ]
+        ] + (sweep.isTerrainFollowing
+            ? ["# Terrain-following sweep: the elevation varies by azimuth (the one above is nominal); heights use each ray's measured elevation."]
+            : [])
         let columnsLine = (["lat", "lon", "ground_range_km", "slant_range_km", "azimuth_deg", "beam_height_km_msl", "ray", "bin"]
             + present.map(\.name)).joined(separator: ",")
         await context.progress(0.2, of: 1, "Writing sweep \(sweepIndex) gates")
@@ -693,7 +739,7 @@ extension MCPToolbox {
                              "min": s.count > 0 ? .rounded(s.min, 2) : .null, "max": s.count > 0 ? .rounded(s.max, 2) : .null,
                              "mean": s.count > 0 ? .rounded(s.sum / Double(s.count), 2) : .null]
         }
-        let result: JSONValue = [
+        var result: JSONValue = [
             "path": .string(url.path), "rows": .int(written.rows), "bytes": .int(written.bytes),
             "radar": .string(loaded.siteID), "time": Self.iso(loaded.time), "sweep": .int(sweepIndex),
             "elevation_deg": .rounded(sweep.elevation, 2), "gate_length_m": .rounded(sweep.rangeStep, 0), "nyquist_ms": .finite(sweep.nyquistVelocity),
@@ -701,6 +747,11 @@ extension MCPToolbox {
             "missing_quantities": .array(missing.map { .string($0) }), "statistics": .object(stats),
             "format": "CSV, comment lines start with #; empty = no data, undetect = measured with no echo",
         ]
+        if sweep.isTerrainFollowing, case .object(var o) = result {
+            o["terrain_following"] = .bool(true)
+            o["note"] = "Terrain-following sweep: elevation varies by azimuth; elevation_deg is nominal, beam_height_km_msl uses each ray's elevation."
+            result = .object(o)
+        }
         let summary = "Wrote \(written.rows) gates of sweep \(sweepIndex) (\(String(format: "%.1f°", sweep.elevation)), \(Int(sweep.rangeStep)) m) "
             + "at \(ISOTime.string(loaded.time)) to \(url.path)" + (missing.isEmpty ? "." : "; not on this sweep: " + missing.joined(separator: ", ") + ".")
         return .data(summary, result)
@@ -726,7 +777,9 @@ extension MCPToolbox {
         let site = LatLon(volume.site)
         let c = site.planeCoordinates(of: centre)
         let beam = BeamGeometry.standard
-        let e = sweep.elevation
+        // A terrain-following sweep's declared elevation is a placeholder: each ray's own elevation for its gates.
+        let terrainFollowing = sweep.isTerrainFollowing
+        func elevation(_ ray: Int) -> Double { terrainFollowing ? sweep.rayElevation(ray) : sweep.elevation }
         let reach = shape.radius ?? 0.5 * hypot(shape.width ?? 0, shape.height ?? 0)
         func inside(_ x: Double, _ y: Double) -> Bool {
             if let r = shape.radius { return (x - c.x) * (x - c.x) + (y - c.y) * (y - c.y) <= r * r }
@@ -739,6 +792,7 @@ extension MCPToolbox {
         for ray in 0..<rays {
             let az = geometry.azimuthCenter[ray] * .pi / 180
             let sinA = sin(az), cosA = cos(az)
+            let e = elevation(ray)
             for bin in 0..<bins {
                 let r = geometry.rangeCenter(bin: bin)
                 let g = beam.groundDistance(range: r, elevation: e)
@@ -751,9 +805,17 @@ extension MCPToolbox {
             }
         }
         guard !gates.isEmpty else { throw ToolFailure("No gate of sweep \(sweepIndex) lies in that region (it may be beyond the sweep's range).") }
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: url) else { throw ToolFailure("Could not write \(url.lastPathComponent).") }
-        defer { try? handle.close() }
+        // Written to a new temporary file beside the target and renamed over it at the end: never through an existing
+        // entry (a hard link to another file would be overwritten in place), and no half-written CSV on failure.
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).partial")
+        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        guard descriptor >= 0 else { throw ToolFailure("Could not write \(url.lastPathComponent).") }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var finished = false
+        defer {
+            try? handle.close()
+            if !finished { try? FileManager.default.removeItem(at: temporary) }
+        }
         var stats = [SweepExport.Stat](repeating: SweepExport.Stat(), count: quantities.count)
         var buffer = header.joined(separator: "\n") + "\n"
         var bytes = 0
@@ -768,7 +830,7 @@ extension MCPToolbox {
             let az = geometry.azimuthCenter[g.ray]
             let r = geometry.rangeCenter(bin: g.bin)
             let p = site.destination(azimuth: az, distance: g.ground)
-            let h = beam.heightAboveAntenna(range: r, elevation: e) + volume.site.height
+            let h = beam.heightAboveAntenna(range: r, elevation: elevation(g.ray)) + volume.site.height
             var line = String(format: "%.5f,%.5f,%.3f,%.3f,%.2f,%.3f,%d,%d", p.latitude, p.longitude, g.ground / 1000, r / 1000, az, h / 1000,
                               g.ray, g.bin)
             for (k, m) in moments.enumerated() {
@@ -795,6 +857,9 @@ extension MCPToolbox {
             if buffer.utf8.count > 1 << 20 { try flush() }
         }
         try flush()
+        try handle.close()
+        guard rename(temporary.path, url.path) == 0 else { throw ToolFailure("Could not write \(url.lastPathComponent).") }
+        finished = true
         return SweepExport(rows: gates.count, bytes: bytes, stats: stats)
     }
 

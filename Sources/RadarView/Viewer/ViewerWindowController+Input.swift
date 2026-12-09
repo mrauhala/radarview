@@ -472,6 +472,9 @@ extension ViewerWindowController {
             model.analysis.settings.qvpPanel.toggle()
             model.saveAnalysisSettings()
             model.notify(.info)
+        case .fetchEnvironment, .environmentPanel, .toggleIsotherms, .environmentPolicy, .environmentSource, .environmentSoundings,
+             .freezingLevelFromSounding, .dealiasFirstGuess, .stormMotionModel:
+            model.performEnvironmentCommand(command)
         // Map overlays and annotations
         case .cyclePlaceLabels: model.cyclePlaceLabels()
         case .observerAtCursor: askObserver()
@@ -504,7 +507,7 @@ extension ViewerWindowController {
     func askStormMotion() {
         let alert = NSAlert()
         alert.messageText = "Storm motion"
-        alert.informativeText = "Direction the storm moves from (degrees) and speed (m/s), e.g. \"240/12\"; \"vad\" for each volume's VAD 0–6 km mean wind. Storm-relative velocity (S) is recomputed."
+        alert.informativeText = "Direction the storm moves from (degrees) and speed (m/s), e.g. \"240/12\"; \"vad\" for each volume's VAD mean wind (0–6 km AGL; only where the VAD reaches 4 km). Storm-relative velocity (S) is recomputed."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
         if case .fixed(let u, let v, _) = model.analysis.settings.motion {
             let w = WindVector(u: u, v: v)
@@ -583,10 +586,13 @@ extension ViewerWindowController: NSMenuItemValidation {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = AppDelegate.volumeContentTypes
-        panel.message = "Choose ODIM HDF5 polar volumes"
+        // NEXRAD Level II files often have no extension (KTLX20130520_200356_V06): filtered by name and content.
+        let filter = VolumeFileFilter()
+        panel.delegate = filter
+        panel.message = "Choose ODIM HDF5 polar volumes or NEXRAD Level II files"
         guard let window else { return }
         panel.beginSheetModal(for: window) { [weak self] response in
+            withExtendedLifetime(filter) {}
             guard response == .OK else { return }
             MainActor.assumeIsolated { self?.open(panel.urls) }
         }
@@ -749,6 +755,9 @@ extension ViewerWindowController: NSMenuItemValidation {
         case .vadPanel: item.state = model.analysis.settings.vadPanel ? .on : .off
         case .qvpPanel: item.state = model.analysis.settings.qvpPanel ? .on : .off
         case .stormMotionFromVAD: item.state = model.analysis.settings.motion == .vad ? .on : .off
+        case .fetchEnvironment, .environmentPanel, .toggleIsotherms, .environmentPolicy, .environmentSource, .environmentSoundings,
+             .freezingLevelFromSounding, .dealiasFirstGuess, .stormMotionModel:
+            return validateEnvironmentCommand(command, item: item, hasData: hasData)
         case .cycleCellThreshold:
             item.title = "Cell Threshold: \(Int(model.analysis.settings.cellThreshold)) dBZ (next: \(Int(CellAnalyzer.thresholds[((CellAnalyzer.thresholds.firstIndex(of: model.analysis.settings.cellThreshold) ?? 0) + 1) % CellAnalyzer.thresholds.count])))"
         case .cyclePlaceLabels:
@@ -790,5 +799,12 @@ extension ViewerWindowController: NSMenuItemValidation {
         default: break
         }
         return true
+    }
+}
+
+/// The Open dialog's filter: ODIM HDF5 and NEXRAD Level II files (`AppDelegate.isVolumeFile`).
+final class VolumeFileFilter: NSObject, NSOpenSavePanelDelegate {
+    nonisolated func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        AppDelegate.isVolumeFile(url)
     }
 }

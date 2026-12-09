@@ -1,0 +1,194 @@
+{
+ "metadata": {
+  ".zattrs": {
+   "last_updated": "2026-12-09 08:35:25.086358+00:00",
+   "valid_time_start": "1940-01-01",
+   "valid_time_stop": "2026-08-31",
+   "valid_time_stop_era5t": "2026-12-03"
+  },
+  ".zgroup": {
+   "zarr_format": 2
+  },
+  "latitude/.zarray": {
+   "chunks": [
+    721
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<f4",
+   "fill_value": "NaN",
+   "filters": null,
+   "order": "C",
+   "shape": [
+    721
+   ],
+   "zarr_format": 2
+  },
+  "latitude/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "latitude"
+   ],
+   "long_name": "latitude",
+   "units": "degrees_north"
+  },
+  "level/.zarray": {
+   "chunks": [
+    37
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<i8",
+   "fill_value": null,
+   "filters": null,
+   "order": "C",
+   "shape": [
+    37
+   ],
+   "zarr_format": 2
+  },
+  "level/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "level"
+   ],
+   "long_name": "level",
+   "units": "Hectopascal(hPa)"
+  },
+  "longitude/.zarray": {
+   "chunks": [
+    1440
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<f4",
+   "fill_value": "NaN",
+   "filters": null,
+   "order": "C",
+   "shape": [
+    1440
+   ],
+   "zarr_format": 2
+  },
+  "longitude/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "longitude"
+   ],
+   "long_name": "longitude",
+   "units": "degrees_east"
+  },
+  "temperature/.zarray": {
+   "chunks": [
+    1,
+    37,
+    721,
+    1440
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<f4",
+   "fill_value": "NaN",
+   "filters": null,
+   "order": "C",
+   "shape": [
+    1323648,
+    37,
+    721,
+    1440
+   ],
+   "zarr_format": 2
+  },
+  "temperature/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "time",
+    "level",
+    "latitude",
+    "longitude"
+   ],
+   "long_name": "Temperature",
+   "short_name": "t",
+   "standard_name": "air_temperature",
+   "units": "K"
+  },
+  "time/.zarray": {
+   "chunks": [
+    67706
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<i8",
+   "fill_value": null,
+   "filters": null,
+   "order": "C",
+   "shape": [
+    1323648
+   ],
+   "zarr_format": 2
+  },
+  "time/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "time"
+   ],
+   "calendar": "proleptic_gregorian",
+   "units": "hours since 1900-01-01 00:00:00"
+  },
+  "zero_degree_level/.zarray": {
+   "chunks": [
+    1,
+    721,
+    1440
+   ],
+   "compressor": {
+    "blocksize": 0,
+    "clevel": 5,
+    "cname": "lz4",
+    "id": "blosc",
+    "shuffle": 1
+   },
+   "dtype": "<f4",
+   "fill_value": "NaN",
+   "filters": null,
+   "order": "C",
+   "shape": [
+    1323648,
+    721,
+    1440
+   ],
+   "zarr_format": 2
+  },
+  "zero_degree_level/.zattrs": {
+   "_ARRAY_DIMENSIONS": [
+    "time",
+    "latitude",
+    "longitude"
+   ],
+   "long_name": "0 degrees C isothermal level (atm)",
+   "short_name": "deg0l",
+   "units": "m"
+  }
+ },
+ "zarr_consolidated_format": 1
+}

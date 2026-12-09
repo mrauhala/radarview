@@ -164,7 +164,8 @@ extension MCPToolbox {
     /// "Data: … · Lightning: FMI open data (CC BY 4.0) · Map: …": the data credit, the credits of the map overlays
     /// shown (`ViewerModel.overlayCredits`: lightning) and the map's.
     func creditLine() -> String {
-        ([attribution().map { "Data: " + $0 }] + model.overlayCredits.map { Optional($0) } + ["Map: " + Basemap.attribution])
+        ([attribution().map { $0.hasPrefix("Data: ") ? $0 : "Data: " + $0 }] + model.overlayCredits.map { Optional($0) }
+            + ["Map: " + model.mapCredit()])
             .compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -442,6 +443,7 @@ extension MCPToolbox {
             await Task.yield()
         }
         await context.progress(Double(frames.count), of: Double(frames.count), "Encoding \(format.uppercased())")
+        try context.checkCancellation()
         switch format {
         case "mp4":
             let temp = FileManager.default.temporaryDirectory.appendingPathComponent("radarview-\(UUID().uuidString).mp4")

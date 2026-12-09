@@ -303,7 +303,7 @@ public final class Renderer {
         } else if kind == .verticalSection {
             encodeSectionFrame(viewport, pass: pass, drawsGrid: !drewContent)
         }
-        if !drewContent { encodePlaceholderLabel(viewport, pass: pass) }
+        if !drewContent { encodePlaceholderLabel(viewport, index: index, pass: pass) }
         encodeOverlayText(viewport, index: index, scene: scene, pass: pass)
         encodeChrome(viewport, clip: pass.clip, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
         if showsFocus, viewport.isFocused { encodeFocusRing(pass: pass) }

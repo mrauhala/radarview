@@ -78,6 +78,14 @@ public enum ViewerCommand: Hashable, Sendable {
     case toggleCells, cycleCellThreshold, toggleCellPanel, likeWithLike, followCell
     case caliper, clearCalipers
     case vadPanel, qvpPanel
+    /// Environment (model profiles, soundings): fetch for the shown radar; the panel; isotherms 0/−10/−20 °C in
+    /// sections, 3D and time–height images; the fetch policy ("ask", "always", "never"); a provider on / off
+    /// ("era5-arco", "open-meteo", "fmi-meps", "fmi-sounding", "igra"); soundings on / off; the freezing level from
+    /// the nearest sounding instead of the model; the dealiasing first guess ("off", "fallback", "override"); a model
+    /// storm motion ("bunkersRight", "bunkersLeft", "meanWind06").
+    case fetchEnvironment, environmentPanel, toggleIsotherms
+    case environmentPolicy(String), environmentSource(String), environmentSoundings, freezingLevelFromSounding
+    case dealiasFirstGuess(String), stormMotionModel(String)
     // File and help
     case open, sourceBrowser, loadLatest, loadLastHour
     case keyboardHelp
@@ -303,8 +311,10 @@ public enum KeyBindings {
                                 "MAX layer \(Int(layer.lowerBound / 1000))–\(Int(layer.upperBound / 1000)) km", .volume))
         }
         for op in VolumeOperator.allCases {
-            b.append(KeyBinding(.maxOperator(op), [], "MAX operator: \(op.title)", .volume))
-            b.append(KeyBinding(.slabOperator(op), [], "Section slab: \(op.title)", .volume))
+            // The mean is of the gates with echo, in the quantity's own units (dB for reflectivity).
+            let title = op == .mean ? "mean of echo gates (dB mean for reflectivity)" : op.title
+            b.append(KeyBinding(.maxOperator(op), [], "MAX operator: \(title)", .volume))
+            b.append(KeyBinding(.slabOperator(op), [], "Section slab: \(title)", .volume))
         }
         for selection in [SweepSelection.all, .coarseGates, .fineGates] {
             b.append(KeyBinding(.sweepSet(selection), [], "Sweep set: \(selection.title)", .volume))
@@ -360,7 +370,7 @@ public enum KeyBindings {
             b.append(KeyBinding(.derived(entry.name), [entry.chord], entry.title, .analysis))
         }
         b.append(KeyBinding(.stormMotionFromCell, [.char("m", .shift)], "Storm motion: the tracked cell under the cursor", .analysis))
-        b.append(KeyBinding(.stormMotionFromVAD, [.char("m", [.option, .shift])], "Storm motion: VAD 0–6 km mean wind", .analysis))
+        b.append(KeyBinding(.stormMotionFromVAD, [.char("m", [.option, .shift])], "Storm motion: VAD mean wind (when its levels reach 4 km AGL)", .analysis))
         b.append(KeyBinding(.stormMotionEntry, [.char("m", .option)], "Storm motion…", .analysis))
         b.append(KeyBinding(.toggleCells, [.char("c", .shift)], "Cell outlines and tracks on / off", .analysis))
         b.append(KeyBinding(.cycleCellThreshold, [.char("z", .shift)], "Cell threshold: 35 → 40 → 45 dBZ", .analysis))
@@ -372,6 +382,29 @@ public enum KeyBindings {
         b.append(KeyBinding(.clearCalipers, [.char("r", .option)], "Remove the couplet measurements", .analysis))
         b.append(KeyBinding(.vadPanel, [.char("h", .shift)], "Wind profile panel (VAD hodograph and time–height)", .analysis))
         b.append(KeyBinding(.qvpPanel, [.char("q", .shift)], "Quasi-vertical profile panel (QVP)", .analysis))
+        // Environment (model profiles and soundings)
+        b.append(KeyBinding(.fetchEnvironment, [.char("e", [.option, .shift])],
+                            "Fetch the environment (model profile, soundings) for the shown radar and loaded times", .analysis))
+        b.append(KeyBinding(.environmentPanel, [.char("e", .shift)],
+                            "Environment panel: source, isotherms, shear, Bunkers, SRH, CAPE, T/Td and hodograph, soundings", .analysis))
+        b.append(KeyBinding(.toggleIsotherms, [.char("i", .option)],
+                            "Isotherms 0/−10/−20 °C in sections, 3D and time–height images on / off", .analysis))
+        for (word, title) in [("ask", "ask once per case (cached and cheap at once)"), ("always", "always"), ("never", "only when asked")] {
+            b.append(KeyBinding(.environmentPolicy(word), [], "Environment fetch: " + title, .analysis))
+        }
+        for (id, name) in [("era5-arco", "ERA5"), ("fmi-meps", "FMI MEPS"), ("open-meteo", "Open-Meteo"),
+                           ("fmi-sounding", "FMI soundings"), ("igra", "IGRA soundings")] {
+            b.append(KeyBinding(.environmentSource(id), [], "Environment source \(name) on / off", .analysis))
+        }
+        b.append(KeyBinding(.environmentSoundings, [], "Nearest soundings beside the model on / off", .analysis))
+        b.append(KeyBinding(.freezingLevelFromSounding, [], "Freezing level from the nearest sounding instead of the model", .analysis))
+        for (word, title) in [("off", "off"), ("fallback", "where the VAD has no reference"), ("override", "instead of the VAD references")] {
+            b.append(KeyBinding(.dealiasFirstGuess(word), [], "Dealiasing first guess from the model wind: " + title, .analysis))
+        }
+        for (word, title) in [("bunkersRight", "Bunkers right mover (model)"), ("bunkersLeft", "Bunkers left mover (model)"),
+                              ("meanWind06", "model mean wind 0–6 km")] {
+            b.append(KeyBinding(.stormMotionModel(word), [], "Storm motion: " + title, .analysis))
+        }
         // File and help
         b.append(KeyBinding(.open, [.char("o", .command)], "Open files…", .file))
         b.append(KeyBinding(.sourceBrowser, [.char("b", .command)], "Radar sources…", .file))
@@ -391,7 +424,8 @@ public enum KeyBindings {
         b.append(KeyBinding(.previousRadar, [.char("n", .option)], "Previous radar in the focused viewport", .radars))
         b.append(KeyBinding(.toggleComposite, [.char("k", .shift)], "Composite of all radars in the focused viewport on / off", .radars))
         b.append(KeyBinding(.nextCompositeMethod, [.char("g", .shift)],
-                            "Composite method: max → nearest radar → lowest beam → weighted mean (velocity: never averaged)", .radars))
+                            "Composite method: " + CompositeMethod.allCases.map(\.title).joined(separator: " → ")
+                                + " (velocity: never averaged)", .radars))
         for method in CompositeMethod.allCases {
             b.append(KeyBinding(.compositeMethod(method), [], "Composite method: \(method.title)", .radars))
         }

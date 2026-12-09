@@ -60,17 +60,23 @@ public struct GroundGrid: Sendable, Hashable {
 ///   *top* edge height (`EchoTopReference.beamTop`, as the GPU) or centre; `upperBound` is the centre height
 ///   of the next covering sweep above (where Z < T was measured), NaN when there is none ("open": the echo may
 ///   extend above the highest sweep, or the cone of silence). `interpolated` follows Lakshmanan et al. 2013
-///   (WAF 28, 342–352): linear in height between the two beam centres to where Z crosses T (undetect above
-///   counts as `undetectFloor`).
+///   (Wea. Forecasting 28, 481–488): linear in height between the two beam centres to where Z crosses T
+///   (undetect above counts as `undetectFloor`); the beam centre where no tilt above brackets it. A gate above
+///   that reaches T but was not accepted (no supporting neighbour along the ray) takes its neighbours' larger
+///   value. With FMI's 5° → 9° gap (4 km at 55 km) the interpolated top can lie kilometres above the beam top of
+///   the highest accepted gate: Kuopio 14:55, 52.5 dBZ at 5.3 km and 44 dBZ at 9.2 km put 45 dBZ at 8.7 km
+///   while the beam-top ET45 is 5.7 km.
 /// - **VIL** (Greene & Clark 1972, Mon. Wea. Rev. 100, 548–552): Σ 3.44·10⁻⁶ · ((Zᵢ + Zᵢ₊₁)/2)^(4/7) · Δh over
 ///   consecutive covering sweeps (Z linear, mm⁶ m⁻³, capped at `vilCap` dBZ — 56 dBZ as the NWS, against hail
 ///   contamination), kg m⁻². Undetect counts as Z = 0; nodata breaks the chain; nothing is extrapolated below
 ///   the lowest or above the highest beam.
 /// - **VIL density** (Amburn & Wolf 1997, WAF 12, 473–478): VIL / echo-top(18 dBZ) × 1000, g m⁻³ (echo top
-///   in m above MSL, `top` reference). Amburn & Wolf's 3.5 g m⁻³ large-hail guide is US-derived.
+///   in m above MSL, the *interpolated* top whatever `echoTopReference` says: `hailEchoTopReference`).
+///   Amburn & Wolf's 3.5 g m⁻³ large-hail guide is US-derived.
 /// - **Column maximum** of Z and the beam-centre height where it occurs.
 /// - **POH** (Waldvogel et al. 1979; Holleman 2001, KNMI WR-2001-01): 0.319 + 0.133 · (H45 − H0) in km,
-///   clipped to [0, 1]; H45 = 45 dBZ echo top, H0 = freezing level (m MSL, from NWP or a sounding, or
+///   clipped to [0, 1]; H45 = 45 dBZ echo top (the interpolated top, `hailEchoTopReference`: the beam top
+///   adds half a beam width — over 1 km at 100 km — and so tens of per cent of POH), H0 = freezing level (m MSL, from NWP or a sounding, or
 ///   `FreezingLevel.level(user:estimate:)`: a user value, else a confident bright-band estimate; nil leaves POH
 ///   undefined). The relation is from Swiss/Dutch data; local verification is advised.
 ///
@@ -78,16 +84,34 @@ public struct GroundGrid: Sendable, Hashable {
 /// too low near the radar (cone of silence); VIL depends on which sweeps exist (FMI's volume types differ), so
 /// compare like with like (`Options.sweeps` from `CellTracker.commonSweeps`); C-band attenuation lowers everything behind intense cores.
 public enum ColumnProducts {
+    /// The height an echo-top gate gives the `top` field (the displayed echo top). POH and VIL density do not
+    /// use it: they take the interpolated top (`hailEchoTopReference`).
     public enum EchoTopReference: String, Sendable, Hashable, Codable {
         /// Top edge of the half-power beam (the GPU echo top).
         case beamTop
         /// Beam centre.
         case beamCentre
+
+        /// "beam top", "beam centre": for captions.
+        public var title: String {
+            switch self {
+            case .beamTop: "beam top"
+            case .beamCentre: "beam centre"
+            }
+        }
     }
+
+    /// The echo top POH (45 dBZ) and VIL density (18 dBZ) are computed from, for captions and tool results.
+    public static let hailEchoTopReference =
+        "echo top interpolated between the bracketing tilts (Lakshmanan et al. 2013); beam centre where no tilt is above"
+    /// Short form of `hailEchoTopReference`.
+    public static let hailEchoTopReferenceShort = "interpolated echo top"
+
 
     public struct Options: Sendable, Hashable {
         public var quantity: Quantity = .dbzh
         public var echoTopThresholds: [Double] = [18, 45]
+        /// Height of the `top` field only (POH and VIL density use `interpolated`).
         public var echoTopReference: EchoTopReference = .beamTop
         /// An echo-top gate needs a neighbour along the ray (±1 gate) at or above the threshold (the GPU rule,
         /// `VolumeSamplerReference.echoTopSupported`).
@@ -125,12 +149,12 @@ public enum ColumnProducts {
         public var echoTops: [EchoTopField]
         /// kg m⁻²; NaN outside coverage or with only nodata; 0 where nothing was detected.
         public var vil: [Float]
-        /// g m⁻³; NaN where there is no 18 dBZ echo top or no VIL.
+        /// g m⁻³ (from the interpolated 18 dBZ top); NaN where there is no 18 dBZ echo top or no VIL.
         public var vilDensity: [Float]
         /// dBZ and m above MSL; NaN where nothing was detected.
         public var columnMax: [Float]
         public var columnMaxHeight: [Float]
-        /// 0…1, nil when no freezing level was given; NaN outside coverage.
+        /// 0…1 (from the interpolated 45 dBZ top), nil when no freezing level was given; NaN outside coverage.
         public var probabilityOfHail: [Float]?
         /// Sweep indices that took part, and their elevations (degrees, ascending).
         public var sweepIndices: [Int]
@@ -442,9 +466,29 @@ public struct ColumnPlan: Sendable {
                             var interpolated = columnH[g]
                             if above >= 0 {
                                 out.upper[ti * count + p] = columnH[above]
-                                let za = columnZ[above]
+                                var za = columnZ[above]
+                                if za >= tf {
+                                    // The gate above reached the threshold but was not accepted (no supporting
+                                    // neighbour along the ray, or above the ceiling): its own value would pin the
+                                    // top to its beam centre. It takes the larger of its neighbours along the ray
+                                    // (the supported value there), so a lone speckle gate counts for little and a
+                                    // marginal echo (44 46.5 44.5 dBZ at 45) keeps its height.
+                                    za = .nan
+                                    let m = Int(member[p * groupCount + above])
+                                    if let plane = planes[m].value {
+                                        let gi = Int(gate[p * groupCount + above])
+                                        let bins = memberBins[m]
+                                        let bin = gi % bins
+                                        let base = tableIndex[m] * 65536
+                                        for k in [gi - 1, gi + 1] where (k == gi - 1 ? bin > 0 : bin < bins - 1) {
+                                            let v = dbzLUT[base + Int(plane[k])]
+                                            if !v.isNaN { za = za.isNaN ? v : max(za, v) }
+                                        }
+                                    }
+                                }
                                 let zAbove = za == -.infinity ? floor : za
-                                if !zAbove.isNaN && zAbove < z {
+                                // The tilt above brackets the crossing only when it is below the threshold.
+                                if !zAbove.isNaN && zAbove < tf && zAbove < z {
                                     let f = min(1, max(0, (z - tf) / (z - zAbove)))
                                     interpolated = columnH[g] + f * (columnH[above] - columnH[g])
                                 }
@@ -498,11 +542,11 @@ public struct ColumnPlan: Sendable {
         let interpolated = (0..<nt).map { ti in Array(UnsafeBufferPointer(start: out.interpolated + ti * count, count: count)) }
         let upper = (0..<nt).map { ti in Array(UnsafeBufferPointer(start: out.upper + ti * count, count: count)) }
         let vil = Array(UnsafeBufferPointer(start: out.vil, count: count))
-        // VIL density and POH.
+        // VIL density and POH, from the interpolated echo tops (whatever `echoTopReference` gave `top`).
         var density = [Float](repeating: .nan, count: count)
         if let et18 = thresholds.firstIndex(where: { abs($0 - 18) < 0.5 }) {
             for p in 0..<count {
-                let top = tops[et18][p]
+                let top = interpolated[et18][p]
                 if !top.isNaN && top > 0 && !vil[p].isNaN { density[p] = vil[p] / top * 1000 }
             }
         }
@@ -511,12 +555,12 @@ public struct ColumnPlan: Sendable {
             var result = [Float](repeating: .nan, count: count)
             let h45: [Float]
             if let et45 = thresholds.firstIndex(where: { abs($0 - 45) < 0.5 }) {
-                h45 = tops[et45]
+                h45 = interpolated[et45]
             } else {
                 var o = options
                 o.echoTopThresholds = [45]
                 o.freezingLevel = nil
-                h45 = evaluate(volume: volume, options: o).echoTops[0].top
+                h45 = evaluate(volume: volume, options: o).echoTops[0].interpolated
             }
             for p in 0..<count where covered[p] {
                 let h = h45[p]

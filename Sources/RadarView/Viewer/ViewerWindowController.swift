@@ -21,6 +21,8 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private(set) lazy var browserModel: SourceBrowserModel = makeBrowserModel()
     private var browser: SourceBrowserPanelController?
     private var snapshotTimer: Timer?
+    /// The status bar's map credit (`ViewerModel.mapCredit`), refreshed as the views move.
+    private var shownMapCredit = "Map " + Basemap.attribution
     // MARK: Live (M4)
     private(set) lazy var live = LiveController(viewer: self)
     /// Multi-radar (M6): the radars panel (⌘⌥R).
@@ -156,7 +158,11 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
 
     private func modelChanged(_ change: ViewerModel.Change) {
         if change.contains(.scene) { metalView.scene = model.makeScene() }
-        if change.contains(.info) { updateInfo() }
+        // The map credit follows the views (GeoNames and the Survey's names only where they can be drawn).
+        let mapCredit = "Map " + model.mapCredit()
+        let creditChanged = mapCredit != shownMapCredit
+        shownMapCredit = mapCredit
+        if change.contains(.info) { updateInfo() } else if creditChanged { updateStatus() }
         if change.contains(.list) { updateList() }
         if change.contains(.info) || change.contains(.list), radarsPanel.isVisible { radarsPanel.model.update(from: model) }
     }
@@ -176,6 +182,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         updateTimeline()
         updateStatus()
         updateAnalysisPanels()
+        updateEnvironmentPrompt()
     }
 
     private func updateTimeline() {
@@ -197,7 +204,7 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         }
         let credit = ([attribution()] + model.overlayCredits).filter { !$0.isEmpty }.joined(separator: " · ")
         statusBar.update(message: message, isError: model.statusIsError && !model.statusMessage.isEmpty,
-                         busy: loader.isBusy, attribution: credit, mapCredit: "Map " + Basemap.attribution)
+                         busy: loader.isBusy, attribution: credit, mapCredit: shownMapCredit)
     }
 
     private func updateList() {

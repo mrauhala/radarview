@@ -61,9 +61,12 @@ enum LiveAnnotations {
     /// Adjusts the derived title of viewport content showing `loaded` (called at the end of `makeDerived`).
     static func decorate(_ d: inout ViewportDerived, loaded: LoadedVolume, sweepIndex: Int?, content: ViewportContent,
                          quantity: Quantity? = nil, now: Date) {
-        if content.kind == .ppi, let s = sweepIndex, loaded.volume.sweeps[safe: s]?.isTerrainFollowing == true {
-            // DWD's precipitation scan: the elevation in the title is nominal.
-            d.detail = ([d.detail, "terrain-following"]).filter { !$0.isEmpty }.joined(separator: " · ")
+        if content.kind == .ppi, let s = sweepIndex, let sweep = loaded.volume.sweeps[safe: s], sweep.isTerrainFollowing {
+            // DWD's precipitation scan: the elevation in the title is nominal; heights vary with azimuth.
+            let elevations = (0..<sweep.rayCount).map(sweep.rayElevation)
+            let note = String(format: "terrain-following: elevation varies by azimuth (%.1f–%.1f°)",
+                              elevations.min() ?? sweep.elevation, elevations.max() ?? sweep.elevation)
+            d.detail = ([d.detail, note]).filter { !$0.isEmpty }.joined(separator: " · ")
         }
         if let parts = loaded.parts, !parts.isWhole {
             var notes = [parts.shortText]
