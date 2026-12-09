@@ -1,0 +1,194 @@
+# 2. Getting data
+
+RadarView reads polar volumes: all sweeps of one radar scan, with every moment the provider publishes. It
+can open local files, download from six public sources, open an "event" (a place and a UTC time range) in one
+step, and follow a radar live.
+
+## Local files
+
+| Format | What | How to open |
+|---|---|---|
+| ODIM HDF5 | `PVOL` and `SCAN` objects from any provider (FMI, DMI, SMHI, DWD, MeteoGate/OPERA and others) | File ▸ Open… (⌘O), File ▸ Open Recent, drag and drop, or paths on the command line |
+| NEXRAD Level II | Archive II files (`KTLX20130520_200811_V06` with or without `.gz`, and older `…​.gz` names), real-time `.bz2` chunks, bzip2 records of Message 31 radials | File ▸ Open… (⌘O), drag and drop, or paths on the command line |
+
+The Open dialog offers HDF5 files (`.h5`, `.hdf5`, `.hdf`, `.he5`) and NEXRAD Level II files: by name
+(`KTLX20130520_200356_V06`), by extension (`.ar2v`, `.gz`, `.bz2`), or, for a file without an extension, by its
+first bytes.
+
+DWD publishes one file per sweep and per moment. Open all files of one scan together and RadarView assembles
+them into one volume.
+
+The reader converts every provider's encoding to one form at load time, keeping the four pixel states apart:
+a value, *undetect* (measured, no echo), *nodata* (not measured, or removed by the provider), and, for NEXRAD,
+*range-folded*. Velocity, Nyquist velocity, PRF and gate geometry are kept per sweep. Nothing about a scan
+strategy is assumed: FMI interleaves low-PRF and Doppler sweeps and scans some elevations twice; NEXRAD has
+split cuts and mid-volume low-level rescans (SAILS/MRLE).
+
+## Public sources
+
+| Source | Id | Radars | What is kept | Cadence and delay |
+|---|---|---|---|---|
+| FMI (Finland) | `fmi` | Finnish radars | Archive from 2007 (not every radar from the start) | a volume every 5 min, listed about 6 min after its time |
+| DMI (Denmark) | `dmi` | 5 radars | Last 180 days (rolling) | a volume every 5 min (240 km and 120 km scans alternate), 8–13 min after its time |
+| SMHI (Sweden) | `smhi` | 12 radars | Last 24 hours only (rolling) | a volume every 5 min, listed 5–15 min after its time |
+| DWD (Germany) | `dwd` | 17 radars | Last 48 hours only (rolling) | one file per sweep and moment, 15–80 s after the sweep |
+| MeteoGate (EUMETNET OPERA) | `meteogate` | radars of about 22 countries | Last ~2 days (rolling), older single-site data in monthly archives from January 2026 | sweeps 1–2 min after they are scanned (FR up to 30 min) |
+| NOAA NEXRAD (United States) | `nexrad` | WSR-88D (and TDWR) | Archive from June 1991 (most radars from the mid-1990s, TDWR later; gaps) | a volume every 4–10 min, listed when it ends; live sweeps from real-time chunks |
+
+The retention and delay texts above are the ones the app shows. When a requested range is older than a source
+keeps, the app says so before it asks the server. For example, SMHI keeps only the last 24 hours, so an SMHI
+event from last week is refused with the reason.
+
+Downloads go to `~/Library/Caches/RadarView/volumes/<source>/<site>/<file name>`, for example
+`~/Library/Caches/RadarView/volumes/fmi/fikan/202608161330_fikan_PVOL.h5`. The cache holds at most 20 GiB and
+drops the least recently used files first. A download is written to a hidden part file and renamed only when
+complete, so a half-downloaded file is never read. Lightning data has its own cache under
+`~/Library/Caches/RadarView/lightning/`.
+
+## The source browser
+
+**File ▸ Radar Sources…** (⌘B) opens the source browser. (No screenshot: it is a window that the offscreen
+renderer does not draw.) It has:
+
+- a **Source** picker;
+- a radar search field ("Search radars, countries") and a map of the source's radars;
+- a **Time** choice: **Latest** (the newest 12 volumes) or **UTC range**. A range is checked against what the
+  source keeps;
+- for DWD, a **Moments** picker and a **Product** picker: "Volume scan (10 sweeps)" or "Precipitation scan
+  (terrain-following)";
+- the list of volumes, newest first, with their cache and load state (a green check mark means loaded). A
+  range listing shows at most 600 rows;
+- **Load All N** or **Load N Selected**; a context menu on a selection also loads it;
+- an **Event** field ("source,site or place,start,end (UTC)") with **Use Selection** to fill it from the
+  selected rows;
+- **Go Live** to start live mode on the chosen radar.
+
+**File ▸ Load Latest** (⌘L) and **File ▸ Load Last Hour** (⇧⌘L) load from the source and radar you used last.
+**File ▸ Cancel Loading** (⌘.) stops every load in flight; partial downloads are discarded.
+
+## Open an event
+
+An event is a place or radar and a UTC time range. **File ▸ Open Event…** (⌘E) asks for one line:
+
+```
+source,site or place,start,end
+```
+
+- **source**: one of the ids above, or `any` (the nearest radar of any source, national services first). A source
+  can carry options: `dwd:basic+precip`, `dmi:fullrange`.
+- **site or place**: a radar id (`fiuta`, `ktlx`), a place name (`Oulu`, `Moore, OK`), several radars joined
+  with `+` (`fiuta+finur`), or every radar of the source within a distance (`Oulu~250km`).
+- **start, end**: `2021-06-21T11:30Z`, `202106211130`, a time alone for the same day (`11:50`), or a relative
+  time (`now-2h`).
+
+Examples:
+
+| Event line | Loads |
+|---|---|
+| `fmi,Oulu,2021-06-21T11:30Z,11:50` | the radar nearest Oulu (Utajärvi, 48 km away), 5 volumes |
+| `fmi,fiuta+finur,2021-06-22T13:30Z,14:30` | Utajärvi and Nurmes together, for a composite |
+| `fmi,fikan,2026-08-16T13:00Z,14:30` | Kankaanpää, 19 volumes |
+| `nexrad,ktlx,2013-05-20T19:30Z,20:30` | Twin Lakes, Oklahoma |
+| `any,Tampere,now-1h,now` | the last hour from the nearest radar of any source |
+
+Place names come from a built-in gazetteer: the radars, larger places worldwide (Natural Earth), towns in North
+America and Europe (GeoNames) and, in Finland, the National Land Survey's map names down to hamlets and lakes
+(with Swedish and Sámi spellings). A place more than 250 km from every radar of the source is "not covered".
+A shared name (York, Perth, Toledo) is resolved by radar coverage; add a region or country (`Moore, OK`) when it
+matters.
+
+The viewer keeps at most 36 volumes per radar. A longer range is thinned evenly, keeping the newest volume, and
+the status line says so ("37 volumes in the range; loading every 2nd (19)").
+
+![An event opened from a place name](img/02-open-event-oulu.png)
+
+*Figure 2.1. `fmi,Oulu,2021-06-21T11:30Z,11:50`: the app picked Utajärvi (48 km from Oulu) and loaded five
+volumes. The view shows the last one, 11:50 UTC. Note the data credit added to the credit line ("Finnish
+Meteorological Institute open data, CC BY 4.0"). Rendered with `--open-event`, the same planner the dialog uses.*
+
+## Live mode
+
+**Time ▸ Live Mode** (⌥⌘L) follows the radar on screen as sweeps arrive. (No screenshot: live mode needs the
+network and a running window.)
+
+- **FMI radars:** MeteoGate sweeps (TH, DBZH and VRADH, 1–2 min after each sweep), then FMI's full volume with
+  dual-pol about 6 min after its nominal time. The full volume replaces the sweeps in the timeline.
+- **DWD:** the volume scan sweep by sweep and, if you ask for it, the terrain-following precipitation scan.
+- **SMHI and DMI:** polling at the providers' fair-use cadence.
+- **Other MeteoGate radars:** MQTT announcements.
+- **NEXRAD:** the real-time chunk bucket; sweeps appear as they complete, then the volume.
+
+The current volume is a *virtual volume*: the newest sweep at each elevation, each with its own age. Sweeps
+that arrived without dual-pol moments are marked "dual-pol pending" until the full volume adds them.
+
+The **live panel** (⌥⌘P) lists the feeds, each sweep slot with "Sweep hh:mm:ss, received hh:mm:ss", and its
+age. Settings in the panel: how many completed volumes to keep in the timeline ("Keep N volumes"), when a sweep
+counts as stale ("Stale after N min"), and for DWD the precipitation scan.
+
+If you step back in time, live mode pauses ("Paused: you stepped back (⇧→ returns)"). **⇧→** (Time ▸ Return to
+Live) follows the newest sweeps again. A badge in the title strip gives the data age, for example `age 19 h 4
+min` when you look at old data.
+
+## Terrain-following precipitation scans
+
+DWD's precipitation scan is one sweep whose elevation follows the terrain: 0.8° nominal, varying with azimuth.
+RadarView draws it with each ray's own elevation. Beam heights in the probe, sections and 3D use the
+elevation of each ray, and the probe adds the elevation at the pointer ("· 0.74° here (terrain-following)").
+Because no single height belongs to a range ring on such a sweep, its rings show range only. The title strip
+says `terrain-following`.
+
+## Environment: model profiles and soundings
+
+For each radar and the times you have loaded, RadarView can fetch the **environment**: a model profile at the
+radar, interpolated to every volume time, and the nearest radiosonde soundings beside it. It feeds the
+freezing level for POH (chapter 6), the model storm motions for SRV, an optional first guess for dealiasing,
+the isotherm overlays and the environment panel (**⇧E**; chapter 6 shows both, in
+[Figures 6.9 and 6.10](06-analysis-tools.md#environment-panel-and-isotherms)).
+
+**Which model.** The source is chosen by what covers the place and time, and the reason is shown:
+
+| Source | Covers | Resolution | Typical download |
+|---|---|---|---|
+| FMI MEPS | the Nordic MEPS domain, the current forecast run only (from a few hours ago to about two days ahead) | 2.5 km | small (two requests per hour) |
+| Open-Meteo | pressure levels from 23 March 2021 (GFS, ECMWF IFS from February 2024), recent days and forecasts | 0.25° | about 0.3 MB per day |
+| ERA5 (Google ARCO-ERA5) | worldwide, 1940 to about 6 days ago (ERA5T, preliminary, for the last months) | 0.25° (about 31 km) | about 55 MB and 25 s per hour, once |
+
+MEPS is preferred for live Nordic data, Open-Meteo for the last days, ERA5 for case studies. The panel lists
+every source with why it was or was not used, for example "ERA5: only source for 2009-06-28 15Z (FMI keeps only
+the current MEPS runs …; Open-Meteo has no pressure levels before 2021-03-23)". ERA5 also gives the 0, −10 and
+−20 °C heights over the radar's area, so isotherms slope in sections and each cell takes the freezing level at
+its own position.
+
+**Soundings.** The nearest soundings within 300 km and ±6 hours (at most three) come from FMI open data in
+Finland and from IGRA v2 (NOAA NCEI) elsewhere. They are shown beside the model with the differences and are
+never blended into it. IGRA is fetched per station: the first fetch downloads the station's archive (30–80 MB,
+for example 82 MB for Norman, Oklahoma); after that the months used are kept in the cache. Only the nearest
+station whose archive is not cached is fetched, and only when no nearer station is cheap (an FMI sounding or a
+cached one); the others are listed as "left out: its IGRA archive is not cached".
+
+**When it is fetched.** Analysis ▸ Environment ▸ Fetch Policy:
+
+- **Ask Once per Case** (default). Cached data and cheap sources (MEPS, Open-Meteo, FMI soundings) are fetched
+  at once. A costly fetch (uncached ERA5 hours, an IGRA archive) is offered in a bar at the bottom of the map
+  with its cost, for example "Fetch environment for Kuopio: ERA5, about 55 MB, ~25 s (1 hour of ERA5 0.25° not
+  cached) + soundings: 31 MB IGRA archive of Jyvaskyla Airport". **Fetch** (or **⌥⇧E**) fetches it; **Not
+  Now** dismisses it. A case is one radar and one UTC day: you are asked once. When the model is cheap and only
+  the sounding is costly, the model is fetched and the sounding is offered.
+- **Always**: everything is fetched without asking.
+- **Only When Asked**: nothing is fetched until you press **⌥⇧E** (Analysis ▸ Environment ▸ Fetch Environment).
+  The menu item shows the cost.
+
+Fetches run in the background and never block the window; the panel shows the progress and has a **Cancel**
+button. Analysis ▸ Environment ▸ Sources switches each provider on or off, **Nearest Soundings** switches the
+soundings off, and **Freezing Level from the Nearest Sounding** makes the sounding the freezing level instead
+of the model. These settings, the policy and the sounding search are kept between sessions. Downloaded data is
+kept in `~/Library/Caches/RadarView/environment/`.
+
+**Offline.** A failed fetch says so ("Environment fetch failed: offline or unreachable …; a value you enter still
+works"). A freezing level you enter (**⌥⇧Z**) and a storm motion you enter (**⌥M**) work without the
+network.
+
+**Reading its reliability.** Every value carries a reliability (higher, moderate, low) and a typical error. A
+model column describes a grid box (31 km for ERA5), not a storm's inflow: the freezing level next to a storm can
+differ from the model by a few hundred metres. CAPE and CIN are marked fragile; the wet-bulb zero is low
+reliability. On the command line, `--environment` fetches the environment before the analysis (chapter 12).
