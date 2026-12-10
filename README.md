@@ -213,7 +213,8 @@ examples in [chapter 11](docs/manual/11-worked-examples.md) give the event line 
 public archive.
 
 GitHub Actions builds, tests and packages every push to `main`
-([ci.yml](.github/workflows/ci.yml)). Pushing a tag `v*` builds the bundle and publishes a release
+([ci.yml](.github/workflows/ci.yml)). The render tests need a Metal device, which GitHub's runners do not have,
+so they run only locally. Pushing a tag `v*` builds the bundle and publishes a release
 ([release.yml](.github/workflows/release.yml)).
 
 ## Repository layout

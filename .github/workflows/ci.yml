@@ -34,11 +34,13 @@ jobs:
           brew install hdf5 libdeflate pkgconf
           xcodebuild -downloadComponent MetalToolchain
 
-      - name: Build
-        run: swift build
+      - name: Build the app and the tests
+        run: swift build --build-tests
 
+      # GitHub's macOS runners have no Metal device, so the render tests cannot run there; they run locally.
+      # The rest runs serially: several tests wait on timers that a busy three-core runner does not keep.
       - name: Test
-        run: swift test
+        run: swift test --skip-build --no-parallel --skip RadarRenderTests
 
       - name: Package
         run: Scripts/package.sh
