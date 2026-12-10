@@ -171,7 +171,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | Keys | Action |
 |---|---|
 | `⇧V` | Velocity: dealiased VRADDH (default) ↔ raw VRADH |
-| `⌥⇧V` | Dim low-confidence dealiased gates (VCONF < 50 %) in VRADDH and SRV on / off |
+| `⌥⇧V` | Dim low-confidence dealiased gates (VCONF < 50 %) in VRADDH and SRV on / off, in every view (PPI, sections, CAPPI, MAX, composites, 3D, loupe) |
 | `⌥⇧D` | Dealiasing details panel (grade, references, confidence, input checks per sweep) |
 | menu | Dealiasing chained to the previous volume on / off |
 | `⌥⇧A` | LLSD shear confidence mask: auto (on below NI 25 m/s) → on → off |
@@ -289,9 +289,9 @@ options can be combined freely; times are UTC.
 
 | Command | What it does |
 |---|---|
-| `RadarView [options] [files…]` | Opens the window with the files (or empty). Options set the view, as for `--render-png`. |
+| `RadarView [options] [files…]` | Opens the window with the files (or empty). The window acts only on `--layout`, `--latest`, `--open-event` and the window options below; any other option belongs to `--render-png`, and the window names it in a warning and goes on. |
 | `RadarView --render-png out.png [options] files…` | Renders one frame offscreen, writes the PNG and exits. No window opens. With `--open-event` no files are needed. |
-| `RadarView --snapshot shown.png [options] files…` | Opens the window and writes the first fully loaded frame to a PNG. The app keeps running. |
+| `RadarView --snapshot shown.png [options] files…` | Opens the window and writes what it shows to a PNG once the files have loaded (see Window options). The app keeps running unless `--exit-after-snapshot` is given. |
 | `RadarView --latest N` | Opens the window and loads the newest N volumes (1–48) of the source and radar used last. |
 | `RadarView --open-event SPEC` | Opens the window and loads an event (the same syntax as **File ▸ Open Event…**, chapter 2), for example `fmi,fiuta+finur,2021-06-22T13:30Z,14:30`. |
 | `RadarView --fetch SOURCE SITE FROM TO DIRECTORY` | Downloads one radar's volumes between two UTC times (`yyyyMMddHHmm`, inclusive) into a directory under their archive names, one line per file. No window. |
@@ -303,6 +303,28 @@ options can be combined freely; times are UTC.
 `--fetch`, `--live-demo` and `--mcp` must be the first argument. An unknown option or a bad value stops the run:
 `RadarView: unknown option …` (or what the value must be) and `RadarView --help lists the options.` go to the
 error output, the exit status is 2, and no window opens and nothing is rendered.
+
+An option the chosen mode does not act on is named on the error output and the run goes on: for example
+`RadarView --zoom 50 a.h5` opens the window with `RadarView: warning: the window ignores --zoom: it applies to
+--render-png only`, and `--render-png` with `--keys` says `--render-png ignores --keys: it applies to the window only`.
+
+### Window options
+
+These set up a scripted look at the real window: load, press keys, write a snapshot, quit.
+
+| Option | Value | Effect |
+|---|---|---|
+| `--keys` | chords | Keys pressed in order once the files have loaded, written as in **Help ▸ Keyboard & Gestures**: `--keys "⇧C ⌥⇧C V 2 →"`. ASCII also works: `opt+shift+c`, `cmd+4`, `shift+left`, `right`, `space`, `esc`. Letters are keys (`C` and `c` are the same key); ⇧ is written when it is pressed. A chord that is not a key binding (also the held keys: the ⌥ loupe, ⌥W window/level) and keys that open a dialog (⌘O, ⌘E, ⌥M storm motion, ⌥⇧Z freezing level, ⌥C floor and ceiling, ⌥O observer) are errors (exit 2). |
+| `--snapshot` | file.png | Waits until the files have loaded, the keys have been pressed, the analysis is idle and nothing is being fetched (at most 60 s more), then writes what the window shows: the map with every viewport, the side panels, the environment prompt, the timeline and the status bar, at the screen's pixel scale. Separate panels (radars ⌘⌥R, source browser, keyboard help) are other windows and are not in it. One line on the standard output gives the size, the map's place in the image and the times after launch: first frame, loaded, fine place names, keys, settled, written. When no volume loads (a missing or unreadable file), the empty window and its message are written 10 s after the loads stopped, and the line says `(no volume loaded)`. |
+| `--snapshot-after` | seconds, 0–120 | Waits this much longer before the snapshot (needs `--snapshot`). |
+| `--exit-after-snapshot` | | Quits once the snapshot is written (needs `--snapshot`). |
+| `-MCPAllowClaudeControl` | `YES` or `NO` | Allows Claude to control this window (chapter 10) for this run only; the setting in the menu is not changed. |
+
+The window opens at its remembered size (1280 × 900 points the first time; at least 480 × 360, and wide enough for
+the status bar's map credit). A size for one run goes in AppKit's argument domain, as `x y width height` of the
+window followed by the screen's frame, in points from the bottom left:
+`RadarView -"NSWindow Frame Viewer" "100 100 640 480 0 0 1920 1080" a.h5`. The window remembers that size
+afterwards. The cursor readout follows the pointer: a snapshot shows it when the pointer happens to be over the map.
 
 ### View options
 
@@ -380,6 +402,8 @@ These apply to every 3D viewport (⌘7, ⌘8).
 | `--no-soundings` | | No soundings with `--environment`. |
 | `--isotherms` | | Isotherms 0/−10/−20 °C in sections and 3D, with the credit. |
 | `--environment-panel` | out.png | Writes the environment panel as an image. |
+| `--hail-maps` | DIR | With `--environment` and `--cells`: prints POH (sloping 0 °C surface against one value), its per-point reliability, how often the 45 dBZ top is open (with FMI's extrapolated POH), MESH/POSH and the −20 °C diagnostics, and per cell HHI and THI, and writes them as maps on a 1 km grid (chapter 6). |
+| `--hail-probe` | lat,lon[;lat,lon…] | With `--environment` and `--cells`: the largest POH, MESH, POSH and −20 °C diagnostics within 10 km of each point (a hail report). |
 | `--cells` | [35\|40\|45] | Cell outlines and tracks at that threshold (default 35). |
 | `--no-like-with-like` | | Cell trends over all sweeps, not only the common ones. |
 | `--select-cell` | `top` or a track id | Selects a cell. |
@@ -544,7 +568,7 @@ Every rendered image carries a credit line for the data and the map. Please keep
 | DWD radar | Source: Deutscher Wetterdienst, CC BY 4.0 |
 | MeteoGate | EUMETNET MeteoGate Open Radar Data (OPERA), licence per provider (mostly CC BY 4.0) |
 | NEXRAD | NOAA National Weather Service (NEXRAD Level II) |
-| ERA5 (environment) | Hersbach et al. 2020, Copernicus Climate Change Service / ECMWF, CC BY 4.0, via Google ARCO-ERA5; images with isotherms carry "Contains modified Copernicus Climate Change Service information" and the year |
+| ERA5 (environment) | Hersbach et al. 2020, Copernicus Climate Change Service / ECMWF, CC BY 4.0, via Google ARCO-ERA5; images with isotherms carry the hours of the fields used and "Contains modified Copernicus Climate Change Service information" with the year the image was made |
 | Open-Meteo (environment) | Weather data by Open-Meteo.com (CC BY 4.0) with the model used (ECMWF IFS or NOAA GFS) |
 | FMI MEPS and soundings (environment) | FMI open data (CC BY 4.0); model MEPS 2.5 km (MetCoOp) |
 | IGRA soundings (environment) | NOAA NCEI Integrated Global Radiosonde Archive v2 (Durre et al. 2006) |

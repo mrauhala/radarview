@@ -117,7 +117,12 @@ public enum VelocityDealiaser {
         public var temporalContinuity: Bool = true
         /// Oldest previous volume used (s).
         public var maximumPreviousAge: Double = 900
-        /// Echo motion for advecting the previous volume (nil: not advected).
+        /// Echo motion for advecting the previous volume (nil: not advected). Each advected value is turned from the
+        /// beam it was measured on to the new gate's beam with the VAD profile; without that turn, advecting made the
+        /// previous volume a worse predictor of the coincident high-NI sweep (Ahti 2021-06-21: 95.0 % of the gates
+        /// within NI in place, 89.7 % advected, 95.7 % advected and turned). The app passes none: advected by the echo
+        /// motion from reflectivity cross-correlation, the dealiased low sweeps did not get better on the fixtures
+        /// (Paula, Ahti: 0.05–0.45 % fewer gates agreeing with the held-out high-NI sweep; see DESIGN.md).
         public var echoMotion: WindVector? = nil
         /// Re-fold large subtrees that disagree with the VAD / environmental wind (weak votes).
         public var regionalAnchoring: Bool = true
@@ -129,6 +134,13 @@ public enum VelocityDealiaser {
         /// VCONF keep it): where a wrong fold costs most (+3 at NI 7.6 m/s adds 46 m/s) and the evidence is against
         /// it. 0 turns it off.
         public var largeFoldMinimumConfidence: Double = 0.25
+        /// Volume mode, low-NI sweeps: a gate unfolded by 3 or more intervals that no validated sweep within
+        /// `maximumRefinementElevationGap` confirms (none within NI of it) and at least one contradicts (NI or more
+        /// away) gets a confidence just below `largeFoldMinimumConfidence`, so VRADDH leaves it out
+        /// (`Statistics.contradictedLargeFoldGates`). Where the coincident sweep's echo ends, such gates have no other
+        /// check: Paula 14:05 0.3° kept +3 specks (38–48 m/s) 60–68 km east at 50–98 % confidence, inherited through
+        /// one merge link, where 0.5° and 0.7° read +2 (22–26 m/s).
+        public var crossCheckLargeFolds: Bool = true
         /// Sample a dual-PRF reference sweep through a spike filter: the nearest gate unless it is an outlier from
         /// the median of the gates covering this gate (`reference(from:)`); off: the nearest gate always.
         public var dualPRFReferenceMedian: Bool = true
@@ -254,6 +266,10 @@ public enum VelocityDealiaser {
         public var unfoldedGates = 0
         /// Gates left out of VRADDH as large folds with low confidence (`Options.largeFoldMinimumConfidence`).
         public var maskedLargeFoldGates = 0
+        /// Of those, gates whose ≥ 3 fold the sweeps within `maximumRefinementElevationGap` contradicted and none
+        /// confirmed (`Options.crossCheckLargeFolds`), and the sweeps that were asked.
+        public var contradictedLargeFoldGates = 0
+        public var crossCheckSweeps: [Int] = []
         /// Fold number → gates.
         public var foldHistogram: [Int: Int] = [:]
         public var mainAnchor: Anchor = .centred
@@ -263,8 +279,11 @@ public enum VelocityDealiaser {
         public var componentsShiftedByContinuity = 0
         /// Merge-tree regions re-folded against the coincident reference.
         public var regionsShiftedByContinuity = 0
-        /// Sweep index of the component-level vertical-continuity reference.
+        /// Sweep index of the component-level vertical-continuity reference: the nearest finalised, validated sweep in
+        /// elevation (within `maximumElevationGap`), whatever its Nyquist velocity; not the refinement reference.
         public var continuityReferenceSweep: Int? = nil
+        /// Sweep index of the coincident high-NI sweep the regions were refined against (`refinementStatus == .refined`).
+        public var coincidentReferenceSweep: Int? = nil
         /// True when refined against a validated coincident reference (`refinementStatus == .refined`).
         /// Low-Nyquist sweeps (FMI NI ≈ 7.6 m/s) without one are much less reliable in strong, sheared winds;
         /// the UI should flag them and show `confidence`.
@@ -441,6 +460,31 @@ public enum VelocityDealiaser {
                                previous: RadarVolume? = nil) -> VolumeResult {
         let start = ContinuousClock.now
         let volume = volume.withDerivedNyquistVelocities()
+        let (all, profile) = works(volume: volume, options: options, previous: previous)
+
+        // 4. Confidence and output.
+        var results = [SweepResult?](repeating: nil, count: volume.sweeps.count)
+        let finished = ConcurrentSlots<SweepResult>(count: all.count)
+        parallelFor(all.count) { k in
+            var work = all[k]
+            work.computeConfidence(options: options)
+            finished.set(k, work.result(rawMoment: volume.sweeps[work.index].moments[options.quantity], options: options))
+        }
+        for (k, r) in finished.values().enumerated() { results[all[k].index] = r }
+        var skipped: [Int: String] = [:]
+        let problems = volume.nyquistDerivationProblems()
+        for (i, sweep) in volume.sweeps.enumerated() where sweep.moments[options.quantity] != nil && results[i] == nil {
+            skipped[i] = problems[i] ?? "no Nyquist velocity"
+        }
+        let elapsed = ContinuousClock.now - start
+        return VolumeResult(sweeps: results, referenceProfile: profile,
+                            milliseconds: Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1e3,
+                            skippedSweeps: skipped)
+    }
+
+    /// Steps 1–3 of `dealias(volume:)` on a volume whose Nyquist velocities are already derived: the finalised
+    /// per-sweep work (in the order of the candidate sweeps) and the reference profile.
+    static func works(volume: RadarVolume, options: Options, previous: RadarVolume?) -> ([SweepWork], WindProfile?) {
         let candidates = volume.sweeps.indices.filter {
             volume.sweeps[$0].moments[options.quantity] != nil && (volume.sweeps[$0].nyquistVelocity ?? 0) > 0
         }
@@ -526,6 +570,11 @@ public enum VelocityDealiaser {
                 all[k].computeConfidence(options: options)
                 done.append(k)
             }
+            if options.crossCheckLargeFolds && options.largeFoldMinimumConfidence > 0 {
+                for k in done where Double(all[k].nyquist) < options.referenceNyquist {
+                    crossCheckLargeFolds(&all, k: k, usable: usable, profile: profileReference, options: options)
+                }
+            }
         } else {
             for k in all.indices {
                 if let vad = all[k].vadEvidence(profile: profileReference, beam: options.beam) {
@@ -536,26 +585,7 @@ public enum VelocityDealiaser {
                     : (options.verticalContinuity ? .noCoincidentReference : .singleSweep)
             }
         }
-
-        // 4. Confidence and output.
-        var results = [SweepResult?](repeating: nil, count: volume.sweeps.count)
-        let finished = ConcurrentSlots<SweepResult>(count: all.count)
-        let snapshot = all
-        parallelFor(snapshot.count) { k in
-            var work = snapshot[k]
-            work.computeConfidence(options: options)
-            finished.set(k, work.result(rawMoment: volume.sweeps[work.index].moments[options.quantity], options: options))
-        }
-        for (k, r) in finished.values().enumerated() { results[all[k].index] = r }
-        var skipped: [Int: String] = [:]
-        let problems = volume.nyquistDerivationProblems()
-        for (i, sweep) in volume.sweeps.enumerated() where sweep.moments[options.quantity] != nil && results[i] == nil {
-            skipped[i] = problems[i] ?? "no Nyquist velocity"
-        }
-        let elapsed = ContinuousClock.now - start
-        return VolumeResult(sweeps: results, referenceProfile: profile,
-                            milliseconds: Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1e3,
-                            skippedSweeps: skipped)
+        return (all, profile)
     }
 
     /// Region refinement of a low-Nyquist sweep `all[k]` against the evidence available: first the
@@ -585,7 +615,7 @@ public enum VelocityDealiaser {
             all[k].statistics.verticalReferenceSweep = all[vertical].index
         }
         if let previous {
-            let reference = all[k].reference(previous: previous, beam: options.beam)
+            let reference = all[k].reference(previous: previous, beam: options.beam, profile: profile)
             weak.append(.init(values: reference, weight: 0.8, mask: all[k].aliasConsistencyMask(reference)))
             all[k].statistics.previousVolumeUsed = true
         }
@@ -615,6 +645,7 @@ public enum VelocityDealiaser {
             all[k].statistics.regionsShiftedByContinuity += all[k].refineRegions(reference: reference, options: options)
             all[k].statistics.refinedAgainstReference = true
             all[k].statistics.refinementStatus = .refined
+            all[k].statistics.coincidentReferenceSweep = all[c].index
             all[k].evidence.append(.init(values: reference, weight: 1, mask: nil))
         } else if let rejected = coincidentAll.min(by: nearest) {
             let q = all[rejected].statistics.inputQuality
@@ -626,6 +657,42 @@ public enum VelocityDealiaser {
         } else {
             all[k].statistics.refinementStatus = .noCoincidentReference
         }
+    }
+
+    /// `Options.crossCheckLargeFolds` for `all[k]`, after every sweep is finalised: marks the gates unfolded by 3 or
+    /// more that no validated sweep within `maximumRefinementElevationGap` confirms and at least one contradicts
+    /// (`SweepWork.contradicted`; `computeConfidence` caps them below `largeFoldMinimumConfidence`). Each other sweep
+    /// is sampled as for the coincident refinement (dual-PRF ones through the spike filter, gates its validation or
+    /// its confidence leave out give nothing), adjusted for the wind change between the beam heights.
+    static func crossCheckLargeFolds(_ all: inout [SweepWork], k: Int, usable: [Bool], profile: WindProfile?, options: Options) {
+        let elevation = all[k].elevation, ni = all[k].nyquist
+        let others = all.indices.filter {
+            $0 != k && usable[$0] && abs(all[$0].elevation - elevation) <= options.maximumRefinementElevationGap
+        }
+        guard !others.isEmpty else { return }
+        let work = all[k]
+        guard work.gateRegion.contains(where: { $0 >= 0 && abs(work.fold(region: Int($0))) >= 3 }) else { return }
+        let references = others.map {
+            work.reference(from: all[$0], beam: options.beam, shear: profile, median: options.dualPRFReferenceMedian)
+        }
+        var flags = [Bool](repeating: false, count: work.gateRegion.count)
+        var count = 0
+        for g in flags.indices {
+            let r = Int(work.gateRegion[g])
+            guard r >= 0, abs(work.fold(region: r)) >= 3 else { continue }
+            let v = work.dealiased(g)
+            var confirmed = false, contradicted = false
+            for reference in references {
+                let x = reference[g]
+                if x.isNaN { continue }
+                if abs(x - v) < ni { confirmed = true; break }
+                contradicted = true
+            }
+            if contradicted && !confirmed { flags[g] = true; count += 1 }
+        }
+        all[k].contradicted = count > 0 ? flags : []
+        all[k].statistics.contradictedLargeFoldGates = count
+        all[k].statistics.crossCheckSweeps = others.map { all[$0].index }
     }
 
     /// A previous volume's dealiased sweep matched to a sweep of this volume.
@@ -751,6 +818,8 @@ struct SweepWork: @unchecked Sendable {
     /// References kept for the confidence (per gate of this sweep).
     var evidence: [Evidence] = []
     var confidence: [UInt8] = []
+    /// Per gate (empty: none): a ≥ 3 fold the neighbouring elevations contradict (`crossCheckLargeFolds`).
+    var contradicted: [Bool] = []
     /// Confidence of a component nothing anchors (high-NI sweeps rarely fold).
     var baseConfidence: Float
 
@@ -1138,6 +1207,9 @@ struct SweepWork: @unchecked Sendable {
         return values[gate] + 2 * nyquist * Float(k)
     }
 
+    /// The fold number of a region's gates.
+    @inline(__always) func fold(region r: Int) -> Int32 { regionFold[r] + componentShift[Int(regionComponent[r])] }
+
     /// Centres every component (mean fold number zero, Py-ART's `centered`), then anchors the largest with
     /// its own VAD offset and the others with the VAD sinusoid of the largest.
     mutating func anchorSelf(options: VelocityDealiaser.Options) {
@@ -1452,8 +1524,9 @@ struct SweepWork: @unchecked Sendable {
     }
 
     /// Per-gate reference from the previous volume's dealiased sweep at the same elevation, advected
-    /// backwards by its echo motion when given.
-    func reference(previous: VelocityDealiaser.PreviousSweep, beam: BeamGeometry) -> [Float] {
+    /// backwards by its echo motion when given. With `profile`, an advected value is turned from the beam it was
+    /// measured on to this gate's beam (the profile wind's radial component on each).
+    func reference(previous: VelocityDealiaser.PreviousSweep, beam: BeamGeometry, profile: WindProfile? = nil) -> [Float] {
         let bins = geometry.bins, rays = geometry.rays
         let pg = previous.geometry
         var ground = [Double](repeating: 0, count: bins)
@@ -1466,6 +1539,13 @@ struct SweepWork: @unchecked Sendable {
         let dx = -(previous.motion?.u ?? 0) * previous.age, dy = -(previous.motion?.v ?? 0) * previous.age
         let advect = dx * dx + dy * dy > 1
         let scale = Float(cos(elevation * .pi / 180) / cos(previous.elevation * .pi / 180))
+        var wind = [WindVector?](repeating: nil, count: bins)
+        if advect, let profile {
+            for b in 0..<bins {
+                wind[b] = profile.wind(atHeight: beam.heightAboveAntenna(range: geometry.rangeCenter(bin: b), elevation: elevation) + siteHeight)
+            }
+        }
+        let cosEl = Float(cos(elevation * .pi / 180))
         var out = [Float](repeating: .nan, count: rays * bins)
         for ray in 0..<rays {
             let a = geometry.azimuthCenter[ray] * .pi / 180
@@ -1474,6 +1554,7 @@ struct SweepWork: @unchecked Sendable {
             if !advect && fixedRay == nil { continue }
             for b in 0..<bins {
                 let pray: Int, pbin: Int
+                var turn: Float = 0
                 if advect {
                     let x = ground[b] * s + dx, y = ground[b] * c + dy
                     var az = atan2(x, y) * 180 / .pi
@@ -1482,12 +1563,16 @@ struct SweepWork: @unchecked Sendable {
                           let range = beam.slantRange(groundDistance: (x * x + y * y).squareRoot(), elevation: previous.elevation),
                           let pb = pg.bin(slantRange: range) else { continue }
                     pray = r; pbin = pb
+                    if let w = wind[b] {
+                        let d = (x * x + y * y).squareRoot()
+                        if d > 0 { turn = Float(w.u * (s - x / d) + w.v * (c - y / d)) * cosEl }
+                    }
                 } else {
                     guard let r = fixedRay, fixedBin[b] >= 0 else { continue }
                     pray = r; pbin = fixedBin[b]
                 }
                 let v = previous.values[pray * pg.bins + pbin]
-                if !v.isNaN { out[ray * bins + b] = v * scale }
+                if !v.isNaN { out[ray * bins + b] = v * scale + turn }
             }
         }
         return out
@@ -1825,10 +1910,14 @@ struct SweepWork: @unchecked Sendable {
         let threshold = Float(options.unresolvedConfidence)
         var unresolved = 0
         var sum = 0.0, valid = 0
+        // Contradicted large folds (`crossCheckLargeFolds`): just below the large-fold limit, so VRADDH leaves them out.
+        let capContradicted = contradicted.count == count && options.largeFoldMinimumConfidence > 0
+        let cap = Float(options.largeFoldMinimumConfidence) - 0.01
         for g in 0..<count {
             let r = Int(gateRegion[g])
             if r < 0 { continue }
-            let c = regionConfidence[r]
+            var c = regionConfidence[r]
+            if capContradicted && contradicted[g] { c = min(c, cap) }
             confidence[g] = UInt8(max(1, min(100, Int((c * 100).rounded()))))
             if c < threshold { unresolved += 1 }
             sum += Double(c)

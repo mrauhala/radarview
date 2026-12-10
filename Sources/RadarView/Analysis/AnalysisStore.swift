@@ -195,10 +195,20 @@ final class AnalysisStore {
         freezingChoice(key)?.height
     }
 
-    /// The 0 °C surface over the area when the model's value is the one used (cells take it at their centroid).
+    /// The 0 °C surface over the area when the model's value is the one used (POH takes it at each column).
     func freezingField(_ key: String?) -> IsothermSurface? {
         guard let choice = freezingChoice(key), choice.used.origin == .model else { return nil }
         return key.flatMap { environmentFreezing[$0]?.field }
+    }
+
+    /// The −20 °C height for the hail indices of `key` (m MSL at the radar, with its surface when sloping): the
+    /// nearest sounding's when the freezing level is taken from it, else the model's (also under a user's or a
+    /// bright-band freezing level, which have no −20 °C partner); nil without an environment, or without a
+    /// freezing level (the indices need both).
+    func minus20(_ key: String?) -> (candidate: FreezingLevelCandidate, field: IsothermSurface?)? {
+        guard let choice = freezingChoice(key), let inputs = key.flatMap({ environmentFreezing[$0] }) else { return nil }
+        if choice.used.origin == .sounding { return inputs.minus20Sounding.map { ($0, nil) } }
+        return inputs.minus20Model.map { ($0, inputs.minus20Field) }
     }
 
     // Couplet caliper
@@ -427,6 +437,8 @@ final class AnalysisStore {
 
     // MARK: Cells
 
+    /// Nothing waiting or running: every volume's derived moments are final and the cells are up to date.
+    var isIdle: Bool { pendingCount == 0 && !cellsBusy && cellInputs == nil }
     /// Whether cells are wanted at all (overlay or panel shown).
     var cellsWanted: Bool { settings.cellsShown || settings.cellPanel }
 
@@ -450,9 +462,10 @@ final class AnalysisStore {
         let threshold = settings.cellThreshold, like = settings.likeWithLike, cache = cellCache
         let volumes = inputs.volumes
         let levels = freezingLevels(volumes.map(\.key)), fields = freezingFields(volumes.map(\.key))
+        let minus20 = minus20Levels(volumes.map(\.key))
         Task.detached(priority: .utility) {
             let result = CellAnalyzer.run(volumes: volumes, threshold: threshold, likeWithLike: like, freezingLevels: levels,
-                                          freezingFields: fields, cache: cache)
+                                          freezingFields: fields, minus20: minus20, cache: cache)
             await MainActor.run { self.finishCells(result, signature: inputs.signature) }
         }
     }
@@ -474,7 +487,8 @@ final class AnalysisStore {
         let series = volumes.filter { v in site == nil || Self.siteID(v.volume) == site }
         let result = CellAnalyzer.run(volumes: series.map { ($0.key, $0.volume) }, threshold: settings.cellThreshold,
                                       likeWithLike: settings.likeWithLike, freezingLevels: freezingLevels(series.map(\.key)),
-                                      freezingFields: freezingFields(series.map(\.key)), cache: cellCache)
+                                      freezingFields: freezingFields(series.map(\.key)), minus20: minus20Levels(series.map(\.key)),
+                                      cache: cellCache)
         cellCache.merge(result.computed) { _, new in new }
         cells = result.analysis
         cellSignature = cellsSignature(series)
@@ -492,12 +506,19 @@ final class AnalysisStore {
         return out
     }
 
+    private func minus20Levels(_ keys: [String]) -> [String: CellAnalyzer.Minus20] {
+        var out: [String: CellAnalyzer.Minus20] = [:]
+        for key in keys { if let m = minus20(key) { out[key] = CellAnalyzer.Minus20(height: m.candidate.height, field: m.field) } }
+        return out
+    }
+
     /// Threshold, mode and the volumes with their content (a replaced live volume re-segments) and freezing level
     /// (POH changes with it).
     private func cellsSignature(_ series: [LoadedVolume]) -> String {
         "\(settings.cellThreshold)|\(settings.likeWithLike)|"
             + series.map { "\($0.key)#\(CellAnalyzer.fingerprint($0.volume))@\(freezingLevel($0.key).map { String(Int($0)) } ?? "-")"
-                + CellAnalyzer.fieldTag(freezingField($0.key)) }
+                + CellAnalyzer.fieldTag(freezingField($0.key))
+                + (minus20($0.key).map { "m\(Int($0.candidate.height))" + CellAnalyzer.fieldTag($0.field) } ?? "") }
                 .joined(separator: ";")
     }
 

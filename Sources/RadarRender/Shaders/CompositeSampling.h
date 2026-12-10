@@ -155,6 +155,7 @@ struct CompositeAccumulator {
     float b;
     int aState;
     int bState;
+    float anyDim;       // mean: the largest low-confidence dimming of the values averaged
 };
 
 static inline CompositeAccumulator makeCompositeAccumulator() {
@@ -175,6 +176,7 @@ static inline CompositeAccumulator makeCompositeAccumulator() {
     a.b = 0.0f;
     a.aState = kVolOutside;
     a.bState = kVolOutside;
+    a.anyDim = 0.0f;
     return a;
 }
 
@@ -226,7 +228,10 @@ static inline void compositeAdd(thread CompositeAccumulator& a, CompositeContrib
             a.sumW += w;
             a.sumWV += w * v;
         }
-        if (cls == 2) { a.valueCount += 1; }
+        if (cls == 2) {
+            a.valueCount += 1;
+            a.anyDim = metal::max(a.anyDim, c.r.sample.dim);
+        }
         key = w;
         better = a.bestClass == 0 || key > a.bestKey;
         break;
@@ -312,10 +317,12 @@ static inline CompositeResult compositeFinish(CompositeAccumulator a, constant C
         o.sample.state = kVolValue;
         o.sample.value = metal::log2(a.sumWV / a.sumW) * 3.0102999566398120f;   // 10 log10
         o.sample.floored = a.undetectWeighted;
+        o.sample.dim = a.anyDim;
     } else {
         o.sample.state = kVolValue;
         o.sample.value = a.sumWV / a.sumW;
         o.sample.floored = a.undetectWeighted;
+        o.sample.dim = a.anyDim;
     }
     return o;
 }

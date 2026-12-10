@@ -33,12 +33,28 @@ public struct StormCell: Sendable, Identifiable {
     public var vilDensity: Double
     /// Highest POH over the footprint when a freezing level was given.
     public var probabilityOfHail: Double?
-    /// The freezing level POH used for this cell (m MSL): `Options.freezingLevelField` at the centroid, else
-    /// `Options.freezingLevel`; nil without one.
+    /// The freezing level POH used for this cell (m MSL): at the footprint column that gave `probabilityOfHail`
+    /// (`Options.freezingLevelField` there, else `Options.freezingLevel`); nil without one.
     public var freezingLevel: Double? = nil
     /// The 45 dBZ echo top POH was computed from where it is highest (m MSL; the interpolated top,
     /// `ColumnProducts.hailEchoTopReference`), which can lie well above the beam-top `echoTops[45]`; nil without POH.
     public var pohEchoTop: Double? = nil
+    /// At that column: the POH values the beams allow (`ColumnProducts.Result.pohLow/High`) and the reliability
+    /// 1 − (high − low); nil without POH.
+    public var pohRange: ClosedRange<Double>? = nil
+    public var pohReliability: Double? = nil
+    /// Witt et al. (1998) hail indices and the −20 °C diagnostics; nil without a 0 and a −20 °C height.
+    public var hail: CellHailIndices? = nil
+    /// FMI's hail index HHI (`FMIHailIndex.hhi`, 0…15) at the footprint column with the largest H45 − H0 (the
+    /// interpolated 45 dBZ top), with the range the beams allow there; 0 without a 45 dBZ echo, nil without POH.
+    public var hhi: Double? = nil
+    public var hhiRange: ClosedRange<Double>? = nil
+    /// The 0 °C height at that column (m MSL), and FMI's THI there (`FMIHailIndex.thi`, 0…17) with its range.
+    public var hhiFreezingLevel: Double? = nil
+    public var thi: Double? = nil
+    public var thiRange: ClosedRange<Double>? = nil
+    /// FMI's open-top estimate (Saltikoff et al. 2010) when footprint columns have an open 45 dBZ top; nil otherwise.
+    public var openTop45: OpenTop45Estimate? = nil
     /// Dual-polarisation statistics over the member gates, where the sweep has the quantity.
     public var dualPolarisation: DualPolarisationStatistics?
     /// Lat/lon box of the member gate centres, and the beam-centre height range.
@@ -51,6 +67,57 @@ public struct StormCell: Sendable, Identifiable {
     public var footprint: [Int64]
     /// The value the cells are ranked by (see `CellSegmentation.Ranking`).
     public var severityScore: Double
+}
+
+/// FMI's estimate for a cell whose 45 dBZ top is open in some footprint columns (the highest beam that reached
+/// 45 dBZ has nothing measured above it below 45 dBZ): there the top is extrapolated at 5 dBZ/km above that beam's
+/// centre (`FMIHailIndex.extrapolatedTop`, Saltikoff et al. 2010), elsewhere the measured (interpolated) top is
+/// kept; the column with the largest H45 − H0. An estimate FMI says can overestimate; the measured values stay.
+public struct OpenTop45Estimate: Sendable, Hashable {
+    /// Footprint columns with an open 45 dBZ top.
+    public var columns: Int
+    /// The estimated 45 dBZ top (m MSL), the 0 °C height there (m MSL), and whether that column was extrapolated.
+    public var echoTop45: Double
+    public var freezingLevel: Double
+    public var extrapolated: Bool
+    /// POH (0…1), HHI and THI from that top.
+    public var poh: Double
+    public var hhi: Double
+    public var thi: Double
+
+    public init(columns: Int, echoTop45: Double, freezingLevel: Double, extrapolated: Bool, poh: Double, hhi: Double, thi: Double) {
+        self.columns = columns
+        self.echoTop45 = echoTop45
+        self.freezingLevel = freezingLevel
+        self.extrapolated = extrapolated
+        self.poh = poh
+        self.hhi = hhi
+        self.thi = thi
+    }
+}
+
+/// A cell's hail indices (`ColumnProducts.HailIndices`) over its footprint columns.
+public struct CellHailIndices: Sendable, Hashable {
+    /// At the footprint column with the largest SHI: SHI (J m⁻¹ s⁻¹), MESH (mm), POSH (0…1, not rounded), each with
+    /// the range the beams allow (`SevereHail.columnIndex`: high +∞ when the highest beam still has hail flux).
+    public var shi: Double
+    public var shiRange: ClosedRange<Double>
+    public var mesh: Double
+    public var meshRange: ClosedRange<Double>
+    public var posh: Double
+    public var poshRange: ClosedRange<Double>
+    /// The 0 and −20 °C heights there (m MSL), and how the beams sample them there.
+    public var freezingLevel: Double
+    public var minus20Level: Double
+    public var sampling: HailSampling
+    /// The largest reflectivity at the −20 °C level over the footprint (dBZ; −∞ no echo), nil where no column
+    /// measured that level; `minus20Sampling` at that column (or the centroid's column when none measured it).
+    public var reflectivityAtMinus20: Double?
+    public var minus20Sampling: HailSampling
+    /// The highest 50 dBZ echo top above the −20 °C level over the footprint (m; negative: below it), nil without
+    /// a 50 dBZ echo, with the range the beams allow (low −∞ … high +∞ possible).
+    public var top50AboveMinus20: Double?
+    public var top50AboveMinus20Range: ClosedRange<Double>?
 }
 
 public struct CellPoint: Sendable, Hashable {
@@ -141,9 +208,12 @@ public struct CellSegmentation: Sendable {
         public var vilCap: Double? = 56
         /// Freezing level (m MSL) for POH.
         public var freezingLevel: Double? = nil
-        /// The 0 °C surface over the area (a model grid): its height at each cell's centroid replaces
-        /// `freezingLevel` there (where the surface has a value).
+        /// The 0 °C surface over the area (a model grid): its height at each footprint column replaces
+        /// `freezingLevel` there (where the surface has a value), as in the column products.
         public var freezingLevelField: IsothermSurface? = nil
+        /// The −20 °C height (m MSL) and surface for the hail indices (`CellHailIndices`).
+        public var minus20Level: Double? = nil
+        public var minus20Field: IsothermSurface? = nil
         /// Spacing of the local column grid used for footprint, tops and VIL (m).
         public var columnGridSpacing: Double = 500
         public var beamWidth: Double? = nil
@@ -665,8 +735,10 @@ public struct CellSegmentation: Sendable {
         columnOptions.quantity = options.quantity
         columnOptions.echoTopThresholds = Array(Set(options.echoTopThresholds + [18, 45])).sorted()
         columnOptions.vilCap = options.vilCap
-        let freezingLevel = options.freezingLevelField?.height(at: centroid.position) ?? options.freezingLevel
-        columnOptions.freezingLevel = freezingLevel
+        columnOptions.freezingLevel = options.freezingLevel
+        columnOptions.freezingLevelField = options.freezingLevelField
+        columnOptions.minus20Level = options.minus20Level
+        columnOptions.minus20Field = options.minus20Field
         columnOptions.echoTopRequiresSupport = options.echoTopRequiresSupport
         columnOptions.echoTopCeiling = options.echoTopCeiling
         let columns = plan.evaluate(volume: volume_all(), options: columnOptions)
@@ -697,13 +769,70 @@ public struct CellSegmentation: Sendable {
         }
         var poh: Double? = columns.probabilityOfHail == nil ? nil : 0
         var pohTop: Double?
+        var pohPoint: Int?
         let h45 = columns.echoTops.first { abs($0.threshold - 45) < 0.5 }?.interpolated
         for p in footprintPoints {
             guard let ph = columns.probabilityOfHail, !ph[p].isNaN else { continue }
             let top = h45.map { Double($0[p]) }.flatMap { $0.isNaN ? nil : $0 }
-            if Double(ph[p]) > (poh ?? 0) || (Double(ph[p]) == poh && (top ?? 0) > (pohTop ?? 0)) {
+            if pohPoint == nil || Double(ph[p]) > (poh ?? 0) || (Double(ph[p]) == poh && (top ?? 0) > (pohTop ?? 0)) {
                 poh = Double(ph[p])
                 pohTop = top
+                pohPoint = p
+            }
+        }
+        // The footprint column nearest the centroid (levels and sampling when no column stands out).
+        let centroidPoint = footprintPoints.min { a, b in
+            func d(_ p: Int) -> Double {
+                let dx = grid.x(column: p % grid.nx) - cx, dy = grid.y(row: p / grid.nx) - cy
+                return dx * dx + dy * dy
+            }
+            return d(a) < d(b)
+        }
+        var freezingLevel: Double? = nil
+        if let levels = columns.freezingLevels, let p = pohPoint ?? centroidPoint, levels[p].isFinite {
+            freezingLevel = Double(levels[p])
+        }
+        var pohRange: ClosedRange<Double>?, pohReliability: Double?
+        if let p = pohPoint, let lo = columns.pohLow?[p], let hi = columns.pohHigh?[p], !lo.isNaN, !hi.isNaN, lo <= hi {
+            pohRange = Double(lo)...Double(hi)
+            pohReliability = columns.pohReliability.map { Double($0[p]) }
+        }
+        let hail = columns.hail.flatMap { Self.cellHail($0, points: footprintPoints, centroidPoint: centroidPoint, levels: columns.freezingLevels) }
+        // HHI from the largest H45 − H0 over the footprint (not clipped like POH), and its range at that column.
+        var hhi: Double? = poh == nil ? nil : 0, hhiRange: ClosedRange<Double>? = nil
+        var thi: Double? = hhi, thiRange: ClosedRange<Double>? = nil, hhiH0: Double?
+        var openTop: OpenTop45Estimate?
+        if poh != nil, let levels = columns.freezingLevels, let e45 = columns.echoTops.first(where: { abs($0.threshold - 45) < 0.5 }) {
+            var best = -Double.infinity, at: Int?
+            // With FMI's open-top estimate where the top is open, the measured top elsewhere.
+            var openColumns = 0, bestX = -Double.infinity, atX: Int?
+            for p in footprintPoints where !e45.interpolated[p].isNaN && levels[p].isFinite {
+                let d = Double(e45.interpolated[p]) - Double(levels[p])
+                if d > best { best = d; at = p }
+                let x = e45.extrapolated[p]
+                if !x.isNaN { openColumns += 1 }
+                let dx = x.isNaN ? d : Double(x) - Double(levels[p])
+                if dx > bestX { bestX = dx; atX = p }
+            }
+            if let p = at {
+                let h0 = Double(levels[p])
+                hhi = FMIHailIndex.hhi(deltaH: best)
+                thi = FMIHailIndex.thi(deltaH: best, freezingLevel: h0)
+                hhiH0 = h0
+                let lo = Double(e45.bracketLow[p]), hi = Double(e45.bracketHigh[p])
+                if !lo.isNaN, !hi.isNaN {
+                    let a = FMIHailIndex.hhi(deltaH: lo - h0), b = FMIHailIndex.hhi(deltaH: hi - h0)
+                    hhiRange = min(a, b)...max(a, b)
+                    let c = FMIHailIndex.thi(deltaH: lo - h0, freezingLevel: h0), d = FMIHailIndex.thi(deltaH: hi - h0, freezingLevel: h0)
+                    thiRange = min(c, d)...max(c, d)
+                }
+            }
+            if openColumns > 0, let p = atX {
+                let h0 = Double(levels[p])
+                openTop = OpenTop45Estimate(columns: openColumns, echoTop45: bestX + h0, freezingLevel: h0,
+                                            extrapolated: !e45.extrapolated[p].isNaN,
+                                            poh: ColumnProducts.probabilityOfHail(deltaH: bestX), hhi: FMIHailIndex.hhi(deltaH: bestX),
+                                            thi: FMIHailIndex.thi(deltaH: bestX, freezingLevel: h0))
             }
         }
         let (vil, vild) = Self.vilAndDensity(vil: columns.vil, density: columns.vilDensity, points: footprintPoints)
@@ -728,11 +857,56 @@ public struct CellSegmentation: Sendable {
                          footprintArea: Double(footprintPoints.count) * spacing * spacing / 1e6,
                          maxReflectivity: maxZ, maxLocation: maxPoint, centroid: centroid, echoTops: tops,
                          echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh, freezingLevel: freezingLevel,
-                         pohEchoTop: poh == nil ? nil : pohTop,
+                         pohEchoTop: poh == nil ? nil : pohTop, pohRange: pohRange, pohReliability: pohReliability, hail: hail,
+                         hhi: hhi, hhiRange: hhiRange, hhiFreezingLevel: hhiH0, thi: thi, thiRange: thiRange, openTop45: openTop,
                          dualPolarisation: dual, boundingBox: (south, north, west, east),
                          heightRange: minH <= maxH ? minH...maxH : 0...0, elevations: elevations.sorted(),
                          scanElevations: Array(Set(layers.map(\.elevation))).sorted(),
                          footprint: footprintKeys.sorted(), severityScore: score)
+    }
+
+    /// A cell's hail indices from its footprint columns: SHI, MESH and POSH where SHI is largest; the largest
+    /// reflectivity at −20 °C and the highest 50 dBZ top above −20 °C. Nil when no footprint column has the levels.
+    static func cellHail(_ h: ColumnProducts.HailIndices, points: [Int], centroidPoint: Int?, levels: [Float]?) -> CellHailIndices? {
+        var best: Int?
+        for p in points where !h.shi[p].isNaN {
+            if best == nil || h.shi[p] > h.shi[best!] { best = p }
+        }
+        guard let levels, let p = best ?? centroidPoint, levels[p].isFinite, h.minus20Levels[p].isFinite else { return nil }
+        func range(_ a: Float, _ b: Float) -> ClosedRange<Double> {
+            let lo = a.isNaN ? 0 : Double(a), hi = b.isNaN ? lo : Double(b)
+            return min(lo, hi)...max(lo, hi)
+        }
+        let shi = h.shi[p].isNaN ? 0 : Double(h.shi[p])
+        let shiRange = best == nil ? 0...0 : range(h.shiLow[p], h.shiHigh[p])
+        // POSH bounds from the SHI bounds with the column's warning threshold: POSH grows with SHI.
+        func posh(_ s: Double) -> Double {
+            h.warningThreshold[p].isNaN ? 0 : SevereHail.probability(shi: s, warningThreshold: Double(h.warningThreshold[p]))
+        }
+        var z20: Double? = nil
+        var z20Point: Int?
+        for q in points where !h.reflectivityAtMinus20[q].isNaN {
+            let v = Double(h.reflectivityAtMinus20[q])
+            if z20 == nil || v > z20! { z20 = v; z20Point = q }
+        }
+        var top: Double? = nil, topRange: ClosedRange<Double>? = nil
+        for q in points where !h.top50AboveMinus20[q].isNaN {
+            let v = Double(h.top50AboveMinus20[q])
+            if top == nil || v > top! {
+                top = v
+                let lo = Double(h.top50AboveMinus20Low[q]), hi = Double(h.top50AboveMinus20High[q])
+                topRange = lo.isNaN || hi.isNaN ? nil : lo...hi
+            }
+        }
+        let samplingPoint = z20Point ?? centroidPoint ?? p
+        return CellHailIndices(shi: shi, shiRange: shiRange, mesh: SevereHail.mesh(shi: shi),
+                               meshRange: SevereHail.mesh(shi: shiRange.lowerBound)...SevereHail.mesh(shi: shiRange.upperBound),
+                               posh: h.posh[p].isNaN ? 0 : Double(h.posh[p]),
+                               poshRange: posh(shiRange.lowerBound)...posh(shiRange.upperBound),
+                               freezingLevel: Double(levels[p]), minus20Level: Double(h.minus20Levels[p]),
+                               sampling: HailSampling(rawValue: h.sampling[p]), reflectivityAtMinus20: z20,
+                               minus20Sampling: HailSampling(rawValue: h.sampling[samplingPoint]),
+                               top50AboveMinus20: top, top50AboveMinus20Range: topRange)
     }
 
     private func volume_sweep(_ index: Int) -> Sweep { volume.sweeps[index] }

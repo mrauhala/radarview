@@ -142,7 +142,7 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
         // One radar, or a composite brick in the session frame (AEQD around the composite's centre).
         let single = viewport.composite == nil ? viewport.volumeLayers.first : nil
         let compositeInput = viewport.composite.flatMap { l in context.compositeSamplers.sampler(l, selection: .all, context: context).map { (l, $0) } }
-        guard let sampler = single.flatMap({ context.volumeSamplers.sampler($0.volume, quantity: $0.quantity, selection: .all) })
+        guard let sampler = single.flatMap({ context.volumeSamplers.sampler($0.volume, quantity: $0.quantity, selection: .all, dim: $0.dim) })
                 ?? compositeInput?.1.samplers.first,
               let quantity = single?.quantity ?? compositeInput?.0.quantity,
               let layerScale = single?.scale ?? compositeInput?.0.scale else {
@@ -199,21 +199,25 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
         let dims = p.quality.dimensions
         var key = BrickKey(volume: ObjectIdentifier(sampler.volume), quantity: quantity, region: region, dims: dims, sampling: p.sampling)
         var brickComposite: BrickComposite?
+        // Low-confidence dimming: the sampler's (a composite: any member's, at the composite's strength).
+        var dimStrength = sampler.dimStrength
         if let (l, c) = compositeInput {
             key.volume = ObjectIdentifier(c)
             key.variant = CompositeSampler.brickVariant(l)
             brickComposite = c.brickInput(l, mode: p.sampling)
+            dimStrength = c.samplers.map(\.dimStrength).max() ?? 0
         }
+        key.dimmed = dimStrength > 0
         var brick = cache.cached(key)
         if brick == nil, renderer.motion == .interacting, let older = cache.latest(volume: key.volume, quantity: key.quantity),
-           older.key.dims == dims, older.key.sampling == p.sampling {
+           older.key.dims == dims, older.key.sampling == p.sampling, older.key.dimmed == key.dimmed {
             brick = older
         }
         if brick == nil, let build = context.queue.makeCommandBuffer() {
             // Its own command buffer, committed now so it runs just before this frame (and is timed).
             build.label = "Brick build"
-            brick = cache.brick(key, sampler: sampler, composite: brickComposite, builder: renderer3D.builder, context: context,
-                                commandBuffer: build)
+            brick = cache.brick(key, sampler: sampler, composite: brickComposite, dimStrength: dimStrength, builder: renderer3D.builder,
+                                context: context, commandBuffer: build)
             if let timing = brick?.timing {
                 build.addCompletedHandler { cb in timing.store((cb.gpuEndTime - cb.gpuStartTime) * 1000) }
             }
@@ -235,12 +239,14 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
             case .none: break
             case .height: fusionKind = 2
             case .quantity(let q):
-                if let fl = viewport.volumeLayers.dropFirst().first(where: { $0.quantity == q }) {
-                    let fk = BrickKey(volume: ObjectIdentifier(fl.volume), quantity: q, region: brick.region, dims: brick.dims, sampling: p.sampling)
+                if let fl = viewport.volumeLayers.dropFirst().first(where: { $0.quantity == q }),
+                   let fs = context.volumeSamplers.sampler(fl.volume, quantity: q, selection: Self.fusionSweeps(fl.volume, quantity: q), dim: fl.dim) {
+                    var fk = BrickKey(volume: ObjectIdentifier(fl.volume), quantity: q, region: brick.region, dims: brick.dims, sampling: p.sampling)
+                    fk.dimmed = fs.dimsLowConfidence
                     fusion = cache.cached(fk)
-                    if fusion == nil, let fs = context.volumeSamplers.sampler(fl.volume, quantity: q, selection: Self.fusionSweeps(fl.volume, quantity: q)) {
-                        fusion = cache.brick(fk, sampler: fs, builder: renderer3D.builder, context: context, commandBuffer: commandBuffer,
-                                             protecting: [brick.key])
+                    if fusion == nil {
+                        fusion = cache.brick(fk, sampler: fs, dimStrength: fs.dimStrength, builder: renderer3D.builder, context: context,
+                                             commandBuffer: commandBuffer, protecting: [brick.key])
                     }
                     fusionKind = fusion == nil ? 0 : 1
                     fusionScale = ScaleUniforms(scale: fl.scale, paletteRow: context.palettes.row(for: fl.scale))
@@ -295,14 +301,15 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
 
         // Prepare the next time steps of a playing loop, after this frame.
         if let layer = single, let next = layer.upcoming.lazy.compactMap({ v -> (BrickKey, VolumeSampler)? in
-            let k = BrickKey(volume: ObjectIdentifier(v), quantity: layer.quantity, region: region, dims: dims, sampling: p.sampling)
-            guard self.cache.bricks[k] == nil, let s = context.volumeSamplers.sampler(v, quantity: layer.quantity, selection: .all) else { return nil }
-            return (k, s)
+            guard let s = context.volumeSamplers.sampler(v, quantity: layer.quantity, selection: .all, dim: layer.dim) else { return nil }
+            var k = BrickKey(volume: ObjectIdentifier(v), quantity: layer.quantity, region: region, dims: dims, sampling: p.sampling)
+            k.dimmed = s.dimsLowConfidence
+            return self.cache.bricks[k] == nil ? (k, s) : nil
         }).first, let prebuild = context.queue.makeCommandBuffer() {
             prebuild.label = "Brick prebuild"
             commandBuffer.enqueue()
-            if let timing = cache.brick(next.0, sampler: next.1, builder: renderer3D.builder, context: context, commandBuffer: prebuild,
-                                        protecting: [brick.key])?.timing {
+            if let timing = cache.brick(next.0, sampler: next.1, dimStrength: next.1.dimStrength, builder: renderer3D.builder, context: context,
+                                        commandBuffer: prebuild, protecting: [brick.key])?.timing {
                 prebuild.addCompletedHandler { cb in timing.store((cb.gpuEndTime - cb.gpuStartTime) * 1000) }
             }
             prebuild.enqueue()
@@ -325,6 +332,7 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
         h.combine(state.plane)
         h.combine(layerScale.lutKey)
         h.combine(fusionScale.axis)
+        h.combine(renderer.frameTheme.background)
         let imageKey = h.finalize()
         if imageKey != state.key {
             state.key = imageKey
@@ -357,7 +365,8 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
                                clipLow: low, clipHigh: high, cutFloor: p.floor != nil, cutCeiling: p.ceiling != nil,
                                plane: state.plane, levels: levels,
                                scale: scale, fusionScale: fusionScale, opacity: opacity, step: step, skipping: p.skipping,
-                               jitter: true, frame: frameNumber, subpixel: subpixel, mask: mask, maskThreshold: preset.echoMask ?? 0)
+                               jitter: true, frame: frameNumber, subpixel: subpixel, mask: mask, maskThreshold: preset.echoMask ?? 0,
+                               dimColour: renderer.frameTheme.background.floats)
         renderer3D.encodeMarch(input, colour: target.colour, depth: target.depth, weight: 1 / Double(n + 1), commandBuffer: commandBuffer)
         state.frames += 1
         if state.frames < goal { renderer.requestFollowUpFrame() }

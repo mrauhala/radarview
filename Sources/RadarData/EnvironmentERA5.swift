@@ -38,7 +38,10 @@ public final class ERA5Source: EnvironmentSource {
             + licenceNotice
     }
 
-    /// The wording the Copernicus licence asks of products made from ERA5, with the year of publication (now).
+    /// The wording the Copernicus licence asks of products made from ERA5 ("Contains modified Copernicus Climate
+    /// Change Service information [Year]", licence to use Copernicus products §5.1.2, "or any similar notice"), with
+    /// the year of publication (the licence leaves "[Year]" open; the usual reading): the year the image is made, not
+    /// the data's (credits give the data's date beside it).
     public static var licenceNotice: String {
         "Contains modified Copernicus Climate Change Service information \(UTC.calendar.component(.year, from: Date()))"
     }

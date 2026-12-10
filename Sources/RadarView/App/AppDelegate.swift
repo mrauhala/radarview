@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchFiles: [URL]
     private var viewer: ViewerWindowController?
     private var pendingOpen: [URL] = []
-    private let snapshot: URL?
+    private let script: LaunchScript
     private let latest: Int?
     private let layout: Int?
     // MARK: Live (M4)
@@ -28,10 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return ext.isEmpty || ext.hasPrefix("v0") ? NEXRADReader.isLevelII(url: url) : false
     }
 
-    init(launchFiles: [URL], latest: Int?, snapshot: URL?, layout: Int?) {
+    init(launchFiles: [URL], latest: Int?, layout: Int?, script: LaunchScript = LaunchScript()) {
         self.launchFiles = launchFiles
         self.latest = latest
-        self.snapshot = snapshot
+        self.script = script
         self.layout = layout
         // Command-line paths are opened by us, not again by AppKit as documents.
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
@@ -59,7 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !files.isEmpty { controller.open(files) }
             if let latest { controller.loadLatest(count: latest) }
             if let openEvent { controller.openEvent(text: openEvent) }  // MARK: Live (M4)
-            if let snapshot { controller.writeSnapshotWhenLoaded(to: snapshot) }
+            if !script.isEmpty {
+                controller.runLaunchScript(script, waitsForData: !files.isEmpty || latest != nil || openEvent != nil)
+            }
             if ProcessInfo.processInfo.environment["RADARVIEW_RESIZE_TEST"] != nil { runResizeSelfTest(controller) }
             Log.app.info("launched with \(files.count) file(s), GPU \(context.device.name, privacy: .public)")
         } catch {
@@ -163,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 controller.metalView.requestRedraw()
                 let all = await Task.detached(priority: .utility) { BasemapBridge.allLabels() }.value
                 try renderer.setBasemapLabels(all)
+                LaunchTiming.finePlaceNames = LaunchTiming.now
                 controller.metalView.requestRedraw()
             } catch {
                 controller.model.note("Basemap not available: \(error)", isError: true)

@@ -19,8 +19,8 @@ final class ChartView: NSView {
 /// the views centre on it and the 3D region frames it.
 final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onSelect: ((Int?) -> Void)?
-    private let header = NSTextField(labelWithString: "Cells")
-    private let table = NSTableView()
+    private let header = NSTextField(wrappingLabelWithString: "Cells")
+    let table = NSTableView()
     private let scroll = NSScrollView()
     private let trendView = ChartView()
     private var rows: [CellRow] = []
@@ -28,17 +28,25 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var updating = false
 
     static let columns: [(id: String, title: String, width: CGFloat)] = [
-        ("id", "Cell", 34), ("score", "Rank", 36), ("z", "Max Z", 42), ("zh", "Z ht km", 46), ("et", "ET45 km", 50),
-        ("vil", "VIL", 34), ("vild", "VILD", 36), ("poh", "POH", 34), ("vrot", "Vrot", 38), ("motion", "  Motion", 84),
+        ("id", "Cell", 26), ("score", "Rank", 28), ("z", "Max Z", 36), ("zh", "Z ht", 34), ("et", "ET45", 38),
+        ("vil", "VIL", 26), ("vild", "VILD", 30), ("poh", "POH", 38), ("hhi", "HHI", 30), ("mesh", "MESH", 34),
+        ("vrot", "Vrot", 30), ("motion", "  Motion", 80),
     ]
 
     /// What the height columns are measured to.
     static let headerToolTips: [String: String] = [
-        "zh": "Height of the maximum reflectivity: beam centre",
-        "et": "45 dBZ echo top: beam top (upper edge of the half-power beam); + = open (the highest sweep still had it)",
+        "zh": "Height of the maximum reflectivity, km MSL: beam centre",
+        "et": "45 dBZ echo top, km MSL: beam top (upper edge of the half-power beam); + = open (the highest sweep still had it)",
         "vild": "VIL density: VIL ÷ 18 dBZ " + ColumnProducts.hailEchoTopReference,
         "poh": "Probability of hail (Waldvogel; Holleman 2001) from the 45 dBZ " + ColumnProducts.hailEchoTopReference
-            + " above the freezing level",
+            + " above the freezing level; ? = poorly constrained: the tilt spacing and beam width there allow a POH range wider "
+            + "than 50 points",
+        "hhi": "FMI's hail index HHI, 0–15 (Tuovinen et al. 2020: POH in per cent, not clipped, ÷ 10; 10 ≈ H45 − H0 of "
+            + "5.5 km). FMI asked for hail reports at HHI 8–10 for 15 min; ? = the beams allow a range wider than 7.5. "
+            + "Hover a value for FMI's THI (HHI +2 below 0 °C 1.2 km, +1 below 1.7 km, −1 above 3.5 km; FMI's THI guide) "
+            + "and, where the 45 dBZ top is open, FMI's extrapolation at 5 dBZ/km (Saltikoff et al. 2010)",
+        "mesh": "Maximum expected hail size, mm (Witt et al. 1998, US S-band calibration) from the 0 and −20 °C heights of the "
+            + "environment; + = lower bound (hail flux in the highest beam), ? = the beams allow more than a factor of two",
     ]
 
     override init(frame: NSRect) {
@@ -47,14 +55,31 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         layer?.backgroundColor = AnalysisCharts.background
         header.font = .systemFont(ofSize: 11, weight: .semibold)
         header.textColor = .labelColor
+        // The title runs to the freezing level and the −20 °C height: two lines rather than clipped at the panel's edge.
+        header.maximumNumberOfLines = 2
+        header.lineBreakMode = .byWordWrapping
+        header.cell?.truncatesLastVisibleLine = true
+        header.preferredMaxLayoutWidth = AnalysisPanelStack.width - 16
+        // The columns as laid out in the image (`AnalysisCharts.drawCellTable`): their widths add up to the panel's, so
+        // no gap between columns (a plain table's default is 17 pt, which pushed MESH, Vrot and Motion out of sight)
+        // and headers in a small font, right-aligned over the numbers.
+        let right = NSMutableParagraphStyle()
+        right.alignment = .right
+        right.lineBreakMode = .byClipping
         for (id, title, width) in Self.columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            column.title = title
+            let name = title.trimmingCharacters(in: .whitespaces)
+            column.title = name
+            column.headerCell.attributedStringValue = NSAttributedString(string: name, attributes: [
+                .font: Self.headerFont, .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: id == "motion" ? NSParagraphStyle.default : right,
+            ])
             column.width = width
-            column.minWidth = 28
+            column.minWidth = min(width, 24)
             column.headerToolTip = Self.headerToolTips[id]
             table.addTableColumn(column)
         }
+        table.intercellSpacing = NSSize(width: 0, height: table.intercellSpacing.height)
         table.dataSource = self
         table.delegate = self
         table.rowHeight = 17
@@ -87,8 +112,13 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// The sizes of the image's table (`AnalysisCharts.drawCellTable`): every column fits 430 pt even with scroll bars always shown.
+    static let headerFont = NSFont.systemFont(ofSize: 9)
+    static let cellFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+
     func update(rows newRows: [CellRow], selected: Int?, trend: CellTrend?, title: String) {
         header.stringValue = title
+        header.toolTip = title
         if newRows != rows {
             rows = newRows
             table.reloadData()
@@ -112,11 +142,12 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             ?? {
                 let f = NSTextField(labelWithString: "")
                 f.identifier = NSUserInterfaceItemIdentifier("c" + id)
-                f.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+                f.font = Self.cellFont
                 f.alignment = id == "motion" ? .left : .right
                 return f
             }()
         cell.stringValue = Self.text(id, r)
+        cell.toolTip = Self.toolTip(id, r)
         return cell
     }
 
@@ -130,11 +161,46 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case "et": return r.echoTop45.map { String(format: "%.1f%@", $0 / 1000, r.echoTop45Open ? "+" : "") } ?? "—"
         case "vil": return String(format: "%.0f", r.vil)
         case "vild": return String(format: "%.1f", r.vilDensity)
-        case "poh": return f(r.probabilityOfHail.map { $0 * 100 }, "%.0f%%")
+        case "poh": return f(r.probabilityOfHail.map { $0 * 100 }, "%.0f%%") + ((r.pohReliability ?? 1) < 0.5 ? "?" : "")
+        case "hhi":
+            guard let h = r.hhi else { return "—" }
+            return String(format: "%.1f", h) + ((r.hhiRange.map { $0.upperBound - $0.lowerBound } ?? 0) > 7.5 ? "?" : "")
+        case "mesh":
+            guard let m = r.mesh else { return "—" }
+            let open = r.meshRange.map { $0.upperBound.isInfinite } ?? false
+            let loose = !open && (r.meshRange.map { $0.upperBound > 0 && $0.lowerBound / $0.upperBound < 0.5 } ?? false)
+            return String(format: "%.0f", m) + (open ? "+" : loose ? "?" : "")
         case "vrot": return f(r.rotationalVelocity, "%.1f")
         case "motion": return r.motion.map { String(format: "%03.0f° %.0f m/s", $0.directionFrom, $0.speed) } ?? "—"
         default: return ""
         }
+    }
+
+    /// Per-value detail: THI and FMI's open-top estimate on the HHI and POH values.
+    static func toolTip(_ id: String, _ r: CellRow) -> String? {
+        var lines: [String] = []
+        switch id {
+        case "hhi":
+            guard let h = r.hhi else { return nil }
+            lines.append(String(format: "HHI %.1f", h) + (r.hhiRange.map { String(format: " (beams allow %.1f–%.1f)", $0.lowerBound, $0.upperBound) } ?? ""))
+            if let t = r.thi, let h0 = r.hhiFreezingLevel {
+                let offset = FMIHailIndex.thiOffset(freezingLevel: h0)
+                lines.append(String(format: "THI %.1f (0 °C %.2f km MSL: ", t, h0 / 1000)
+                             + (offset == 0 ? "no offset)" : String(format: "HHI %+.0f)", offset))
+                             + (r.thiRange.map { String(format: ", beams allow %.1f–%.1f", $0.lowerBound, $0.upperBound) } ?? ""))
+            }
+            if let o = r.openTop45 {
+                lines.append(String(format: "45 dBZ top open in %d column(s): FMI's extrapolation at 5 dBZ/km gives HHI %.1f, THI %.1f "
+                                    + "(top %.1f km; Saltikoff et al. 2010; an estimate)", o.columns, o.hhi, o.thi, o.echoTop45 / 1000))
+            }
+        case "poh":
+            guard let o = r.openTop45 else { return nil }
+            lines.append(String(format: "45 dBZ top open in %d column(s): POH %.0f %% with FMI's extrapolation at 5 dBZ/km "
+                                + "(top %.1f km; Saltikoff et al. 2010; an estimate); the value shown is measured", o.columns,
+                                o.poh * 100, o.echoTop45 / 1000))
+        default: return nil
+        }
+        return lines.joined(separator: "\n")
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -239,6 +305,16 @@ final class AnalysisPanelStack: NSStackView {
             }
             if s.followCell { title += " · following" }
             title += " · 0 °C " + model.freezingLevelTitle()
+            if let v = model.current?.volume, FMIHailIndex.applies(siteID: v.site.id), let h0 = model.analysis.freezingLevel(model.current?.key),
+               FMIHailIndex.freezingLevelCaveat(h0) != nil {
+                let offset = FMIHailIndex.thiOffset(freezingLevel: h0)
+                title += (h0 >= FMIHailIndex.warmFreezingLevel ? " · warm: POH/HHI overestimated hail at such 0 °C in Finland"
+                    : " · cold: POH/HHI underestimated hail at such 0 °C in Finland")
+                    + (offset == 0 ? "" : String(format: " (THI = HHI %+.0f)", offset))
+            }
+            if let m20 = model.analysis.minus20(model.current?.key) {
+                title += String(format: " · −20 °C for MESH %.2f km MSL", m20.candidate.height / 1000) + (m20.field != nil ? " (per column)" : "")
+            }
             cells.update(rows: rows, selected: s.selectedTrack, trend: model.selectedTrend(), title: title)
         }
         if s.vadPanel {

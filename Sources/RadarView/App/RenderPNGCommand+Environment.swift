@@ -66,38 +66,4 @@ extension RenderPNGCommand {
         guard let image = renderer.cgImage else { throw CocoaError(.fileWriteUnknown) }
         try writePNG(image, to: url)
     }
-
-    /// Column POH (`ColumnProducts`, 1 km grid over the radar's reach) at the freezing level in use and at 3 km:
-    /// points ≥ 50 %. A check of the freezing level's effect, printed with `--environment`.
-    static func printColumnPOH(_ model: ViewerModel) {
-        guard let current = model.current, model.environment.cases.isEmpty == false else { return }
-        let volume = current.volume
-        let reach = min(250_000, volume.sweeps.map(\.maxRange).max() ?? 250_000)
-        let grid = GroundGrid(spacing: 1000, halfExtent: reach)
-        func count(_ level: Double?) -> (Int, Float)? {
-            guard let level else { return nil }
-            var o = ColumnProducts.Options()
-            o.freezingLevel = level
-            guard let r = try? ColumnProducts.compute(volume: volume, grid: grid, options: o), let poh = r.probabilityOfHail else { return nil }
-            return (poh.count { $0.isFinite && $0 >= 0.5 }, poh.filter(\.isFinite).max() ?? 0)
-        }
-        let used = model.analysis.freezingLevel(current.key)
-        if let (n, m) = count(used), let used {
-            print(String(format: "column POH ≥ 50 %%: %d points (1 km grid, ±%.0f km; max %.0f %%) at the freezing level in use, %.2f km", n, reach / 1000,
-                         m * 100, used / 1000))
-        } else {
-            print("column POH: none (no freezing level)")
-        }
-        if let (n, m) = count(3000) {
-            print(String(format: "column POH ≥ 50 %%: %d points (max %.0f %%) at a fixed 3.00 km", n, m * 100))
-        }
-        if model.analysis.cellsWanted, let field = model.analysis.freezingField(current.key) {
-            let rows = model.cellRows().prefix(10)
-            print("cells' freezing level (the model's 0 °C surface at the centroid): " + rows.map { r in
-                "\(r.trackID) " + (field.height(at: LatLon(latitude: r.centroid.latitude, longitude: r.centroid.longitude))
-                    .map { String(format: "%.2f km", $0 / 1000) } ?? "—")
-            }.joined(separator: ", "))
-        }
-        for line in model.environmentPanelContent(key: current.key).notes where line.hasPrefix("0 °C within") { print(line) }
-    }
 }

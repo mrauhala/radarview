@@ -198,12 +198,17 @@ kernel void compositeBrickBuildKernel(uint3 tid [[thread_position_in_grid]],
                                       constant BrickUniforms& u [[buffer(0)]],
                                       constant CompositeBrickUniforms& c [[buffer(1)]],
                                       constant CompositeRadarPointers* radars [[buffer(2)]],
-                                      texture3d<float, access::write> brick [[texture(0)]]) {
+                                      texture3d<float, access::write> brick [[texture(0)]],
+                                      texture3d<float, access::write> lowConfidence [[texture(1)]]) {
     if (int(tid.x) >= u.dims.x || int(tid.y) >= u.dims.y || int(tid.z) >= u.dims.z) { return; }
     const float3 p = u.origin.xyz + (float3(tid) + 0.5f) * u.spacing.xyz;
     const CompositeResult r = compositeBrickSample(p.x, p.y, p.z, c, radars);
     const ushort code = r.covered ? compositeBrickCode(r.sample, u) : ushort(kBrickOutside);
     brick.write(float4(float(code) / 65535.0f, 0, 0, 0), tid);
+    if (u.coding.w > 0.0f) {
+        const bool low = r.covered && r.sample.state == kVolValue && r.sample.dim > 0.0f;
+        lowConfidence.write(float4(low ? 1.0f : 0.0f, 0, 0, 0), tid);
+    }
 }
 
 /// Debug: codes and sources at arbitrary points (east, north, altitude), for comparison with the CPU reference.

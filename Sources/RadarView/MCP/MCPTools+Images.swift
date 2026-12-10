@@ -192,6 +192,7 @@ extension MCPToolbox {
         if !titles.isEmpty { lines.append((titles.joined(separator: "  |  "), false)) }
         let ranges = colourRangeTexts()
         if !ranges.isEmpty { lines.append(("Colours: " + ranges.joined(separator: "  |  "), false)) }
+        if let dimming = model.lowConfidenceSummary() { lines.append((dimming, false)) }
         lines.append((creditLine(), false))
         lines.append((Self.disclaimer, false))
         return lines
@@ -292,6 +293,7 @@ extension MCPToolbox {
             "bytes": .int(data.count), "time": Self.iso(model.current?.time), "inline": inlineInfo,
             "viewports": .array(model.derived.map { .string($0.title.trimmingCharacters(in: .whitespaces)) }),
             "colour_ranges": .array(model.viewports.indices.map { colourRangeJSON($0) ?? .null }),
+            "low_confidence": model.lowConfidenceSummary().map { .string($0) } ?? .null,
             "annotations": .int(model.userAnnotations.count),
             "lightning": model.lightning.shown ? .string(model.lightningStatusText ?? "on") : .null,
             "credits": .string(creditLine()),
@@ -464,6 +466,7 @@ extension MCPToolbox {
         ]
         let ranges = colourRangeTexts()
         if !ranges.isEmpty { footer.append(("Colours: " + ranges.joined(separator: "  |  "), false)) }
+        if let dimming = model.lowConfidenceSummary() { footer.append((dimming, false)) }
         footer += [(creditLine(), false), (Self.disclaimer, false)]
         let sheet = try MCPImaging.contactSheet(tiles, columns: columns, maxWidth: 4 + columns * (tileWidth + 4), footer: footer)
         let sheetURL = try output.uniqueFile(stem: url.deletingPathExtension().lastPathComponent + "-sheet", extension: "png")
@@ -482,6 +485,7 @@ extension MCPToolbox {
             "single_viewport": args.int("viewport").map { .int($0) } ?? .null,
             "colour_ranges": .array(ranges.map { .string($0) }),
             "loop_colour_ranges": .array(loopRanges),
+            "low_confidence": model.lowConfidenceSummary().map { .string($0) } ?? .null,
             "credits": .string(creditLine()),
             "notes": .array(notes.map { .string($0) }),
         ]

@@ -68,11 +68,12 @@ enum RenderPNGCommand {
                 newest = volume
             }
             // A time series shows its newest volume, whatever the order of the arguments (several radars: the first
-            // radar's, or the one nearest --time).
-            if !model.timeline.isEmpty { model.showVolume(at: model.timeline.count - 1) }
+            // radar's, or the one nearest --time). Default sections are placed for that volume, as in the window.
             if let t = options.multi.time,
                let nearest = model.timeline.min(by: { abs($0.time.timeIntervalSince(t)) < abs($1.time.timeIntervalSince(t)) }) {
                 model.showVolume(key: nearest.key)
+            } else if !model.timeline.isEmpty {
+                model.showVolume(at: model.timeline.count - 1)
             }
             // The environment first (synchronously): the analysis takes its freezing level, motions and first guess.
             applyEnvironmentOptions(options, model: model)
@@ -82,7 +83,7 @@ enum RenderPNGCommand {
             printSummary(volume)
             printRadars(model)
             printAnalysis(model, wall: analysisTime)
-            if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model) }
+            if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model, maps: options.hailMaps, probes: options.hailProbes) }
 
             let focus = min(options.focus, model.viewports.count) - 1
             model.focus(focus)
@@ -136,7 +137,8 @@ enum RenderPNGCommand {
             model.interacting = false
             var scene = model.makeScene()
             scene.credit = ExportCredit.make(data: model.current?.attribution, width: Double(options.size.x), scale: options.scale,
-                                             overlays: model.overlayCredits, mapCredit: model.mapCredit())  // MARK: Live (M4)
+                                             overlays: model.overlayCredits, mapCredit: model.mapCredit(),  // MARK: Live (M4)
+                                             notes: [model.lowConfidenceSummary()].compactMap { $0 })
             renderer.loadBasemapDetail(for: scene)
             let t3 = ContinuousClock.now
             let image = try renderer.renderImage(scene, width: options.size.x, height: options.size.y)
@@ -154,9 +156,11 @@ enum RenderPNGCommand {
                 if let scale = d.scale {
                     line += " — \(scale.name), \(Self.number(scale.range.lowerBound))…\(Self.number(scale.range.upperBound)) \(scale.units)"
                 }
+                if d.lowConfidenceDimmed { line += " — \(ViewerModel.lowConfidenceNote)" }
                 if let message = d.message { line += " — \(message)" }
                 print(line)
             }
+            if let dimming = model.lowConfidenceSummary() { print(dimming) }
             if let report = model.probe() {
                 let c = report.cursor
                 print(String(format: "probe at %.4f, %.4f", c.point.latitude, c.point.longitude)
@@ -575,8 +579,8 @@ enum RenderPNGCommand {
         }
         if model.analysis.cellsWanted {
             let rows = model.cellRows()
-            print("cells now (by VIL, " + CellSegmentation.rankingTieBreaks + "): id  rank  maxZ  Zht km  ET45 km  VIL  VILD  POH  Vrot  motion  centroid"
-                  + "  (ET45: beam top; POH, VILD: " + ColumnProducts.hailEchoTopReferenceShort + ")")
+            print("cells now (by VIL, " + CellSegmentation.rankingTieBreaks + "): id  rank  maxZ  Zht km  ET45 km  VIL  VILD  POH  HHI  MESH  Vrot  motion  centroid"
+                  + "  (ET45: beam top; POH, VILD: " + ColumnProducts.hailEchoTopReferenceShort + "; ? poorly constrained, + lower bound)")
             for r in rows.prefix(10) {
                 print("  " + CellPanel.columns.map { CellPanel.text($0.id, r).trimmingCharacters(in: .whitespaces) }.joined(separator: "  ")
                       + String(format: "  %.3f,%.3f", r.centroid.latitude, r.centroid.longitude))

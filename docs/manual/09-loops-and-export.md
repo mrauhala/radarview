@@ -52,12 +52,34 @@ RadarView --render-png out.png --size 1600x1100 --layout 4 --zoom 150 --centre 6
 - `--open-event` loads an event first, exactly as the window would.
 - Every image in this manual was made this way. The commands are in [img/COMMANDS.md](img/COMMANDS.md).
 
-An option without `--render-png` starts the window instead, so always give `--render-png` in scripts.
+Without `--render-png` the window opens instead and acts only on `--layout`, `--latest`, `--open-event` and its own
+options; it names the other options in a warning (`RadarView: warning: the window ignores --zoom …`). Always give
+`--render-png` in scripts that make images.
 
 ### 2. A snapshot of the window
 
-`RadarView --snapshot shown.png files…` opens the window, writes the first fully loaded frame to a PNG, and
-keeps running. It is a verification aid.
+`--snapshot` writes what the real window shows: the map with every viewport, the side panels, the environment
+prompt, the timeline and the status bar, at the screen's pixel scale. It is a verification aid: the window's
+panels and layout as the user sees them, next to the `--render-png` image of the same files.
+
+```sh
+RadarView --layout 1 --keys "⇧C ⌥⇧C" --snapshot cells.png --exit-after-snapshot \
+  Fixtures/fmi-supercell-2009/200906281450_fikuo_PVOL.h5 Fixtures/fmi-supercell-2009/200906281455_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281500_fikuo_PVOL.h5
+```
+
+- The snapshot waits until the files have loaded, the `--keys` have been pressed, the analysis is idle and nothing
+  is being fetched (at most 60 s more); `--snapshot-after s` waits longer. If nothing loads, the empty window is
+  written 10 s after the loads stopped. Without `--exit-after-snapshot` the window stays open.
+- `--keys` presses keys as written in **Help ▸ Keyboard & Gestures** (here the cell overlay and the cell table).
+  Keys that open a dialog, and held keys such as the ⌥ loupe, are refused.
+- A line on the standard output gives the image size, where the map is in it, and the times after launch (first
+  frame, loaded, keys, settled, written).
+- The window keeps its own state: the remembered layout, panels, environment fetching (cached data appears, a
+  larger download waits behind its prompt bar) and window size. The window's size for one run:
+  `-"NSWindow Frame Viewer" "x y width height screen-x screen-y screen-width screen-height"` (points).
+- Separate panels (radars, source browser, keyboard help) are other windows and are not captured; the cursor
+  readout appears only if the pointer is over the map.
 
 ### 3. Claude
 
@@ -78,7 +100,11 @@ Files go to the output folder, `~/Pictures/RadarView` by default.
 Every rendered image carries the credit line: the map sources (OpenStreetMap contributors, Overture Maps
 Foundation, Natural Earth, GeoNames, Nimistö © Maanmittauslaitos) and, for downloaded data, the data source
 (for example "Finnish Meteorological Institute open data, CC BY 4.0"). With lightning on, "Lightning: FMI open
-data (CC BY 4.0)" is added. Keep the line when you publish an image.
+data (CC BY 4.0)" is added. A 3D view alone carries it too. Keep the line when you publish an image.
+
+When a view shows VRADDH or SRV, the line of a `--render-png` image starts with whether low-confidence gates are
+dimmed: "Low-confidence dealiased gates (VCONF < 50 %) dimmed in A, B", "… not dimmed", or "… not dimmed (no
+confidence for its gates)". The command prints the same line.
 
 Local files carry no data credit, because the app does not know where they came from. Add it yourself. The
 Fixtures images in this manual are FMI and NOAA data; see the credits in chapter 12.

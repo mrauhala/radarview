@@ -223,6 +223,8 @@ enum Volume3DTesting {
         #expect(m["isoAlpha"] == MemoryLayout<MarchUniforms>.offset(of: \.isoAlpha))
         #expect(m["light"] == MemoryLayout<MarchUniforms>.offset(of: \.light))
         #expect(m["debug"] == MemoryLayout<MarchUniforms>.offset(of: \.debug))
+        #expect(m["dim"] == MemoryLayout<MarchUniforms>.offset(of: \.dim))
+        #expect(m["dimColour"] == MemoryLayout<MarchUniforms>.offset(of: \.dimColour))
 
         let scene = try buffer(render("scene3DLineVertex", "scene3DLineFragment", formats: [.bgra8Unorm]), 1)
         #expect(scene.bufferDataSize == MemoryLayout<Scene3DUniforms>.stride)

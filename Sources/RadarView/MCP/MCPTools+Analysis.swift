@@ -133,6 +133,7 @@ extension MCPToolbox {
                  Segments 3D reflectivity cells (≥ threshold) in every loaded volume of a radar, tracks them, and \
                  lists the cells at one time ranked by VIL: max reflectivity and its height, echo tops, VIL, VIL \
                  density, POH (only with a freezing level: argument, or estimated from a dual-pol melting layer), \
+                 MESH/POSH (Witt 1998; need the environment's -20 C height), FMI's HHI/THI, ranges the beams allow, \
                  dual-pol statistics, area, motion and track id (for cell_track), and new_updraft when echo appeared \
                  aloft before it reached the lowest beam at the start of the track (rule in new_updraft_rule). \
                  Like-with-like: only the elevations every volume shares are used, so alternating scan strategies do \
@@ -152,7 +153,8 @@ extension MCPToolbox {
             tool("cell_track", "One cell over time",
                  """
                  The history of one tracked cell (track_id from list_cells, or the cell nearest lat/lon at a time): \
-                 per volume the max reflectivity and its height, echo tops, VIL, VIL density, POH, area, position and \
+                 per volume the max reflectivity and its height, echo tops, VIL, VIL density, POH, MESH, HHI/THI (and their \
+                 persistence), area, position and \
                  motion, then trends: a new updraft (first echo aloft, then at the lowest beam), core descent (the \
                  height of the max reflectivity falling), VIL or echo-top collapse, splits and mergers. Heights come from discrete elevations: steps of one sweep are not trends.
                  """,
@@ -496,7 +498,7 @@ extension MCPToolbox {
         let list = volumes(of: radar)
         guard !list.isEmpty else { throw ToolFailure("No volume of \(radar) is loaded.") }
         // Without a caller's (or the viewer's) value, each volume takes the environment's freezing level where one
-        // is loaded (the cells: the model's 0 °C surface at their centroid), else the melting-layer estimate.
+        // is loaded (POH: the model's 0 °C surface at each column), else the melting-layer estimate.
         var found: [String: (height: Double, field: IsothermSurface?)] = [:]
         if freezingKm == nil {
             for v in list {
@@ -505,8 +507,16 @@ extension MCPToolbox {
             }
         }
         let environment = found
+        // The −20 °C height for the hail indices (the environment's, whoever gave the freezing level).
+        var minus20Found: [String: CellAnalyzer.Minus20] = [:]
+        for v in list {
+            if let m = model.analysis.minus20(v.key) { minus20Found[v.key] = CellAnalyzer.Minus20(height: m.candidate.height, field: m.field) }
+        }
+        let minus20 = minus20Found
         let environmentTag = environment.sorted { $0.key < $1.key }
             .map { "\($0.key)=\(Int($0.value.height))" + CellAnalyzer.fieldTag($0.value.field) }.joined(separator: ",")
+            + "|" + minus20.sorted { $0.key < $1.key }.map { "\($0.key)=\(Int($0.value.height))" + CellAnalyzer.fieldTag($0.value.field) }
+                .joined(separator: ",")
         let signature = "\(radar)|\(threshold)|\(freezingKm.map { String($0) } ?? "auto")|" + environmentTag + "|" + list.map(\.key).joined(separator: ";")
         if let cached = cellRuns[signature] { return cached }
         await context.progress(0, of: 2, "Segmenting cells in \(list.count) volumes of \(radar)")
@@ -530,6 +540,10 @@ extension MCPToolbox {
                 o.sweeps = common?[k]
                 o.freezingLevel = environment[inputs[k].key]?.height ?? freezing
                 o.freezingLevelField = environment[inputs[k].key]?.field
+                if o.freezingLevel != nil, let m = minus20[inputs[k].key] {
+                    o.minus20Level = m.height
+                    o.minus20Field = m.field
+                }
                 let cells = (try? CellSegmentation(volume: inputs[k].volume, options: o).segment()) ?? []
                 slots.withLock { $0[k] = cells }
             }
@@ -562,6 +576,14 @@ extension MCPToolbox {
             return [.string(run.freezingNote)] + model.freezingCrossChecks(key, against: h).map { .string($0) }
         }
         return model.freezingLevelLines(key).map { .string($0) }
+    }
+
+    /// The −20 °C height the hail indices of volume `key` used, with its source; why there is none otherwise.
+    func minus20Note(_ key: String?) -> String {
+        guard let m = model.analysis.minus20(key) else {
+            return "none: MESH/POSH need the model's or a sounding's -20 C height (call environment)"
+        }
+        return "-20 C level " + m.candidate.text + (m.field != nil ? "; per column from the model's sloping surface" : "")
     }
 
     /// The freezing level from the dual-pol melting layer of the volumes (median of confident estimates).
@@ -602,10 +624,19 @@ extension MCPToolbox {
             "poh": cell.probabilityOfHail.map { .rounded($0, 2) } ?? .null,
             "poh_freezing_level_km_msl": cell.freezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
             "poh_echo_top_45_km_msl": cell.pohEchoTop.map { .rounded($0 / 1000, 2) } ?? .null,
+            "poh_range": cell.pohRange.map { [.rounded($0.lowerBound, 2), .rounded($0.upperBound, 2)] } ?? .null,
+            "poh_reliability": .rounded(cell.pohReliability, 2),
+            "hhi": .rounded(cell.hhi, 1),
+            "hhi_range": cell.hhiRange.map { [.rounded($0.lowerBound, 1), .rounded($0.upperBound, 1)] } ?? .null,
+            "thi": .rounded(cell.thi, 1),
+            "thi_range": cell.thiRange.map { [.rounded($0.lowerBound, 1), .rounded($0.upperBound, 1)] } ?? .null,
+            "hhi_freezing_level_km_msl": cell.hhiFreezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
+            "hail": Self.hailJSON(cell.hail),
             "area_km2": .rounded(cell.footprintArea, 0), "volume_km3": .rounded(cell.volume, 0),
             "height_range_km_msl": [.rounded(cell.heightRange.lowerBound / 1000, 1), .rounded(cell.heightRange.upperBound / 1000, 1)],
         ]
         if !open.isEmpty { o["echo_tops_open"] = .array(open) }
+        if let e = cell.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
         if let d = cell.dualPolarisation {
             o["dual_pol"] = ["max_zdr_db": .finite(d.maxZDR), "mean_zdr_db": .finite(d.meanZDR), "max_kdp_deg_km": .finite(d.maxKDP),
                              "min_rhohv": .finite(d.minRHOHV)]
@@ -622,11 +653,28 @@ extension MCPToolbox {
         var flags: [String] = []
         if !open.isEmpty { flags.append("echo tops at the highest elevation: the echo may reach higher (tops are lower bounds)") }
         if r.distance < 20_000 { flags.append("near the radar: the cone of silence hides the upper part") }
-        if r.distance > 150_000 { flags.append("far range: the lowest beam is high and wide; low-level cores are missed") }
         if cell.probabilityOfHail == nil { flags.append("POH not computed (no freezing level: call environment, or pass freezing_level_km)") }
         if let h45 = cell.pohEchoTop, let et45 = cell.echoTops[45], et45.isFinite, h45 - et45 > 1000 {
             flags.append(String(format: "POH uses a 45 dBZ top of %.1f km interpolated between tilts, %.1f km above the beam-top echo "
                                 + "top: the tilt above still has nearly 45 dBZ", h45 / 1000, (h45 - et45) / 1000))
+        }
+        if let rel = cell.pohReliability, rel < 0.5, let r = cell.pohRange {
+            flags.append(String(format: "POH poorly constrained (reliability %.2f): the tilt spacing and beam width there allow POH %.0f–%.0f %%",
+                                rel, r.lowerBound * 100, r.upperBound * 100))
+        }
+        if let h0 = cell.freezingLevel, cell.probabilityOfHail != nil, FMIHailIndex.applies(siteID: run.site.id),
+           let caveat = FMIHailIndex.freezingLevelCaveat(h0) {
+            flags.append(caveat)
+        }
+        if let e = cell.openTop45, let hhi = cell.hhi, e.hhi > hhi + 0.05 {
+            flags.append(String(format: "45 dBZ top open in %d column(s) (the highest beam still ≥ 45 dBZ): POH/HHI are lower bounds; "
+                                + "FMI's extrapolation at 5 dBZ/km gives POH %.0f %%, HHI %.1f (open_top_45_extrapolated: an estimate)",
+                                e.columns, e.poh * 100, e.hhi))
+        }
+        if let h = cell.hail {
+            flags.append(contentsOf: h.sampling.union(h.minus20Sampling).phrases)
+        } else if cell.probabilityOfHail != nil {
+            flags.append("MESH/POSH not computed: no −20 °C height (call environment)")
         }
         if cell.vil <= 0 { flags.append("VIL 0: no column has two covering sweeps to integrate") }
         if cell.vilDensity.isNaN { flags.append("VIL density null: no column of the cell has an 18 dBZ echo top") }
@@ -693,6 +741,9 @@ extension MCPToolbox {
             "cells": .array(cells),
             "heights": .string(Self.cellHeightReferences),
             "new_updraft_rule": .string(Self.newUpdraftRule),
+            "hail_rule": .string(Self.hailRule),
+            "hhi_rule": .string(Self.hhiRule),
+            "minus20_level_used": .string(minus20Note(target.key)),
             "lightning_note": .string(lightningNote),
         ]
         let top = shown.first.map { run.frames[frame][$0] }
@@ -736,11 +787,18 @@ extension MCPToolbox {
                 "poh": p.probabilityOfHail.map { .rounded($0, 2) } ?? .null, "area_km2": .rounded(p.footprintArea, 0),
                 "poh_freezing_level_km_msl": run.frames[safe: p.frame]?[safe: p.cellIndex]?.freezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
                 "poh_echo_top_45_km_msl": run.frames[safe: p.frame]?[safe: p.cellIndex]?.pohEchoTop.map { .rounded($0 / 1000, 2) } ?? .null,
+                "poh_reliability": .rounded(run.frames[safe: p.frame]?[safe: p.cellIndex]?.pohReliability, 2),
+                "hhi": .rounded(run.frames[safe: p.frame]?[safe: p.cellIndex]?.hhi, 1),
+                "thi": .rounded(run.frames[safe: p.frame]?[safe: p.cellIndex]?.thi, 1),
+                "hhi_range": Self.rangeJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]?.hhiRange),
+                "thi_range": Self.rangeJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]?.thiRange),
+                "hail": Self.hailJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]?.hail),
                 "centroid": p.centroid.position.json, "range_km": .rounded(r.distance / 1000, 1),
             ]
             if let m = p.motion { o["motion"] = ["toward_deg": .rounded(m.heading, 0), "speed_ms": .rounded(m.speed, 1)] }
             if !p.mergedFrom.isEmpty { o["merged_from"] = .array(p.mergedFrom.map { .int($0) }) }
             if let d = p.dualPolarisation { o["max_zdr_db"] = .finite(d.maxZDR); o["max_kdp_deg_km"] = .finite(d.maxKDP) }
+            if let e = run.frames[safe: p.frame]?[safe: p.cellIndex]?.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
             return .object(o)
         }
         var trends = Self.trends(track)
@@ -773,6 +831,14 @@ extension MCPToolbox {
             "points": .array(points), "trends": .array(trends.map { .string($0) }),
             "freezing_level": .string(freezingNote(run, key: track.points.last.flatMap { run.keys[safe: $0.frame] })),
             "heights": .string(Self.cellHeightReferences),
+            "hail_rule": .string(Self.hailRule),
+            "hhi_rule": .string(Self.hhiRule),
+            "hhi_persistence": Self.hhiPersistence(track.points.map { p in
+                (p.time, run.frames[safe: p.frame]?[safe: p.cellIndex]?.hhi)
+            }),
+            "thi_persistence": Self.hhiPersistence(track.points.map { p in
+                (p.time, run.frames[safe: p.frame]?[safe: p.cellIndex]?.thi)
+            }),
             "like_with_like_elevations": .array(run.commonElevations.map { .rounded($0, 2) }),
             "flags": .array([
                 "max-Z heights are beam centres: a change of one elevation step is the resolution, not necessarily a trend",
@@ -788,6 +854,77 @@ extension MCPToolbox {
         return .data("Track \(id): \(track.points.count) volumes \(ISOTime.string(track.start)) – \(ISOTime.string(track.end)). "
                      + (trends.isEmpty ? "No marked trend." : trends.joined(separator: " ")), .object(result))
     }
+
+    /// FMI's hail index (`FMIHailIndex`), once per result.
+    static let hhiRule = "hhi: FMI's hail index (Tuovinen et al. 2020, WAF 35, 711-721, Eq. 2) read as POH in per cent, not clipped, "
+        + "/ 10, 0-15 (10 ~ H45 - H0 of 5.5 km), from the largest H45 - H0 over the cell; hhi_range: what the beams allow. "
+        + "thi: FMI's tuned index from FMI's interpretation guide for THI (internal, supplied by the user): HHI +2 when 0 C "
+        + "(hhi_freezing_level_km_msl, MSL) is below 1.2 km, +1 from 1.2 to below 1.7 km, -1 above 3.5 km, added after HHI's 15 cap "
+        + "and before its 0 floor (0-17); the 2020 paper prints the opposite sign. A Finnish index: elsewhere only arithmetic. "
+        + "hhi_persistence/thi_persistence: the longest run of consecutive volumes (gaps up to 10 min) at or above 8 and 10, "
+        + "minutes from the first to the last; FMI asked the public for hail reports at HHI 8-10 for 15 min. A survey "
+        + "criterion, not a hail forecast. Finnish radars: a flag when 0 C is >= 3.5 km (POH/HHI overestimated) or <= 1.5 km "
+        + "(underestimated). open_top_45_extrapolated: where the highest beam still has >= 45 dBZ, FMI's procedure "
+        + "(Saltikoff et al. 2010, JAMC 49, 101-114) extrapolates the 45 dBZ top at 5 dBZ/km above that beam's centre; "
+        + "columns = footprint columns with an open top; an estimate (FMI: can overestimate; near the radar, where the highest "
+        + "beam is low, it can fall far short), never the measured value."
+
+    /// [low, high] rounded to 0.1, or null.
+    static func rangeJSON(_ r: ClosedRange<Double>?) -> JSONValue {
+        r.map { [.rounded($0.lowerBound, 1), .rounded($0.upperBound, 1)] } ?? .null
+    }
+
+    /// FMI's open-top estimate of a cell (`OpenTop45Estimate`).
+    static func openTopJSON(_ e: OpenTop45Estimate) -> JSONValue {
+        ["columns": .int(e.columns), "echo_top_45_km_msl": .rounded(e.echoTop45 / 1000, 1), "extrapolated": .bool(e.extrapolated),
+         "poh": .rounded(e.poh, 2), "hhi": .rounded(e.hhi, 1), "thi": .rounded(e.thi, 1)]
+    }
+
+    /// The longest run of consecutive volumes (gaps up to 10 min) with HHI at or above each of
+    /// `FMIHailIndex.persistenceThresholds`.
+    static func hhiPersistence(_ samples: [(time: Date, hhi: Double?)]) -> JSONValue {
+        var out: [JSONValue] = []
+        for t in FMIHailIndex.persistenceThresholds {
+            var best: (from: Date, to: Date, n: Int)?
+            var current: (from: Date, to: Date, n: Int)?
+            for s in samples {
+                guard let h = s.hhi, h >= t else { current = nil; continue }
+                if let c = current, s.time.timeIntervalSince(c.to) <= 600 { current = (c.from, s.time, c.n + 1) } else { current = (s.time, s.time, 1) }
+                if let c = current, c.to.timeIntervalSince(c.from) > (best.map { $0.to.timeIntervalSince($0.from) } ?? -1) { best = c }
+            }
+            var o: [String: JSONValue] = ["threshold": .number(t), "volumes": .int(best?.n ?? 0),
+                                          "longest_minutes": .rounded(best.map { $0.to.timeIntervalSince($0.from) / 60 } ?? 0, 0)]
+            if let b = best { o["from"] = Self.iso(b.from); o["to"] = Self.iso(b.to) }
+            out.append(.object(o))
+        }
+        return .array(out)
+    }
+
+    /// A cell's hail indices for `list_cells` and `cell_track` (null without them). Ranges: what the beams allow;
+    /// a null upper end is unbounded (hail flux in the highest beam).
+    static func hailJSON(_ h: CellHailIndices?) -> JSONValue {
+        guard let h else { return .null }
+        func range(_ r: ClosedRange<Double>?, _ scale: Double, _ digits: Int) -> JSONValue {
+            guard let r else { return .null }
+            return [.rounded(r.lowerBound / scale, digits), .rounded(r.upperBound / scale, digits)]
+        }
+        return [
+            "mesh_mm": .rounded(h.mesh, 0), "mesh_range_mm": range(h.meshRange, 1, 0),
+            "posh": .rounded((h.posh * 10).rounded() / 10, 1), "posh_range": range(h.poshRange, 1, 2),
+            "shi_j_m_s": .rounded(h.shi, 0),
+            "freezing_level_km_msl": .rounded(h.freezingLevel / 1000, 2), "minus20_level_km_msl": .rounded(h.minus20Level / 1000, 2),
+            "dbz_at_minus20c": h.reflectivityAtMinus20.map { $0 == -.infinity ? .string("no echo") : .rounded($0, 1) } ?? .null,
+            "echo_top_50_above_minus20c_km": .rounded(h.top50AboveMinus20.map { $0 / 1000 }, 1),
+            "echo_top_50_above_minus20c_range_km": range(h.top50AboveMinus20Range, 1000, 1),
+        ]
+    }
+
+    /// The definitions behind `hailJSON`, once per result.
+    static let hailRule = "hail: SHI, MESH (mm) and POSH (rounded to 10 %) of Witt et al. 1998 (WAF 13, 286-303) per column as Stumpf et "
+        + "al. 2004 (22nd SLS P7.8), from the 0 and -20 C heights at that column; the column with the largest SHI. dbz_at_minus20c: largest "
+        + "over the cell; echo_top_50_above_minus20c_km: highest interpolated 50 dBZ top minus the -20 C height. Ranges: what the tilt "
+        + "spacing and beam width allow; null upper end = unbounded. US S-band calibration (POSH over-forecast outside the US Plains); "
+        + "not tuned for C band. poh_range/poh_reliability: POH at both ends of the heights the 45 dBZ crossing can have; reliability = 1 - spread."
 
     /// The echo tops shown (the viewer's echo-top product, the vertical profile's and the cells' tops).
     static let displayedEchoTopReference = "beam top: upper edge of the half-power beam of the highest gate at or above the threshold"
@@ -1453,6 +1590,8 @@ extension MCPToolbox {
                     "refinement": .string(d.refinementStatus.rawValue), "refinement_note": d.refinementNote.map { .string($0) } ?? .null,
                     "rejected_reference_sweep": d.rejectedReferenceSweep.map { .int($0) } ?? .null,
                     "reference_sweep": d.referenceSweep.map { .int($0) } ?? .null,
+                    "coincident_reference_sweep": d.coincidentReferenceSweep.map { .int($0) } ?? .null,
+                    "contradicted_large_fold_gates": .int(d.contradictedLargeFolds),
                     "previous_volume_used": .bool(d.previousVolumeUsed),
                     "mean_confidence": d.validGates > 0 ? .rounded(d.meanConfidence, 2) : .null,
                     "unresolved_fraction": d.validGates > 0 ? .rounded(d.unresolvedFraction, 3) : .null,

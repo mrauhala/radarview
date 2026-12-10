@@ -37,8 +37,12 @@ enum VolumeTableLayout {
     static let rangeCells = 1024
     static let rangeCellsOffset = bandsOffset + maxBands * MemoryLayout<VolumeBandGPU>.stride
     static let byteCount = rangeCellsOffset + rangeCells
-    /// `VolumeTextures`: `maxSweeps` plane buffer addresses, then `maxSweeps` LUT IDs.
-    static let argumentByteCount = maxSweeps * MemoryLayout<UInt64>.stride + maxSweeps * MemoryLayout<MTLResourceID>.stride
+    /// `VolumeTextures`: `maxSweeps` plane buffer addresses, `maxSweeps` LUT IDs, then the low-confidence dimming:
+    /// `maxSweeps` companion plane addresses and `maxSweeps` UInt32 thresholds (codes).
+    static let lutsOffset = maxSweeps * MemoryLayout<UInt64>.stride
+    static let dimPlanesOffset = lutsOffset + maxSweeps * MemoryLayout<MTLResourceID>.stride
+    static let dimBelowOffset = dimPlanesOffset + maxSweeps * MemoryLayout<UInt64>.stride
+    static let argumentByteCount = dimBelowOffset + maxSweeps * MemoryLayout<UInt32>.stride
 }
 
 struct VolumeStyleUniforms {

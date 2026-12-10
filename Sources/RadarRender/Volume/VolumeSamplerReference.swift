@@ -30,9 +30,31 @@ public struct VolumeSample: Sendable, Hashable {
     /// Table entries behind `sweepIndex` / `upperSweepIndex` (−1 when none), as the shaders report them.
     public var entry: Int
     public var upperEntry: Int
+    /// With low-confidence dimming (`VolumeSamplerReference.dim`): the confidence the value rests on, the minimum
+    /// over the gates that carry weight in it (`GateConfidence`), and whether it is dimmed (a contributing gate is
+    /// below the threshold). nil / false without dimming, without a value or without the companion quantity.
+    public var confidence: Double? = nil
+    public var lowConfidence = false
 
     public static let outside = VolumeSample(state: .outside, value: nil, sweepIndex: nil, upperSweepIndex: nil,
                                              weight: 0, entry: -1, upperEntry: -1)
+}
+
+/// Confidence of a value made from several gates (the volume views' rule, shaders and CPU reference alike):
+/// interpolation, layers, slabs, filtering and means rest on every gate that carries weight, so the value is as
+/// reliable as the least reliable of them; a maximum or minimum shows one gate, and only that gate counts.
+/// A low-confidence gate therefore never turns into a clean-looking value by being mixed with better ones.
+public enum GateConfidence {
+    /// The confidence of a value made from gates with these confidences and weights: the minimum over the gates
+    /// with weight > 0 that have one (nil when none has).
+    public static func combined(_ gates: [(confidence: Double?, weight: Double)]) -> Double? {
+        gates.filter { $0.weight > 0 }.compactMap(\.confidence).min()
+    }
+
+    /// Two gates interpolated with weight `w` on the second.
+    public static func interpolated(_ a: Double?, _ b: Double?, weight w: Double) -> Double? {
+        combined([(a, 1 - w), (b, w)])
+    }
 }
 
 /// One sweep's gate in a vertical column (plan products iterate these).
@@ -47,6 +69,9 @@ public struct VolumeColumnGate: Sendable, Hashable {
     public var bottom: Double
     public var centre: Double
     public var top: Double
+    /// With dimming: the companion's value at this gate and whether it is below the threshold.
+    public var confidence: Double? = nil
+    public var lowConfidence = false
 }
 
 /// Exact CPU reference of the GPU volume sampler (double precision), and the probe's volume readout.
@@ -65,11 +90,14 @@ public struct VolumeSamplerReference: Sendable {
     public let volume: RadarVolume
     /// Azimuth LUT per table entry.
     public let luts: [AzimuthLUT]
+    /// Low-confidence dimming (as `VolumeSampler`): samples report `confidence` and `lowConfidence`.
+    public let dim: PPIDim?
 
     /// - Parameter luts: per-sweep LUTs in file order (e.g. from `GPUVolume`); built from the sweeps when nil.
-    public init(volume: RadarVolume, table: VolumeSweepTable, luts: [AzimuthLUT]? = nil) {
+    public init(volume: RadarVolume, table: VolumeSweepTable, luts: [AzimuthLUT]? = nil, dim: PPIDim? = nil) {
         self.volume = volume
         self.table = table
+        self.dim = dim
         self.luts = table.entries.map { entry in
             if let luts, luts.indices.contains(entry.sweepIndex) { return luts[entry.sweepIndex] }
             let sweep = volume.sweeps[entry.sweepIndex]
@@ -78,9 +106,9 @@ public struct VolumeSamplerReference: Sendable {
     }
 
     public init(volume: RadarVolume, quantity: Quantity, selection: SweepSelection = .all, beamWidth: Double? = nil,
-                rules: VolumeSamplingRules? = nil) {
+                rules: VolumeSamplingRules? = nil, dim: PPIDim? = nil) {
         self.init(volume: volume, table: VolumeSweepTable(volume: volume, quantity: quantity, selection: selection,
-                                                          beamWidth: beamWidth, rules: rules))
+                                                          beamWidth: beamWidth, rules: rules), dim: dim)
     }
 
     // MARK: Geometry
@@ -137,6 +165,28 @@ public struct VolumeSamplerReference: Sendable {
         case _ where code == table.rangeFoldedCode: return (.rangeFolded, nil, ray, bin, code)
         default: return (.value, Double(code) * e.gain + e.offset, ray, bin, code)
         }
+    }
+
+    /// The companion (confidence) gate of entry `k` at (`ray`, `bin`): its value and whether it is below the
+    /// threshold (compared as codes, as the shaders do). nil without dimming, without the companion quantity on
+    /// that sweep (or with another gate layout), or where the companion has no value.
+    public func confidence(entry k: Int, ray: Int, bin: Int) -> (value: Double, low: Bool)? {
+        guard let dim else { return nil }
+        let sweep = volume.sweeps[table.entries[k].sweepIndex]
+        guard let companion = sweep.moments[dim.quantity], let own = sweep.moments[table.quantity],
+              companion.plane.rays == own.plane.rays, companion.plane.bins == own.plane.bins,
+              ray < companion.plane.rays, bin < companion.plane.bins,
+              let below = dim.belowCode(companion.encoding) else { return nil }
+        let code = companion.plane[ray, bin]
+        guard code != MomentEncoding.undetectCode, code != MomentEncoding.nodataCode else { return nil }
+        return (Double(code) * companion.encoding.gain + companion.encoding.offset, UInt32(code) < below)
+    }
+
+    /// The confidence of a value gate (nil for any other state).
+    func confidence(_ g: (state: VolumeSampleState, value: Double?, ray: Int?, bin: Int?, code: UInt16?), entry k: Int)
+        -> (value: Double, low: Bool)? {
+        guard g.state == .value, let ray = g.ray, let bin = g.bin else { return nil }
+        return confidence(entry: k, ray: ray, bin: bin)
     }
 
     // MARK: Sampling
@@ -199,6 +249,10 @@ public struct VolumeSamplerReference: Sendable {
                 } else {
                     let vL = gL.value ?? floor!, vH = gH.value ?? floor!
                     s.value = vL + (vH - vL) * w
+                    // Every gate with weight counts (an undetect gate on the floor has no confidence).
+                    let cL = w < 1 ? confidence(gL, entry: low) : nil, cH = w > 0 ? confidence(gH, entry: high) : nil
+                    s.confidence = GateConfidence.interpolated(cL?.value, cH?.value, weight: w)
+                    s.lowConfidence = (cL?.low ?? false) || (cH?.low ?? false)
                 }
                 return s
             }
@@ -213,8 +267,13 @@ public struct VolumeSamplerReference: Sendable {
 
     private func single(_ k: Int, _ p: VolumePolarPoint) -> VolumeSample {
         let g = gate(entry: k, slantRange: p.slantRange, pseudoAngle: p.pseudoAngle)
-        return VolumeSample(state: g.state, value: g.value, sweepIndex: table.entries[k].sweepIndex,
-                            upperSweepIndex: nil, weight: 0, entry: k, upperEntry: -1)
+        var s = VolumeSample(state: g.state, value: g.value, sweepIndex: table.entries[k].sweepIndex,
+                             upperSweepIndex: nil, weight: 0, entry: k, upperEntry: -1)
+        if let c = confidence(g, entry: k) {
+            s.confidence = c.value
+            s.lowConfidence = c.low
+        }
+        return s
     }
 
     private func state(_ s: VolumeSampleState) -> VolumeSample {
@@ -230,8 +289,11 @@ public struct VolumeSamplerReference: Sendable {
         guard pseudoFill, [.belowBeams, .aboveBeams, .outside].contains(s.state) else { return (s, false) }
         let gates = column(groundDistance: p.groundDistance, azimuth: p.azimuth)
         guard let g = s.state == .aboveBeams ? gates.last : gates.first else { return (s, false) }
-        return (VolumeSample(state: g.state, value: g.value, sweepIndex: g.sweepIndex, upperSweepIndex: nil, weight: 0,
-                             entry: g.entry, upperEntry: -1), true)
+        var filled = VolumeSample(state: g.state, value: g.value, sweepIndex: g.sweepIndex, upperSweepIndex: nil, weight: 0,
+                                  entry: g.entry, upperEntry: -1)
+        filled.confidence = g.confidence
+        filled.lowConfidence = g.lowConfidence
+        return (filled, true)
     }
 
     // MARK: Columns
@@ -248,11 +310,13 @@ public struct VolumeSamplerReference: Sendable {
                 guard let r = beamCentreRange(entry: k, groundDistance: s), e.covers(slantRange: r) else { continue }
                 let g = gate(entry: k, slantRange: r, pseudoAngle: p)
                 let elevation = radians(e.elevation)
+                let c = confidence(g, entry: k)
                 result.append(VolumeColumnGate(entry: k, sweepIndex: e.sweepIndex, slantRange: r, state: g.state,
                                                value: g.value,
                                                bottom: rayHeight(elevation: elevation - b, groundDistance: s),
                                                centre: rayHeight(elevation: elevation, groundDistance: s),
-                                               top: rayHeight(elevation: elevation + b, groundDistance: s)))
+                                               top: rayHeight(elevation: elevation + b, groundDistance: s),
+                                               confidence: c?.value, lowConfidence: c?.low ?? false))
                 break
             }
         }
@@ -271,7 +335,7 @@ public struct VolumeSamplerReference: Sendable {
             } else if g.top < h0 {
                 accumulator.add(state: .aboveBeams, value: nil, entry: g.entry)
             } else {
-                accumulator.add(state: g.state, value: g.value, entry: g.entry)
+                accumulator.add(state: g.state, value: g.value, entry: g.entry, confidence: g.confidence, low: g.lowConfidence)
             }
         }
         return accumulator.result(table: table)
@@ -368,7 +432,7 @@ public struct VolumeSamplerReference: Sendable {
             let sample = sample(self.point(groundDistance: polar.groundRange, azimuth: polar.azimuth,
                                            heightAboveAntenna: h - table.antennaHeight), mode: o.mode)
             let before = accumulator.entry, value = accumulator.value
-            accumulator.add(state: sample.state, value: sample.value, entry: sample.entry)
+            accumulator.add(sample)
             if accumulator.count > 0, accumulator.entry != before || accumulator.value != value { extreme = v }
         }
         let result = accumulator.result(table: table)
@@ -404,7 +468,8 @@ public struct VolumeSamplerReference: Sendable {
     }
 }
 
-/// Combines samples like the shaders' `VolumeAccumulator`.
+/// Combines samples like the shaders' `VolumeAccumulator`. Confidence: a maximum or minimum is the extreme's
+/// (only that gate is shown); a mean is the minimum over every value in it (`GateConfidence`).
 struct Accumulator {
     let op: VolumeOperator
     var value = 0.0
@@ -412,8 +477,16 @@ struct Accumulator {
     var count = 0
     var state = VolumeSampleState.outside
     var entry = -1
+    var confidence: Double?
+    var low = false
+    var leastConfidence: Double?
+    var anyLow = false
 
     init(op: VolumeOperator) { self.op = op }
+
+    mutating func add(_ s: VolumeSample) {
+        add(state: s.state, value: s.value, entry: s.entry, confidence: s.confidence, low: s.lowConfidence)
+    }
 
     static func priority(_ s: VolumeSampleState) -> Int {
         switch s {
@@ -427,12 +500,16 @@ struct Accumulator {
         }
     }
 
-    mutating func add(state s: VolumeSampleState, value v: Double?, entry k: Int) {
+    mutating func add(state s: VolumeSampleState, value v: Double?, entry k: Int, confidence c: Double? = nil, low: Bool = false) {
         if s == .value, let v {
             if count == 0 || (op == .min ? v < value : v > value) {
                 value = v
                 entry = k
+                confidence = c
+                self.low = low
             }
+            leastConfidence = GateConfidence.combined([(leastConfidence, 1), (c, 1)])
+            anyLow = anyLow || low
             sum += v
             count += 1
         } else if Self.priority(s) > Self.priority(state) {
@@ -446,9 +523,12 @@ struct Accumulator {
             s.state = state
             return s
         }
-        return VolumeSample(state: .value, value: op == .mean ? sum / Double(count) : value,
-                            sweepIndex: table.entries[entry].sweepIndex, upperSweepIndex: nil, weight: 0,
-                            entry: entry, upperEntry: -1)
+        var s = VolumeSample(state: .value, value: op == .mean ? sum / Double(count) : value,
+                             sweepIndex: table.entries[entry].sweepIndex, upperSweepIndex: nil, weight: 0,
+                             entry: entry, upperEntry: -1)
+        s.confidence = op == .mean ? leastConfidence : confidence
+        s.lowConfidence = op == .mean ? anyLow : low
+        return s
     }
 }
 

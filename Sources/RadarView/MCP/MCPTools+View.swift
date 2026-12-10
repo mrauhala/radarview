@@ -280,6 +280,7 @@ extension MCPToolbox {
             if let range = colourRangeJSON(i) { o["colour_range"] = range }
             if let d = model.derived[safe: i] {
                 o["title"] = .string([d.title, d.detail].filter { !$0.isEmpty }.joined(separator: " — "))
+                if model.lowConfidenceCandidates().contains(i) { o["low_confidence_dimmed"] = .bool(d.lowConfidenceDimmed) }
                 if let message = d.message { o["message"] = .string(message) }
                 if !d.tags.isEmpty { o["tags"] = .array(d.tags.map { .string($0.text) }) }
             }

@@ -311,6 +311,9 @@ extension MCPToolbox {
         options.quantity = Quantity((args.string("quantity") ?? "DBZH").uppercased())
         options.statistic = ColumnHistory.Statistic(rawValue: args.string("stat") ?? "max") ?? .max
         options.nominalAzimuths = args.string("azimuths") == "nominal"
+        // Low-confidence dimming (⌥⇧V) on: the samples say whether they rest on a low-confidence gate (the image dims them).
+        let dim = model.lowConfidenceDim(options.quantity)
+        options.confidence = dim.map { ($0.quantity, $0.below) }
         if [Quantity.dealiasedVelocity, .velocityFoldNumber, .dealiasingConfidence].contains(options.quantity) {
             try await waitForAnalysis(list.map(\.key), context: context, timeout: 900)
         }
@@ -361,6 +364,7 @@ extension MCPToolbox {
                     o["max_range_km"] = km(s.maximumGroundRange)
                 }
                 if let d = s.sameElevationAs { o["same_elevation_as_sweep"] = .int(d) }
+                if let low = s.lowConfidence { o["low_confidence"] = .bool(low) }
                 if (s.highPRF ?? 0) > 0, (s.lowPRF ?? 0) > 0, s.highPRF != s.lowPRF { o["dual_prf"] = true }
                 if let t = s.startTime { o["start"] = Self.iso(t) }
                 if let e = edge[ColumnEdgeKey(column: k, sweep: s.sweepIndex)] {
@@ -499,7 +503,7 @@ extension MCPToolbox {
         if args.bool("image") ?? false {
             let shown = columnIsotherms(columns, radar: radar, point: point)
             let drawn = model.environment.preferences.isotherms
-            let image = try timeHeightImage(columns, quantity: options.quantity, title: "\(radar) \(options.statistic.rawValue) \(options.quantity.name) within "
+            let image = try timeHeightImage(columns, quantity: options.quantity, dimStrength: dim?.strength, title: "\(radar) \(options.statistic.rawValue) \(options.quantity.name) within "
                                             + "\(Self.kilometresText(radius)) of \(point) (\(convention) azimuths)", groundRange: polar.distance,
                                             first: first, edge: Set(edge.keys), isotherms: drawn ? shown.lines : [],
                                             isothermCredit: drawn ? shown.credit : nil)
@@ -557,7 +561,7 @@ extension MCPToolbox {
 
     /// Time (x) against height (y): each sweep's beam (half-power width at the point) as a bar for its volume's
     /// time step, coloured by the value; grey for no echo.
-    func timeHeightImage(_ columns: [ColumnHistory.Column], quantity: Quantity, title: String, groundRange: Double,
+    func timeHeightImage(_ columns: [ColumnHistory.Column], quantity: Quantity, dimStrength: Double? = nil, title: String, groundRange: Double,
                          first: ColumnHistory.FirstEchoAloft?, edge: Set<ColumnEdgeKey> = [],
                          isotherms: [MCPIsothermLine] = [], isothermCredit: String? = nil) throws -> CGImage {
         // The isotherms' credit gets a footer line of its own.
@@ -600,7 +604,9 @@ extension MCPToolbox {
                                   height: max(2, y(upper) - y(lower) - 1))
                 if let f = first, f.time == c.time, abs(f.elevation - s.elevation) < 0.05 { firstRect = rect }
                 if let v = s.value {
-                    let col = scale.color(for: v)
+                    var col = scale.color(for: v)
+                    // A value resting on a low-confidence gate: towards the background, as in the views.
+                    if let dimStrength, s.lowConfidence == true { col = RGBA8.mix(col, MCPImaging.backgroundRGBA, dimStrength) }
                     ctx.setFillColor(CGColor(srgbRed: Double(col.r) / 255, green: Double(col.g) / 255, blue: Double(col.b) / 255, alpha: 1))
                 } else if s.gates > 0 {
                     ctx.setFillColor(CGColor(srgbRed: 0.25, green: 0.27, blue: 0.3, alpha: 1))
@@ -664,6 +670,9 @@ extension MCPToolbox {
         var foot = "Bands: each elevation's half-power beam at the point (km MSL), cut half-way to its neighbours; duplicate "
             + "elevations side by side with their gate length; grey: no echo. "
         if let f = first { foot += "White box: first echo aloft (\(ISOTime.string(f.time)))." }
+        if dimStrength != nil, columns.contains(where: { $0.sweeps.contains { $0.lowConfidence != nil } }) {
+            foot += " Dimmed: the value's gate has VCONF < 50 % (" + ViewerModel.lowConfidenceNote + ")."
+        }
         MCPImaging.draw(foot, at: CGPoint(x: left, y: 62 + creditLine), size: 12, bold: false, color: axis, maxWidth: Double(width) - left - 20, in: ctx)
         if let isothermCredit {
             MCPImaging.draw(isothermCredit, at: CGPoint(x: left, y: 62), size: 12, bold: false, color: axis, maxWidth: Double(width) - left - 20, in: ctx)

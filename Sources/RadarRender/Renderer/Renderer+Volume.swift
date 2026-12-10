@@ -113,7 +113,8 @@ final class VolumeContentEncoder: ViewportContentEncoder {
             return .composite(c, layer)
         }
         guard let layer = viewport.volumeLayers.first,
-              let s = context.volumeSamplers.sampler(layer.volume, quantity: layer.quantity, selection: viewport.content.sweepSelection)
+              let s = context.volumeSamplers.sampler(layer.volume, quantity: layer.quantity, selection: viewport.content.sweepSelection,
+                                                     dim: layer.dim)
         else { return nil }
         return .single(s)
     }

@@ -391,7 +391,10 @@ extension Renderer {
         guard rows > 0, columns > 0 else { return }
         let cellW = (50 * s).rounded(), cellH = (30 * s).rounded()
         let axisW = (54 * s).rounded(), headerH = (32 * s).rounded(), pad = (6 * s).rounded()
-        let width = axisW + Float(columns) * cellW + 2 * pad
+        // With dimming the second line of a value gate is its confidence (as the PPI: low ones dimmed).
+        let dimNote = loupe.dim.map { String(format: " · 2nd line: %@ %%, < %.0f dimmed", $0.quantity.name, $0.below) } ?? ""
+        let title = textCache.run("\(loupe.quantity.name) raw gates · rows: rays, columns: bins" + dimNote, atlas: labelAtlas)
+        let width = max(axisW + Float(columns) * cellW, title.width.rounded(.up)) + 2 * pad
         let height = headerH + Float(rows) * cellH + 2 * pad
         let clip = pass.clip
         let anchor = SIMD2(Float(loupe.anchor.x), Float(loupe.anchor.y))
@@ -411,7 +414,6 @@ extension Renderer {
         rects.append(RectInstance(rect: SIMD4(gridX - 1, gridY - 1, gridX + Float(columns) * cellW + 1, gridY + Float(rows) * cellH + 1),
                                   color: pass.theme.loupeGrid.floats))
         // Header: quantity, then bin ranges across.
-        let title = textCache.run("\(loupe.quantity.name) raw gates · rows: rays, columns: bins", atlas: labelAtlas)
         appendRun(title, origin: SIMD2(x0 + pad, y0 + pad + title.ascent), color: pass.theme.titleDetailText, halo: noHalo, to: &glyphs)
         for (c, range) in loupe.binRanges.enumerated() {
             guard let range, let bin = loupe.bins[c] else { continue }
@@ -438,13 +440,18 @@ extension Renderer {
                     rects.append(RectInstance(rect: inner, color: pass.theme.background.floats))
                     continue
                 }
-                let fill: RGBA8
+                var fill: RGBA8
                 let text: String
+                var second = String(cell.code)
                 switch cell.state {
                 case .value:
                     let v = cell.value ?? 0
                     fill = loupe.scale.color(for: v)
                     text = GateLoupe.format(v, quantity: loupe.quantity)
+                    if let dim = loupe.dim {
+                        second = cell.confidence.map { String(format: "c %.0f", $0) } ?? "c –"
+                        if cell.lowConfidence { fill = RGBA8.mix(fill, pass.theme.background, dim.strength) }
+                    }
                 case .undetect:
                     fill = pass.theme.undetect
                     text = "undet"
@@ -458,7 +465,7 @@ extension Renderer {
                 rects.append(RectInstance(rect: inner, color: fill.floats))
                 let ink: RGBA8 = ColorMath.lightness(fill) > 60 ? RGBA8(0, 0, 0) : RGBA8(255, 255, 255)
                 let valueRun = textCache.run(text, atlas: labelAtlas)
-                let codeRun = textCache.run(String(cell.code), atlas: labelAtlas)
+                let codeRun = textCache.run(second, atlas: labelAtlas)
                 let mid = cx0 + cellW / 2
                 appendRun(valueRun, origin: SIMD2((mid - valueRun.width / 2).rounded(), (cy0 + cellH * 0.48).rounded()),
                           color: ink, halo: noHalo, to: &glyphs)

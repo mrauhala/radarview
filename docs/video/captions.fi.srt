@@ -1,0 +1,303 @@
+1
+00:00:00,000 --> 00:00:03,560
+RadarView: macOS-ohjelma säätutkan
+tilavuuskeilausten tarkasteluun.
+
+2
+00:00:03,600 --> 00:00:07,960
+Tapaus: heikko trombi Tampereen lähellä
+16.8.2026 Kankaanpään tutkan näkemänä.
+
+3
+00:00:08,000 --> 00:00:14,360
+File ▸ Open Event… (⌘E): lähde, tutka
+tai paikka sekä alku ja loppu UTC-aikana.
+
+4
+00:00:14,400 --> 00:00:21,960
+fmi,fikan,2026-08-16T12:45Z,15:30 lataa 34
+keilausta Ilmatieteen laitoksen avoimesta datasta.
+
+5
+00:00:22,000 --> 00:00:29,160
+Alin keilaus, 0,3°: tutka, suure,
+korotuskulma ja UTC-aika otsikkorivillä.
+
+6
+00:00:29,200 --> 00:00:35,960
+⌥P: tiheämmät paikannimet. Lähdetietorivi
+kertoo aineiston ja kartan lähteet.
+
+7
+00:00:36,000 --> 00:00:41,860
+← → siirtää yhden keilauksen (5 min);
+välilyönti toistaa animaation.
+
+8
+00:00:41,900 --> 00:00:49,960
+Klo 13.15–13.45 UTC: Tottijärven eteläpuolelle
+kasvaa uusia soluja Tampereen lounaispuolella.
+
+9
+00:00:50,000 --> 00:00:57,660
+Yksi näppäin suuretta kohti: T TH, Z
+DBZH, D ZDR, C RHOHV, K KDP, H HCLASS.
+
+10
+00:00:57,700 --> 00:01:05,960
+Jokaisessa keilauksessa on täysi
+kaksoispolarisaatio; ↑ ↓ vaihtaa korotuskulmaa.
+
+11
+00:01:06,000 --> 00:01:12,460
+⌘2 Dual-pol 2 × 2: heijastuvuus, säteisnopeus,
+ZDR ja RHOHV yhdessä liikkuvina.
+
+12
+00:01:12,500 --> 00:01:19,960
+Negatiivinen ZDR voimakkaimpien ytimien takana:
+C-kaistan differentiaalinen vaimeneminen.
+
+13
+00:01:20,000 --> 00:01:29,960
+⌘3 Quality control: TH ennen suodatusta,
+DBZH sen jälkeen; viivoitus = ei dataa.
+
+14
+00:01:30,000 --> 00:01:37,660
+Napsautus kiinnittää kursorin Tahmelaan,
+josta trombi kuvattiin (61,497 N, 23,725 E).
+
+15
+00:01:37,700 --> 00:01:45,960
+⌥O lisää havaitsijan: näkösuunnat 215°, 229°
+ja 248° sekä etäisyysrenkaat 10, 20 ja 30 km.
+
+16
+00:01:46,000 --> 00:01:52,360
+V: laskostumiskorjattu säteisnopeus (VRADDH), jonka
+RadarView laskee; tiedostoissa on vain raaka VRADH.
+
+17
+00:01:52,400 --> 00:01:57,660
+Alimpien keilausten Nyquistin nopeus on
+7,6 m/s; väriasteikko mukautuu ±8 m/s:iin.
+
+18
+00:01:57,700 --> 00:02:03,960
+Merkki arvioi korjauksen: FAIR – matala NI, ei
+korkean NI:n vertailua, edellinen keilaus käytetty.
+
+19
+00:02:04,000 --> 00:02:11,960
+⇧V: raaka VRADH, laskostunut yli ±7,6 m/s:n.
+Uudelleen ⇧V: takaisin korjattuun.
+
+20
+00:02:12,000 --> 00:02:18,960
+⌥⇧V himmentää mittausportit, joiden
+korjauksen luotettavuus (VCONF) on alle 50 %.
+
+21
+00:02:19,000 --> 00:02:25,960
+⌥⇧D: korjauksen tiedot keilauksittain: Nyquistin
+nopeus, arvosana, luotettavuus.
+
+22
+00:02:26,000 --> 00:02:32,360
+Klo 13.40. ⇧R ja napsautus lähestyvän ja loittonevan
+väliin: ääriarvot haetaan 4 km:n säteeltä.
+
+23
+00:02:32,400 --> 00:02:39,160
+CONVERGENT eli ei pyörimistä: ΔV 15,4 m/s 6,1 km:n
+matkalla, keilan keskikohta 0,87 km merenpinnasta.
+
+24
+00:02:39,200 --> 00:02:43,960
+Loittoneva +8,3 m/s on korjattu
+kerran, ja sen luotettavuus on 50 %.
+
+25
+00:02:44,000 --> 00:02:50,960
+⌥ pohjassa: suurennuslasi näyttää mittausportit;
+himmennettäessä toinen rivi on luotettavuus (c 50).
+
+26
+00:02:51,000 --> 00:02:57,960
+Konvergenssi nojaa yhteen korjattuun porttiin (50 %):
+tarkista raaka nopeus ja viereiset keilaukset.
+
+27
+00:02:58,000 --> 00:03:05,060
+⇧E: ympäristö. ERA5-profiili tutkalla keilauksen
+hetkellä ja Jokioisten klo 12 UTC luotaus.
+
+28
+00:03:05,100 --> 00:03:11,960
+Nollaraja 2,78 km, −20 °C 5,74 km; tuuliväänne
+0–6 km 4,5 m/s (luotaus 9,4); CAPE 1240 J/kg.
+
+29
+00:03:12,000 --> 00:03:17,860
+⌘5 ja X: vedä poikkileikkaus Tahmelasta
+229°:n näkösuuntaa pitkin, 30 km.
+
+30
+00:03:17,900 --> 00:03:21,860
+⌥I lisää ERA5:n 0, −10
+ja −20 °C:n isotermit.
+
+31
+00:03:21,900 --> 00:03:29,960
+Klo 13.25: 45–55 dBZ alimmasta keilasta noin
+5,5 km:iin 21–27 km:n päässä; keilojen välit tyhjinä.
+
+32
+00:03:30,000 --> 00:03:35,560
+⌘4 Interrogation: PPI, CAPPI 2 km:ssä,
+poikkileikkaus ja pylvään maksimi.
+
+33
+00:03:35,600 --> 00:03:40,460
+⌘6 MPR: länsi–itä- ja
+etelä–pohjoisleikkaus seuraavat kursoria.
+
+34
+00:03:40,500 --> 00:03:43,960
+⌘7 lisää 3D-näkymän; ⌘9 vaatii kaksi tutkaa.
+
+35
+00:03:44,000 --> 00:03:52,760
+⌘8 3D. ⌥F rajaa 60 × 60 km:n laatikon kursorin
+ympäriltä; U vaihtaa esiasetukseen Shell + cores.
+
+36
+00:03:52,800 --> 00:03:57,960
+Vedä kääntääksesi: linjan
+30, 45 ja 55 dBZ:n kuoret.
+
+37
+00:03:58,000 --> 00:04:07,960
+⌥V värittää pinnat ZDR:n mukaan: ytimien
+alaosassa 1–4 dB, ylempänä jäässä lähes 0 dB.
+
+38
+00:04:08,000 --> 00:04:14,960
+D ja U: Columns-esiasetus, ZDR:n 1 ja 2 dB:n
+pinnat nollarajan yläpuolella (2,78 km, ERA5).
+
+39
+00:04:15,000 --> 00:04:21,960
+Pylväät ovat heikkoja, noin 4–5 km:iin. 70 km:n
+päässä 2,9–3,5 km:n kerros jää mittaamatta.
+
+40
+00:04:22,000 --> 00:04:27,460
+⇧C: 35 dBZ:n solut ääriviivoineen ja
+reitteineen. ⌥⇧C: solutaulukko ja kehityskäyrät.
+
+41
+00:04:27,500 --> 00:04:33,860
+Klo 13.30, taulukon ensimmäinen solu Suodenniemen
+lähellä: 65 dBZ, POH 100 %, HHI 11,0, MESH 40 mm.
+
+42
+00:04:33,900 --> 00:04:39,960
+POH, HHI ja MESH käyttävät ERA5:n 0 °C:n ja
+−20 °C:n korkeuksia. HHI:n päällä näkyy FMI:n THI.
+
+43
+00:04:40,000 --> 00:04:49,960
+⇧L seuraa valittua solua. Kehityskäyrissä vain
+kaikille keilauksille yhteiset korotuskulmat.
+
+44
+00:04:50,000 --> 00:04:55,660
+⇧H: VAD-tuuliprofiili, hodografi ja
+aika–korkeus-tuuliviirit nopeuskeilauksista.
+
+45
+00:04:55,700 --> 00:05:01,960
+Heikko tuuli: keskituuli 186°:sta 1,2 m/s,
+joten myrskyyn suhteutettu nopeus ei juuri eroa.
+
+46
+00:05:02,000 --> 00:05:09,260
+⌥L: salamahavainnot ±2,5 min keilauksen ajasta.
+Värit iän mukaan: View ▸ Lightning ▸ Colour by Age.
+
+47
+00:05:09,300 --> 00:05:15,960
+Klo 13.40, salamoinnin huippu linjan lähellä:
+näkymässä 11 maasalamaa ja 91 pilvisalamaa.
+
+48
+00:05:16,000 --> 00:05:23,260
+NEXRAD Level II -tiedostot avautuvat samoin:
+File ▸ Open… (⌘O) tai vetämällä.
+
+49
+00:05:23,300 --> 00:05:29,960
+KTLX 20.5.2013 klo 20.08 UTC:
+koukkukaiku Mooren länsilounaispuolella.
+
+50
+00:05:30,000 --> 00:05:38,060
+⌘2 klo 20.08: koukun kärjessä 69 dBZ, ZDR
+0,7 dB, RHOHV 0,5: tornadon roskasignaali.
+
+51
+00:05:38,100 --> 00:05:43,960
+Klo 20.12: matalan RHOHV:n alue
+on siirtynyt itään kohti Moorea.
+
+52
+00:05:44,000 --> 00:05:53,960
+C ja ⌥: RHOHV portti portilta,
+roskien kohdalla noin 0,2–0,85.
+
+53
+00:05:54,000 --> 00:06:00,660
+V ja ⇧R klo 20.08: syklonaalinen nopeuspari, Vrot
+40,1 m/s 0,97 km:n matkalla, keila 0,66 km:ssä.
+
+54
+00:06:00,700 --> 00:06:06,360
+Lähestyvä −56,7 m/s on korjattu kerran;
+luotettavuus on 45 %, ja työkalu varoittaa.
+
+55
+00:06:06,400 --> 00:06:11,960
+⇧V, raaka nopeus: lähestyvä portti on
+laskostunut, ja Vrot putoaa 26,0 m/s:iin.
+
+56
+00:06:12,000 --> 00:06:19,960
+S: myrskyyn suhteutettu säteisnopeus, tässä
+VAD-keskituulella (218°:sta 19,7 m/s).
+
+57
+00:06:20,000 --> 00:06:29,260
+Kuopio 28.6.2009. Taulukon ensimmäisen solun HHI:
+9,2 klo 14.35, 11,3 klo 14.40, 11,6 klo 14.45.
+
+58
+00:06:29,300 --> 00:06:38,260
+HHI ≥ 10 kuudessa keilauksessa klo 14.40–15.05
+(25–30 min), HHI ≥ 8 klo 14.20–15.25.
+
+59
+00:06:38,300 --> 00:06:47,960
+Ilmatieteen laitos pyysi raehavaintoja, kun HHI
+oli 8–10 vartin ajan: ehto täyttyy tässä selvästi.
+
+60
+00:06:48,000 --> 00:06:53,060
+⌘? näyttää kaikki näppäimet ja eleet.
+Käyttöohje on hakemistossa docs/manual.
+
+61
+00:06:53,100 --> 00:06:57,960
+RadarView tukee asiantuntijan
+harkintaa; se ei ole varoitustuote.

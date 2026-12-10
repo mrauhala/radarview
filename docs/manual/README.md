@@ -45,8 +45,9 @@ If you are new to RadarView, read chapter 1, then chapter 3, then the case in ch
 
 ## About the images
 
-All 49 images were rendered offscreen with `RadarView --render-png` from a build of 9 December 2026. They are
-not screenshots of the window. The commands are in [img/COMMANDS.md](img/COMMANDS.md).
+All 56 images were rendered offscreen with `RadarView --render-png`: 31 from a build of 10 December 2026 (new or
+re-rendered that day) and 25 from a build of 9 December 2026. They are not screenshots of the window. The
+commands, and which build made each image, are in [img/COMMANDS.md](img/COMMANDS.md).
 
 ## Data credits
 

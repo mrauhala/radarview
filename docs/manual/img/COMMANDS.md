@@ -5,7 +5,9 @@ window, and none was edited afterwards. This file lists the exact command for ea
 
 - Run the commands from the repository root with a release build of RadarView
   (`swift build -c release --product RadarView`). Replace `RadarView` with the path to your binary.
-- The images were made with builds from 9 December 2026; a current build gives the current labels.
+- The images were made with builds from 9 and 10 December 2026. The commands marked "build of 10 December" in the
+  table were run, or re-run, with the build of 10 December 2026, together with the panel images they write (31
+  images); the other 25 images come from 9 December. A current build gives the current labels.
 - `Fixtures/…` paths are the repository's test data. Paths under `~/Library/Caches/RadarView/volumes/` are
   public FMI data that RadarView downloads when the event is opened once (**File ▸ Open Event…**, or
   `RadarView --fetch fmi fikan 202608161245 202608161530 DIR` to download into a directory of your choice).
@@ -13,41 +15,53 @@ window, and none was edited afterwards. This file lists the exact command for ea
 - `06-isotherms-section` fetches the environment (`--environment`): ERA5 for 28 June 2009 14 and 15 UTC from
   Google's public ARCO-ERA5 store (about 55 MB and 25 s per hour, anonymous) and the Jyvaskyla Airport sounding
   from IGRA v2, both kept in `~/Library/Caches/RadarView/environment/` and read from there afterwards.
+  `06-poh-reliability` fetches the same hours; `06-mesh` fetches ERA5 for 20 May 2013 20 and 21 UTC.
 - Four panel images come from options of another command, not from a command of their own:
   `06-dealias-panel.png` (from `06-vconf`), `06-cell-panel.png` (from `06-cells`),
   `06-environment-panel.png` (from `06-isotherms-section`) and `11c-ahti-cell-panel.png` (from `11c-ahti-cells`).
+- Two maps come from `--hail-maps DIR`, which writes several maps named after the radar and the volume time:
+  `06-poh-reliability.png` is `DIR/fikuo_200906281455_poh.png` and `06-mesh.png` is
+  `DIR/ktlx_201305202008_mesh.png`, each copied unchanged. The main view of those commands, `hail-main.png`, and
+  the other maps are by-products and are not used.
+- `--analysis dim` turns on low-confidence dimming (**⌥⇧V** in the window) for `03-loupe-confidence`,
+  `05-3d-dim` and `06-dim-section`.
 
 | Image | Notes |
 |---|---|
 | [01-first-ppi](#01-first-ppi) |  |
-| [01-first-velocity](#01-first-velocity) |  |
+| [01-first-velocity](#01-first-velocity) | build of 10 December |
 | [02-open-event-oulu](#02-open-event-oulu) |  |
 | [03-interrogation](#03-interrogation) |  |
 | [03-loupe](#03-loupe) |  |
+| [03-loupe-confidence](#03-loupe-confidence) | build of 10 December; `--analysis dim` |
 | [03-mpr](#03-mpr) |  |
 | [03-ppi-section](#03-ppi-section) |  |
 | [03-section-interpolated](#03-section-interpolated) |  |
-| [04-conventional](#04-conventional) |  |
-| [04-dualpol](#04-dualpol) |  |
+| [04-conventional](#04-conventional) | build of 10 December |
+| [04-dualpol](#04-dualpol) | build of 10 December |
 | [04-quality-control](#04-quality-control) |  |
-| [04-raw-vs-dealiased](#04-raw-vs-dealiased) |  |
-| [05-3d-clip](#05-3d-clip) |  |
-| [05-3d-cores](#05-3d-cores) |  |
-| [05-3d-mip](#05-3d-mip) |  |
+| [04-raw-vs-dealiased](#04-raw-vs-dealiased) | build of 10 December |
+| [05-3d-clip](#05-3d-clip) | build of 10 December |
+| [05-3d-cores](#05-3d-cores) | build of 10 December |
+| [05-3d-dim](#05-3d-dim) | build of 10 December; `--analysis dim` |
+| [05-3d-mip](#05-3d-mip) | build of 10 December |
 | [05-3d-quad](#05-3d-quad) |  |
-| [05-3d-shell](#05-3d-shell) |  |
-| [05-3d-zdr-columns](#05-3d-zdr-columns) |  |
-| [05-3d-zdr-fusion](#05-3d-zdr-fusion) |  |
+| [05-3d-shell](#05-3d-shell) | build of 10 December |
+| [05-3d-zdr-columns](#05-3d-zdr-columns) | build of 10 December |
+| [05-3d-zdr-fusion](#05-3d-zdr-fusion) | build of 10 December |
 | [06-ashr](#06-ashr) |  |
-| [06-caliper](#06-caliper) |  |
-| [06-cells](#06-cells) | also writes `06-cell-panel.png` (`--cell-panel`) |
+| [06-caliper](#06-caliper) | build of 10 December |
+| [06-cells](#06-cells) | build of 10 December; also writes `06-cell-panel.png` (`--cell-panel`) |
+| [06-dim-section](#06-dim-section) | build of 10 December; `--analysis dim` |
 | [06-echotop](#06-echotop) |  |
-| [06-isotherms-section](#06-isotherms-section) | also writes `06-environment-panel.png` (`--environment-panel`); fetches the environment (`--environment`) |
+| [06-isotherms-section](#06-isotherms-section) | build of 10 December; also writes `06-environment-panel.png` (`--environment-panel`); fetches the environment (`--environment`) |
+| [06-mesh](#06-mesh) | build of 10 December; a map from `--hail-maps`, copied; fetches the environment (`--environment`) |
+| [06-poh-reliability](#06-poh-reliability) | build of 10 December; a map from `--hail-maps`, copied; fetches the environment (`--environment`) |
 | [06-qvp-panel](#06-qvp-panel) | the main view, `main-view.png`, is a by-product and is not used |
-| [06-srv](#06-srv) |  |
+| [06-srv](#06-srv) | build of 10 December |
 | [06-vad-panel](#06-vad-panel) | the main view, `main-view.png`, is a by-product and is not used |
-| [06-vconf](#06-vconf) | also writes `06-dealias-panel.png` (`--dealias-panel`) |
-| [06-vfold](#06-vfold) |  |
+| [06-vconf](#06-vconf) | build of 10 December; also writes `06-dealias-panel.png` (`--dealias-panel`) |
+| [06-vfold](#06-vfold) | build of 10 December |
 | [06-vil](#06-vil) |  |
 | [07-diag-beam](#07-diag-beam) |  |
 | [07-diag-source](#07-diag-source) |  |
@@ -55,15 +69,15 @@ window, and none was edited afterwards. This file lists the exact command for ea
 | [07-multi-radar](#07-multi-radar) |  |
 | [08-lightning](#08-lightning) |  |
 | [11a-composite-difference](#11a-composite-difference) |  |
-| [11a-velocity-section](#11a-velocity-section) |  |
-| [11b-convergent-caliper](#11b-convergent-caliper) |  |
+| [11a-velocity-section](#11a-velocity-section) | build of 10 December |
+| [11b-convergent-caliper](#11b-convergent-caliper) | build of 10 December |
 | [11b-core-aloft](#11b-core-aloft) |  |
-| [11c-ahti-caliper](#11c-ahti-caliper) |  |
-| [11c-ahti-cells](#11c-ahti-cells) | also writes `11c-ahti-cell-panel.png` (`--cell-panel`) |
-| [11d-convergence-caliper](#11d-convergence-caliper) |  |
+| [11c-ahti-caliper](#11c-ahti-caliper) | build of 10 December |
+| [11c-ahti-cells](#11c-ahti-cells) | build of 10 December; also writes `11c-ahti-cell-panel.png` (`--cell-panel`) |
+| [11d-convergence-caliper](#11d-convergence-caliper) | build of 10 December |
 | [11d-section-1315](#11d-section-1315) |  |
 | [11d-section-1325](#11d-section-1325) |  |
-| [11d-velocity-observer](#11d-velocity-observer) |  |
+| [11d-velocity-observer](#11d-velocity-observer) | build of 10 December |
 | [11e-ktlx-hook](#11e-ktlx-hook) |  |
 | [11e-ktlx-range-folding](#11e-ktlx-range-folding) |  |
 
@@ -101,6 +115,14 @@ RadarView --render-png docs/manual/img/03-interrogation.png --size 1440x990 --sc
 ```sh
 RadarView --render-png docs/manual/img/03-loupe.png --size 1400x1000 --zoom 30 --centre 64.80,27.30 --cursor \
   64.80,27.30 --loupe Fixtures/fmi-convective/202106221400_fiuta_PVOL.h5
+```
+
+## 03-loupe-confidence
+
+```sh
+RadarView --render-png docs/manual/img/03-loupe-confidence.png --size 1400x1000 --quantity VRADDH --zoom 12 \
+  --centre 35.3126,-97.5726 --cursor 35.3126,-97.5726 --loupe --analysis dim \
+  Fixtures/nexrad/KTLX20130520_200356_V06.gz Fixtures/nexrad/KTLX20130520_200811_V06.gz
 ```
 
 ## 03-mpr
@@ -170,6 +192,14 @@ RadarView --render-png docs/manual/img/05-3d-clip.png --size 1600x1100 --layout 
 RadarView --render-png docs/manual/img/05-3d-cores.png --size 1600x1100 --layout 8 --3d-region \
   63.34,27.33,18,14 --3d-preset cores --3d-camera 200,22,85 \
   Fixtures/fmi-supercell-2009/200906281455_fikuo_PVOL.h5
+```
+
+## 05-3d-dim
+
+```sh
+RadarView --render-png docs/manual/img/05-3d-dim.png --size 1600x1100 --layout 8 --quantity VRADDH --3d-region \
+  65.10,26.98,20,10 --3d-clip 130,0 --3d-camera 310,15,110 --analysis dim \
+  Fixtures/fmi-convective/202106221400_fiuta_PVOL.h5
 ```
 
 ## 05-3d-mip
@@ -242,6 +272,14 @@ RadarView --render-png docs/manual/img/06-cells.png --size 1600x1100 --zoom 120 
   Fixtures/fmi-supercell-2009/200906281455_fikuo_PVOL.h5
 ```
 
+## 06-dim-section
+
+```sh
+RadarView --render-png docs/manual/img/06-dim-section.png --size 1600x1000 --scale 1.25 --layout 5 --quantity \
+  VRADDH --volume-quantity VRADDH --mode nearest --zoom 200 --centre 65.05,27.1 --section-azimuth 40,110 \
+  --section-top 10 --analysis dim Fixtures/fmi-convective/202106221400_fiuta_PVOL.h5
+```
+
 ## 06-echotop
 
 ```sh
@@ -260,6 +298,35 @@ RadarView --render-png docs/manual/img/06-isotherms-section.png --size 1600x1000
   --zoom 50 --centre 63.32,27.36 --section 63.18,27.36:63.46,27.36 --section-top 12 --environment --isotherms \
   --environment-panel docs/manual/img/06-environment-panel.png \
   Fixtures/fmi-supercell-2009/200906281455_fikuo_PVOL.h5 Fixtures/fmi-supercell-2009/200906281500_fikuo_PVOL.h5
+```
+
+## 06-mesh
+
+`--hail-maps` writes the maps of the last volume into `hail-maps/`; the MESH map is copied unchanged.
+`hail-main.png` and the other maps are by-products and are not used. `--environment` fetches ERA5 unless it is
+cached.
+
+```sh
+RadarView --render-png hail-main.png --size 1600x1100 --environment --cells 35 --hail-maps hail-maps \
+  Fixtures/nexrad/KTLX20130520_200356_V06.gz Fixtures/nexrad/KTLX20130520_200811_V06.gz
+cp hail-maps/ktlx_201305202008_mesh.png docs/manual/img/06-mesh.png
+```
+
+## 06-poh-reliability
+
+`--hail-maps` writes the maps of the last volume (14:55) into `hail-maps/`; the POH map, dimmed where its
+reliability is below 0.5, is copied unchanged. `hail-main.png` and the other maps are by-products and are not
+used. `--environment` fetches ERA5 and the nearest soundings unless they are cached.
+
+```sh
+RadarView --render-png hail-main.png --size 1600x1100 --environment --cells 35 --hail-maps hail-maps \
+  Fixtures/fmi-supercell-2009/200906281430_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281435_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281440_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281445_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281450_fikuo_PVOL.h5 \
+  Fixtures/fmi-supercell-2009/200906281455_fikuo_PVOL.h5
+cp hail-maps/fikuo_200906281455_poh.png docs/manual/img/06-poh-reliability.png
 ```
 
 ## 06-qvp-panel

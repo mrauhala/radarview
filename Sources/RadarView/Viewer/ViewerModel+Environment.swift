@@ -69,6 +69,11 @@ extension ViewerModel {
                 freezing.sounding = FreezingLevelCandidate(origin: .sounding, height: f.value, label: Self.soundingLabel(sounding),
                                                            reliability: f.reliability, typicalError: f.typicalError,
                                                            caveat: Self.soundingOffset(sounding))
+                if let m20 = d.isotherm20 {
+                    freezing.minus20Sounding = FreezingLevelCandidate(origin: .sounding, height: m20.value, label: Self.soundingLabel(sounding),
+                                                                      reliability: m20.reliability, typicalError: m20.typicalError,
+                                                                      caveat: Self.soundingOffset(sounding))
+                }
             }
             if let e = data.environment(at: v.time) {
                 let d = e.diagnostics
@@ -84,6 +89,11 @@ extension ViewerModel {
                     freezing.model = .model(f, label: data.label + " " + ModelMotions.hhmm(v.time) + "Z", atSite: e.isotherms.surfaces[0] == nil)
                 }
                 freezing.field = e.isotherms.surfaces[0]
+                if let m20 = d.isotherm20 {
+                    freezing.minus20Model = .model(m20, label: data.label + " " + ModelMotions.hhmm(v.time) + "Z",
+                                                   atSite: e.isotherms.surfaces[-20] == nil)
+                }
+                freezing.minus20Field = e.isotherms.surfaces[-20]
             } else {
                 analysis.environment[v.key] = nil
             }
@@ -226,9 +236,12 @@ extension ViewerModel {
             let v = volumes.first { $0.key == key }
             let reach = v?.volume.sweeps.map(\.maxRange).max() ?? 250_000
             if let x = field.extremes(around: v.map { LatLon($0.volume.site) }, radius: reach) {
-                lines.append(String(format: "cells take the model's 0 °C surface at their centroid (%.2f–%.2f km MSL within the radar's reach)",
+                lines.append(String(format: "POH takes the model's 0 °C surface at each column (%.2f–%.2f km MSL within the radar's reach)",
                                     x.low.height / 1000, x.high.height / 1000))
             }
+        }
+        if let m = analysis.minus20(key) {
+            lines.append("−20 °C level for MESH/POSH " + m.candidate.text + (m.field != nil ? "; per column from the model's surface" : ""))
         }
         for c in choice.crossChecks {
             lines.append(String(format: "cross-check: %@ (%+.2f km)", c.candidate.text, c.difference / 1000))
@@ -300,10 +313,25 @@ extension ViewerModel {
         return [Self.environmentCredit(data)]
     }
 
-    /// The short credit of an environment source: ERA5's licence wording, the others' attribution.
+    /// The short credit of an environment source: ERA5's licence wording, the others' attribution. ERA5's notice
+    /// carries the year the image is made (the licence's "[Year]"), so the fields' own date goes first: on an old
+    /// case the notice's year is not mistaken for the data's.
     static func environmentCredit(_ data: EnvironmentData) -> String {
-        data.sourceID == ERA5Source.sourceID ? "Isotherms: " + ERA5Source.licenceNotice + " (ERA5, CC BY 4.0)"
-            : "Isotherms: " + data.attribution
+        guard data.sourceID == ERA5Source.sourceID else { return "Isotherms: " + data.attribution }
+        let times = data.hourly.map(\.validTime).sorted()
+        guard let first = times.first, let last = times.last else { return "Isotherms: ERA5 (CC BY 4.0); " + ERA5Source.licenceNotice }
+        let day = DateFormatter(), hour = DateFormatter()
+        for f in [day, hour] {
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(identifier: "UTC")
+        }
+        day.dateFormat = "yyyy-MM-dd HH"
+        hour.dateFormat = "HH"
+        let sameDay = Calendar(identifier: .gregorian).dateComponents(in: TimeZone(identifier: "UTC")!, from: first).day
+            == Calendar(identifier: .gregorian).dateComponents(in: TimeZone(identifier: "UTC")!, from: last).day
+        let span = first == last ? day.string(from: first)
+            : day.string(from: first) + "–" + (sameDay && last.timeIntervalSince(first) < 86_400 ? hour : day).string(from: last)
+        return "Isotherms: ERA5 " + span + " UTC (CC BY 4.0); " + ERA5Source.licenceNotice
     }
 
     // MARK: Prompt and status

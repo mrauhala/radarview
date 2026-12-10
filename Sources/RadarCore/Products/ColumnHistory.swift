@@ -37,6 +37,10 @@ public enum ColumnHistory {
         /// Ray i centred at (i + ½) · 360° / rays, as scripts that ignore ODIM `startazA`/`stopazA` assume, instead
         /// of the sweep's measured azimuths. For comparing with such scripts; the measured azimuths are right.
         public var nominalAzimuths = false
+        /// Low-confidence gates: those whose `quantity` on the same sweep is below `below` (VCONF < 50 under VRADDH).
+        /// `SweepSample.lowConfidence` then says whether the statistic rests on one: the maximum on its own gate, the
+        /// 90th percentile on the one or two gates it is interpolated from (the least reliable of them counts).
+        public var confidence: (quantity: Quantity, below: Double)? = nil
         public init() {}
     }
 
@@ -67,6 +71,9 @@ public enum ColumnHistory {
         public var heightRange: ClosedRange<Double>?
         /// An earlier sweep of this volume at the same elevation (±0.1°), if any.
         public var sameElevationAs: Int?
+        /// With `Options.confidence` and that quantity on the sweep: whether `value` rests on a low-confidence gate
+        /// (nil: not asked, or no confidence on this sweep).
+        public var lowConfidence: Bool? = nil
     }
 
     /// Samples of every PPI sweep carrying `options.quantity` (elevation order), within `radius` (m) of `centre`.
@@ -113,7 +120,18 @@ public enum ColumnHistory {
             }
             // Rays within the circle's angular half-width (all of them when the radar is inside or near it).
             let halfWidth = d > radius ? asin(min(1, radius / d)) * 180 / .pi + geometry.typicalRayWidth : 180
+            // The companion plane (same layout) and its threshold as a code: codes below it, sentinels aside, are low.
+            var companion: (plane: PlaneBuffer, below: Double, encoding: MomentEncoding)?
+            if let c = options.confidence, let m = sweep.moments[c.quantity], m.plane.rays == moment.plane.rays,
+               m.plane.bins == moment.plane.bins {
+                companion = (m.plane, c.below, m.encoding)
+            }
+            func isLow(_ ray: Int, _ bin: Int) -> Bool {
+                guard let companion, let v = companion.encoding.value(companion.plane[ray, bin]) else { return false }
+                return v < companion.below
+            }
             var values: [Double] = []
+            var lows: [Bool] = []
             var best: (value: Double, ray: Int, bin: Int)?
             var lowest = Double.infinity, highest = -Double.infinity
             for ray in 0..<rays {
@@ -139,6 +157,7 @@ public enum ColumnHistory {
                         continue
                     }
                     values.append(v)
+                    if companion != nil { lows.append(isLow(ray, bin)) }
                     if v > (best?.value ?? -.infinity) { best = (v, ray, bin) }
                 }
             }
@@ -155,9 +174,24 @@ public enum ColumnHistory {
                 sample.maximumHeight = options.beam.heightAboveAntenna(range: r, elevation: er) + volume.site.height
                 sample.maximumLocation = site.destination(azimuth: az, distance: g)
                 switch options.statistic {
-                case .max: sample.value = best.value
-                case .p90: sample.value = percentile(values, 0.9)
+                case .max:
+                    sample.value = best.value
+                    if companion != nil { sample.lowConfidence = isLow(best.ray, best.bin) }
+                case .p90:
+                    sample.value = percentile(values, 0.9)
+                    if companion != nil {
+                        // The order statistics the percentile is made of (ties: any of the tied gates may be it,
+                        // so a low one among them counts).
+                        let order = values.indices.sorted { values[$0] < values[$1] }
+                        let x = 0.9 * Double(order.count - 1)
+                        let i = Int(x.rounded(.down)), f = x - Double(i)
+                        var used = [values[order[i]]]
+                        if f > 0, i + 1 < order.count { used.append(values[order[i + 1]]) }
+                        sample.lowConfidence = values.indices.contains { used.contains(values[$0]) && lows[$0] }
+                    }
                 }
+            } else if companion != nil {
+                sample.lowConfidence = false
             }
             result.append(sample)
         }

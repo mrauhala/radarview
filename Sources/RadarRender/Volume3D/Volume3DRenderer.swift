@@ -35,6 +35,8 @@ struct MarchInput {
     var maskThreshold = 0.0
     /// 0 image; 1 raw values; 2 ray intervals (tests, with `encodeDebugMarch`).
     var debug: Int32 = 0
+    /// What low-confidence colours are mixed towards (the background); the strengths are the bricks'.
+    var dimColour = SIMD4<Float>(0, 0, 0, 1)
 }
 
 /// Pipelines of the 3D view and the ray-march pass (shared by the content encoder, offscreen tools and tests).
@@ -135,7 +137,10 @@ final class Volume3DRenderer {
             macroDims: SIMD4(Float(m.x), Float(m.y), Float(m.z), Float(i.maxSteps)),
             light: SIMD4(SIMD3<Float>(light), 0.3),
             mask: i.mask.map { SIMD4(Float(i.maskThreshold), Float($0.coding.lo), Float($0.coding.step), 1) } ?? .zero,
-            debug: SIMD4(i.debug, 0, 0, 0))
+            debug: SIMD4(i.debug, 0, 0, 0),
+            dim: SIMD4(i.brick.lowConfidence != nil ? i.brick.dimStrength : 0,
+                       i.fusionKind == 1 && i.fusion?.lowConfidence != nil ? (i.fusion?.dimStrength ?? 0) : 0, 0, 0),
+            dimColour: i.dimColour)
     }
 
     /// Visibility of the macro cells for the input's mode and transfer function (skipped when unchanged).
@@ -214,6 +219,9 @@ final class Volume3DRenderer {
         encoder.setFragmentTexture(i.fusion?.texture ?? i.brick.texture, index: 3)
         encoder.setFragmentTexture(i.brick.macro, index: 4)
         encoder.setFragmentTexture(i.mask?.texture ?? i.brick.texture, index: 5)
+        // Low-confidence bricks (placeholders are never read: their strengths are 0).
+        encoder.setFragmentTexture(i.brick.lowConfidence ?? i.brick.texture, index: 6)
+        encoder.setFragmentTexture(i.fusion?.lowConfidence ?? i.brick.texture, index: 7)
     }
 
     /// Colour and depth targets of a 3D image.

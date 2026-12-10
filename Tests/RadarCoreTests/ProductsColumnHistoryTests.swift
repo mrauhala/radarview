@@ -145,4 +145,43 @@ struct ColumnHistoryTests {
         #expect(ColumnHistory.firstEchoAloft(edge, threshold: 30) == nil)
         #expect(ColumnHistory.firstEchoAloft(edge, threshold: 30, minimumContrast: 0) != nil)
     }
+
+    /// With a confidence companion (VCONF under VRADDH, as the views dim): the maximum rests on its own gate, the
+    /// 90th percentile on the gates it is interpolated from. Velocity 10 m/s everywhere in the column except one
+    /// 20 m/s gate; that gate's confidence decides the maximum.
+    @Test(arguments: [30.0, 90.0])
+    func samplesSayWhetherTheyRestOnALowConfidenceGate(peakConfidence: Double) throws {
+        let vconf = Quantity("VCONF")
+        let peak = Synthetic.xy(10.5, 60_250, 0.5)
+        func near(_ azimuth: Double, _ range: Double, _ e: Double) -> Bool {
+            let p = Synthetic.xy(azimuth, range, e)
+            return hypot(p.x - peak.x, p.y - peak.y) < 100
+        }
+        let sweep = Synthetic.sweep(elevation: 0.5, bins: 400, rangeStep: 500, nyquist: 32, moments: [
+            .dealiasedVelocity: Synthetic.moment(.dealiasedVelocity, rays: 360, bins: 400, rangeStep: 500, elevation: 0.5) { a, r, e in
+                near(a, r, e) ? 20 : 10
+            },
+            vconf: Synthetic.moment(vconf, rays: 360, bins: 400, rangeStep: 500, elevation: 0.5, encoding: MomentEncoding(gain: 1, offset: 0)) { a, r, e in
+                near(a, r, e) ? peakConfidence : 95
+            },
+        ])
+        let volume = Synthetic.volume([sweep])
+        let centre = LatLon(Synthetic.site).point(x: peak.x, y: peak.y)
+        var options = ColumnHistory.Options()
+        options.quantity = .dealiasedVelocity
+        #expect(ColumnHistory.sample(volume: volume, centre: centre, radius: 2000, options: options)[0].lowConfidence == nil,
+                "not asked: no statement")
+        options.confidence = (vconf, 50)
+        let max = try #require(ColumnHistory.sample(volume: volume, centre: centre, radius: 2000, options: options).first)
+        #expect(abs((max.value ?? 0) - 20) < 0.05)
+        #expect(max.lowConfidence == (peakConfidence < 50))
+        // The 90th percentile is 10 m/s from clean gates: not low, whatever the peak's confidence.
+        options.statistic = .p90
+        let p90 = try #require(ColumnHistory.sample(volume: volume, centre: centre, radius: 2000, options: options).first)
+        #expect(abs((p90.value ?? 0) - 10) < 0.05)
+        #expect(p90.lowConfidence == false)
+        // A companion the sweep lacks: no statement.
+        options.confidence = (Quantity("NOPE"), 50)
+        #expect(ColumnHistory.sample(volume: volume, centre: centre, radius: 2000, options: options)[0].lowConfidence == nil)
+    }
 }

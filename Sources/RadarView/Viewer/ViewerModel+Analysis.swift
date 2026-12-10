@@ -18,6 +18,19 @@ struct CellRow: Equatable {
     var vil: Double
     var vilDensity: Double
     var probabilityOfHail: Double?
+    /// 1 − the spread of the POH values the beams allow (`StormCell.pohReliability`).
+    var pohReliability: Double? = nil
+    /// Witt et al. (1998) MESH (mm) and the range the beams allow (upper +∞: open, a lower bound).
+    var mesh: Double? = nil
+    var meshRange: ClosedRange<Double>? = nil
+    /// FMI's hail index (`StormCell.hhi`) and the range the beams allow.
+    var hhi: Double? = nil
+    var hhiRange: ClosedRange<Double>? = nil
+    /// FMI's THI there (`StormCell.thi`), the 0 °C height it used, and FMI's open-top estimate (`StormCell.openTop45`).
+    var thi: Double? = nil
+    var thiRange: ClosedRange<Double>? = nil
+    var hhiFreezingLevel: Double? = nil
+    var openTop45: OpenTop45Estimate? = nil
     /// From a couplet measurement on this cell in this volume.
     var rotationalVelocity: Double?
     var motion: WindVector?
@@ -181,7 +194,7 @@ extension ViewerModel {
                     tags.append(Self.gradeTag(info))
                     if info.origin == .providerReplaced { detail.append("provider VRADDH rejected") }
                     detail.append(String(format: "conf %.0f %%", 100 * info.meanConfidence))
-                    if info.refined, let r = info.referenceSweep ?? info.verticalReferenceSweep,
+                    if info.refined, let r = info.coincidentReferenceSweep ?? info.verticalReferenceSweep,
                        let e = volume.sweeps[safe: r]?.elevation {
                         detail.append("refined vs \(Presentation.elevation(e))")
                     }
@@ -191,10 +204,7 @@ extension ViewerModel {
                 }
                 if let tag = chainTag(key) { tags.append(tag) }
                 if quantity == .stormRelativeVelocity, let a { detail.append("motion " + a.motionTitle) }
-                if analysis.settings.dimLowConfidence, quantity == .dealiasedVelocity || quantity == .stormRelativeVelocity,
-                   volume.sweeps[safe: s]?.moments[.dealiasingConfidence] != nil {
-                    detail.append("conf < 50 % dimmed")
-                }
+                if dimsLowConfidence(quantity, volume: volume, sweepIndex: s) { detail.append(Self.lowConfidenceNote) }
             } else if let s = sweepIndex, let reason = a?.skippedSweeps[s] {
                 tags.append(TitleBadge(text: "not dealiased: " + reason, color: Self.warningTag))
             } else if sweepIndex == nil, let a, let worst = a.dealias.values.filter({ $0.origin != .providerKept }).map(\.grade).max(),
@@ -281,8 +291,11 @@ extension ViewerModel {
                                 100 * info.unresolvedFraction,
                                 info.validGates > 0 ? 100 * Double(info.unfoldedGates) / Double(info.validGates) : 0))
             let elevation: (Int?) -> String = { $0.flatMap { volume.sweeps[safe: $0] }.map { Presentation.elevation($0.elevation) } ?? "?" }
+            let withNyquist: (Int?) -> String = { i in
+                elevation(i) + (i.flatMap { volume.sweeps[safe: $0]?.nyquistVelocity }.map { String(format: " (NI %.1f)", $0) } ?? "")
+            }
             switch info.refinementStatus {
-            case .refined: parts.append("refined vs coincident \(elevation(info.referenceSweep))")
+            case .refined: parts.append("refined vs coincident \(withNyquist(info.coincidentReferenceSweep ?? info.referenceSweep))")
             case .notNeeded: parts.append("high NI: reference itself")
             case .noCoincidentReference: parts.append("no coincident high-NI sweep")
             case .referenceRejected: parts.append("coincident \(elevation(info.rejectedReferenceSweep)) REJECTED")
@@ -293,6 +306,14 @@ extension ViewerModel {
             if info.dualPRFCorrected > 0 { parts.append("\(info.dualPRFCorrected) dual-PRF corrected") }
             if info.fillRaysIgnored > 0 { parts.append("\(info.fillRaysIgnored) fill rays ignored") }
             lines.append(parts.joined(separator: " · "))
+            if let r = info.referenceSweep, r != info.coincidentReferenceSweep, info.lowNyquist {
+                // Component anchoring takes the nearest finalised elevation whatever its NI; the coincident
+                // refinement above then corrects the regions (Paula 14:05 0.7°: anchored to 0.5°, refined vs 0.4°).
+                lines.append("     components anchored to \(withNyquist(r)): nearest elevation already dealiased")
+            }
+            if info.contradictedLargeFolds > 0 {
+                lines.append("     \(info.contradictedLargeFolds) gates unfolded by ≥ 3 left out: the other elevations within 0.5° disagree")
+            }
             if let note = info.refinementNote { lines.append("     " + note) }
             if let q = info.inputQuality, !q.problems.isEmpty { lines.append("     input: " + q.summary) }
             if info.grade > .good { lines.append("     " + info.grade.title + ": " + info.gradeReasons.joined(separator: "; ")) }
@@ -318,9 +339,53 @@ extension ViewerModel {
 
     /// The PPI dimming of low-confidence gates (VCONF < 50 %, the dealiaser's "unresolved"), when on and `quantity`
     /// is the dealiased or storm-relative velocity (SRV is VRADDH minus a uniform motion: same gates, same folds).
+    /// The same dimming carries into every view of these quantities: sections, CAPPI, MAX, 3D (and the 3D
+    /// isosurfaces' velocity colouring), composites and the gate loupe.
     func lowConfidenceDim(_ quantity: Quantity) -> PPIDim? {
         guard analysis.settings.dimLowConfidence, quantity == .dealiasedVelocity || quantity == .stormRelativeVelocity else { return nil }
         return PPIDim(quantity: .dealiasingConfidence, below: 100 * VelocityDealiaser.Options().unresolvedConfidence)
+    }
+
+    /// The legend note of a view whose low-confidence gates are dimmed (title detail, image captions).
+    static let lowConfidenceNote = "conf < 50 % dimmed"
+
+    /// Viewports showing a quantity the low-confidence dimming is for (VRADDH, SRV; the 3D isosurfaces coloured by
+    /// one), whether or not it is on.
+    func lowConfidenceCandidates() -> [Int] {
+        viewports.indices.filter { i in
+            let q = viewports[i].quantity
+            let kind = viewports[i].content.kind
+            let velocity = (q == .dealiasedVelocity || q == .stormRelativeVelocity) && kind != .echoTop && kind != .vil
+            return velocity || derived[safe: i]?.lowConfidenceDimmed == true
+        }
+    }
+
+    /// What an exported image says about the dimming (caption line, `--render-png` output, MCP results): dimmed or
+    /// not, and where. nil when no viewport shows a quantity it is for.
+    func lowConfidenceSummary() -> String? {
+        let candidates = lowConfidenceCandidates()
+        guard !candidates.isEmpty else { return nil }
+        let what = "Low-confidence dealiased gates (VCONF < 50 %)"
+        guard analysis.settings.dimLowConfidence else { return what + " not dimmed" }
+        let dimmed = candidates.filter { derived[safe: $0]?.lowConfidenceDimmed == true }
+        let other = candidates.filter { !dimmed.contains($0) }
+        func letters(_ s: [Int]) -> String { s.map { viewportLetter($0) }.joined(separator: ", ") }
+        if other.isEmpty { return what + " dimmed" + (viewports.count == 1 ? "" : " in " + letters(dimmed)) }
+        let missing = "no confidence for its gates"
+        if dimmed.isEmpty { return what + " not dimmed (" + missing + ")" }
+        return what + " dimmed in " + letters(dimmed) + "; not in " + letters(other) + " (" + missing + ")"
+    }
+
+    /// Whether a view of `quantity` in `volume` (one sweep, or any sweep carrying it) dims anything: dimming on, a
+    /// velocity-family quantity and its confidence (VCONF) on the same sweep. Says nothing when the confidence is
+    /// missing, so a view never claims dimming it does not do.
+    func dimsLowConfidence(_ quantity: Quantity, volume: RadarVolume, sweepIndex: Int? = nil) -> Bool {
+        guard let dim = lowConfidenceDim(quantity) else { return false }
+        if let s = sweepIndex {
+            guard let sweep = volume.sweeps[safe: s] else { return false }
+            return sweep.moments[quantity] != nil && sweep.moments[dim.quantity] != nil
+        }
+        return volume.sweeps.contains { $0.moments[quantity] != nil && $0.moments[dim.quantity] != nil }
     }
 
     /// Chained dealiasing on / off: affected volumes are recomputed.
@@ -400,6 +465,7 @@ extension ViewerModel {
             var parts = [u.label]
             if let e = u.typicalError { parts.append(String(format: "±%.1f km typical", max(0.1, e / 1000))) }
             if let c = u.caveat { parts.append(c) }
+            if analysis.freezingField(key) != nil { parts.append("per column from the model's sloping surface") }
             return String(format: "%.2f km MSL (", u.height / 1000) + parts.joined(separator: ", ") + ")"
         }
         let fetch = environmentCase?.data == nil ? "; fetch an environment (⌥⇧E) or enter one (⌥⇧Z)" : ""
@@ -529,7 +595,9 @@ extension ViewerModel {
             return CellRow(trackID: id, cellIndex: c, score: cell.severityScore, maxReflectivity: cell.maxReflectivity,
                            maxHeight: cell.maxLocation.height, echoTop45: cell.echoTops[45].flatMap { $0.isFinite ? $0 : nil },
                            echoTop45Open: cell.echoTopsOpen[45] ?? false, vil: cell.vil, vilDensity: cell.vilDensity,
-                           probabilityOfHail: cell.probabilityOfHail, rotationalVelocity: vrot,
+                           probabilityOfHail: cell.probabilityOfHail, pohReliability: cell.pohReliability, mesh: cell.hail?.mesh,
+                           meshRange: cell.hail?.meshRange, hhi: cell.hhi, hhiRange: cell.hhiRange, thi: cell.thi,
+                           thiRange: cell.thiRange, hhiFreezingLevel: cell.hhiFreezingLevel, openTop45: cell.openTop45, rotationalVelocity: vrot,
                            motion: point?.motion ?? cells.track(id: id)?.motion,
                            centroid: GeoPoint(latitude: cell.centroid.position.latitude, longitude: cell.centroid.position.longitude))
         }
@@ -650,6 +718,11 @@ extension ViewerModel {
         notify([.scene, .info])
     }
 
+    /// The caliper's readout panel: how far (points) it stays from the gate pair, so it covers neither the pair nor
+    /// the couplet's field around it, and the width (points) its lines are wrapped to.
+    static let caliperClearance = 28.0
+    static let caliperPanelWidth = 250.0
+
     static func caliperLines(_ r: CaliperResult) -> [String] {
         guard let m = r.measurement else { return ["No couplet found"] }
         // Rotation: Vrot. Extremes along the beam: convergence or divergence, for which Vrot means nothing.
@@ -717,8 +790,13 @@ extension ViewerModel {
                 result.append(MapAnnotation(color: RGBA8(hex: 0xff6a4a), width: 0, markers: [out], markerSize: 3.5))
                 result.append(MapAnnotation(color: RGBA8(hex: 0x5fd0ff), width: 0, markers: [inb], markerSize: 3.5))
                 let mid = GeoPoint(latitude: (out.latitude + inb.latitude) / 2, longitude: (out.longitude + inb.longitude) / 2)
-                result.append(MapAnnotation(color: r.warnings.isEmpty ? RGBA8(hex: 0xffffff) : RGBA8(hex: 0xffc04a), width: 0,
-                                            label: lines, labelPoint: mid, labelPanel: true))
+                var readout = MapAnnotation(color: r.warnings.isEmpty ? RGBA8(hex: 0xffffff) : RGBA8(hex: 0xffc04a), width: 0,
+                                            label: lines, labelPoint: mid, labelPanel: true)
+                // Beside the gate pair and the couplet around it, never over them; compact (long lines wrapped).
+                readout.labelAvoid = [out, inb]
+                readout.labelClearance = Self.caliperClearance
+                readout.labelWrapWidth = Self.caliperPanelWidth
+                result.append(readout)
             }
         }
         return result

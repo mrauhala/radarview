@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
+import RadarRender
 import UniformTypeIdentifiers
 
 // MARK: MCP (M7)
@@ -20,6 +21,8 @@ nonisolated enum MCPImaging {
     }
 
     static let background = CGColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1)
+    /// `background` as 8-bit sRGB (for mixing colours towards it).
+    static let backgroundRGBA = RGBA8(UInt8((0.08 * 255).rounded()), UInt8((0.09 * 255).rounded()), UInt8((0.11 * 255).rounded()))
 
     static func context(width: Int, height: Int) throws -> CGContext {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),

@@ -1,5 +1,7 @@
 import AppKit
 
+// Window launch timings (`--snapshot` prints them): the clock starts here.
+_ = LaunchTiming.start
 // `--fetch --help`, `--live-demo -h`: the usage of every mode, exit 0.
 if CommandLine.arguments.count > 2, ["--fetch", "--live-demo"].contains(CommandLine.arguments[1]),
    CommandLine.arguments.dropFirst(2).contains(where: { $0 == "--help" || $0 == "-h" }) {
@@ -34,13 +36,17 @@ if !options.errors.isEmpty {
     exit(2)
 }
 
+// Options the chosen mode does not act on are named (the run goes on).
+for warning in options.modeWarnings { RenderPNGCommand.printError("RadarView: warning: \(warning)") }
+
 if options.renderPNG != nil {
     exit(RenderPNGCommand.run(options))
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate(launchFiles: options.files, latest: options.latest, snapshot: options.snapshot,
-                           layout: options.layout)
+let delegate = AppDelegate(launchFiles: options.files, latest: options.latest, layout: options.layout,
+                           script: LaunchScript(keys: options.keys.map(\.command), snapshot: options.snapshot,
+                                                delay: options.snapshotDelay, exitAfterSnapshot: options.exitAfterSnapshot))
 delegate.openEvent = options.openEvent  // MARK: Live (M4)
 app.delegate = delegate
 app.setActivationPolicy(.regular)

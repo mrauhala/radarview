@@ -52,6 +52,9 @@ struct ViewportDerived {
     var dataTime: Date?
     /// The velocity colour range in effect ("colours ±16 m/s (adaptive)"), kept in the shorter title forms too.
     var colourNote: String?
+    /// Low-confidence gates are dimmed in this view (dimming on, a velocity-family quantity, its VCONF present):
+    /// the legend note "conf < 50 % dimmed", kept in the shorter title forms and reported with exported images.
+    var lowConfidenceDimmed = false
     /// The composite drawn (multi-radar viewports).
     var composite: CompositeLayer?
 }
@@ -120,6 +123,9 @@ final class ViewerModel {
     var sectionEdit: SectionEdit?
     var lastSectionViewport: Int?
     var sectionsFollowCursor = false
+    /// Sections placed for a volume that only filled the empty views (`add(_:select: false)` arriving first), as
+    /// placed: the first volume the views are then set to places them again unless they were moved meanwhile.
+    var provisionalSections: [VerticalSectionParameters?]?
     var interacting = false
     var interactionTimer: Timer?
     /// A 3D region being dragged on a plan view, and a 3D opacity-window drag.
@@ -286,6 +292,10 @@ final class ViewerModel {
         for i in after.indices where after[i] != before[i] { after[i] = matchedKey(after[i], viewport: i) }
         let firstData = before.allSatisfy { $0 == nil }
         let previousSite = loaded(focused)?.volume.site.id
+        // The files of one command line load concurrently: sections placed for whichever finished first are placed
+        // again for the volume shown, so the default section does not depend on the order they finished in.
+        let provisional = onlyEmpty ? nil : provisionalSections
+        if !onlyEmpty { provisionalSections = nil }
         var changed = false
         for i in viewports.indices where after[i] != before[i] {
             let reference = currentSweep(i)
@@ -296,6 +306,9 @@ final class ViewerModel {
         guard changed else { return }
         if firstData || viewports.contains(where: { $0.camera == nil }) || loaded(focused)?.volume.site.id != previousSite {
             resetView(notifying: false)
+            placeSections()
+            if firstData && onlyEmpty { provisionalSections = sectionViewports.map { sectionParameters($0) } }
+        } else if let provisional, provisional == sectionViewports.map({ sectionParameters($0) }) {
             placeSections()
         } else {
             // Auto-height sections re-fit to the new volume.

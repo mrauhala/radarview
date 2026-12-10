@@ -33,6 +33,19 @@ struct PPIUniforms {
     var foldedColor: SIMD4<Float>
 }
 
+struct ProductGridUniforms {
+    var cameraInRadar: SIMD4<Float>
+    var rotation0: SIMD4<Float>
+    var rotation1: SIMD4<Float>
+    var rotation2: SIMD4<Float>
+    var projection: SIMD4<Float>
+    var grid: SIMD4<Float>
+    var size: SIMD4<Int32>
+    var style: SIMD4<Float>
+    var background: SIMD4<Float>
+    var scale: ScaleUniforms
+}
+
 struct GeoCameraUniforms {
     var centreHi: SIMD4<Float>
     var centreLo: SIMD4<Float>
@@ -84,6 +97,7 @@ enum ShaderLayout {
         ("ScaleUniforms", MemoryLayout<ScaleUniforms>.stride, 80),
         ("PPIUniforms", MemoryLayout<PPIUniforms>.stride, 14 * 16 + 80),
         ("GeoCameraUniforms", MemoryLayout<GeoCameraUniforms>.stride, 96),
+        ("ProductGridUniforms", MemoryLayout<ProductGridUniforms>.stride, 9 * 16 + 80),
         ("LineStyle", MemoryLayout<LineStyleUniforms>.stride, 48),
         ("GeoVertex", MemoryLayout<GeoVertex>.stride, 32),
         ("RectInstance", MemoryLayout<RectInstance>.stride, 32),

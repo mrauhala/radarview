@@ -100,10 +100,15 @@ extension Preferences {
 nonisolated struct VolumeFreezingInputs: Sendable, Hashable {
     /// The model at the radar at the volume time.
     var model: FreezingLevelCandidate?
-    /// The 0 °C surface over the area (sloping; cells take it at their centroid).
+    /// The 0 °C surface over the area (sloping; POH takes it at each column).
     var field: IsothermSurface?
     /// The nearest sounding's.
     var sounding: FreezingLevelCandidate?
+    /// The −20 °C height for the hail indices (`ColumnProducts.HailIndices`): the model's at the radar, its sloping
+    /// surface, and the nearest sounding's (`FreezingLevelCandidate` carries the label, reliability and error).
+    var minus20Model: FreezingLevelCandidate? = nil
+    var minus20Field: IsothermSurface? = nil
+    var minus20Sounding: FreezingLevelCandidate? = nil
 }
 
 /// What a case needs: one radar, its volume times, and the settings.

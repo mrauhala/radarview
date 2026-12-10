@@ -49,12 +49,13 @@ kernel void volumeProjectionKernel(uint2 gid [[thread_position_in_grid]],
             const float4 q = points[i];
             if (q.x > 1.5f) { continue; }     // beyond the radar's reach
             const VolumeSample s = sampleVolume(volumePointAt(q.x, q.y, q.z, h, t), mode, t, tex);
-            accumulate(acc, s.value, s.state, s.entry, op);
+            accumulate(acc, s.value, s.state, s.entry, op, s.dim);
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     }
     const VolumeSample result = finish(acc, op);
-    table.write(float4(result.value, float(result.state), 0.0f, 0.0f), gid);
+    // Low confidence (the extreme's gate; the mean: any gate) marked by 32 added to the state.
+    table.write(float4(result.value, float(result.state) + (result.dim > 0.0f ? 32.0f : 0.0f), 0.0f, 0.0f), gid);
 }
 
 vertex VolumeQuadOut panelVertex(uint vid [[vertex_id]], constant PanelUniforms& u [[buffer(0)]]) {
@@ -81,6 +82,7 @@ fragment float4 panelFragment(VolumeQuadOut in [[stage_in]],
     s.entry2 = -1;
     s.weight = 0.0f;
     s.floored = 0;
+    s.dim = 0.0f;
     if (fu < 0.0f || fu >= 1.0f || fh < 0.0f || fh >= 1.0f) {
         s.value = 0.0f;
         s.state = kVolOutside;
@@ -88,6 +90,10 @@ fragment float4 panelFragment(VolumeQuadOut in [[stage_in]],
         const float2 cell = table.read(uint2(uint(fu * float(table.get_width())), uint(fh * float(table.get_height())))).xy;
         s.value = cell.x;
         s.state = int(cell.y);
+        if (s.state >= 32) {
+            s.state -= 32;
+            s.dim = u.target.w;     // the sampler's dimming strength
+        }
     }
     float3 c = volumeColour(s, false, px, u.style, palette).rgb;
     if (u.gridColor.a > 0.0f) {

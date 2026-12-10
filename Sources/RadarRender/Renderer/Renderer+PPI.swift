@@ -25,13 +25,10 @@ extension Renderer {
         let elevation = sweep.elevation * .pi / 180
         // Dimming: the threshold as a code of the other plane (codes below it, sentinels excepted, are dimmed).
         var dimCode: Int32 = 0, dimStrength: Float = 0
-        if let dim = layer.dim, let other = dimPlane(layer: layer, sweep: gpuSweep, plane: plane) {
-            let e = other.encoding
-            let code = e.gain > 0 ? ((dim.below - e.offset) / e.gain).rounded(.up) : 0
-            if code > 1, code < 65535 {
-                dimCode = Int32(code)
-                dimStrength = Float(min(max(dim.strength, 0), 1))
-            }
+        if let dim = layer.dim, let other = dimPlane(layer: layer, sweep: gpuSweep, plane: plane),
+           let code = dim.belowCode(other.encoding) {
+            dimCode = Int32(code)
+            dimStrength = Float(min(max(dim.strength, 0), 1))
         }
         return PPIUniforms(
             cameraInRadar: SIMD4(Float(cameraInRadar.x), Float(cameraInRadar.y), Float(cameraInRadar.z), Float(zMinusOne)),

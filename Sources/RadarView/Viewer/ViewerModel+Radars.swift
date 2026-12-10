@@ -313,9 +313,13 @@ extension ViewerModel {
         guard !members.isEmpty else { return nil }
         let shown = diagnostic ?? compositeSettings.diagnostic
         let scale = CompositeScales.scale(for: shown, valueScale: valueScale, labels: radars.map(\.shownID))
+        // Low-confidence dimming when every member shows a dimmed quantity (a raw-velocity member has no confidence
+        // of its own) and some carries the confidence; never on diagnostics.
+        let dim = shown == .value && members.allSatisfy({ lowConfidenceDim($0.quantity) != nil })
+            && members.contains(where: { dimsLowConfidence($0.quantity, volume: $0.volume.volume) }) ? lowConfidenceDim(quantity) : nil
         let layer = CompositeLayer(members: members, method: compositeSettings.method, diagnostic: shown,
                                    weighting: compositeSettings.weighting, scale: scale,
-                                   centre: CompositeLayer.centre(of: radars.map(\.location)))
+                                   centre: CompositeLayer.centre(of: radars.map(\.location)), dim: dim)
         return (layer, excluded)
     }
 

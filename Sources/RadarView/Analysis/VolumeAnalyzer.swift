@@ -185,9 +185,12 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
     var refinementNote: String?
     /// The coincident sweep that failed validation (`refinementStatus == .referenceRejected`).
     var rejectedReferenceSweep: Int?
-    /// The sweep vertical continuity anchored this one to, and the non-coincident high-NI sweep of the refinement.
+    /// The sweep vertical continuity anchored this one to (the nearest finalised elevation, whatever its NI), and the
+    /// non-coincident high-NI sweep of the refinement.
     var referenceSweep: Int?
     var verticalReferenceSweep: Int?
+    /// The coincident high-NI sweep the regions were refined against (`refined`); may differ from `referenceSweep`.
+    var coincidentReferenceSweep: Int?
     var inputQuality: VelocityDealiaser.InputQuality?
     var inputProblems: [VelocityDealiaser.QualityProblem] { inputQuality?.problems ?? [] }
     /// The previous volume's dealiased sweep voted (low-NI sweeps of a chained volume).
@@ -196,8 +199,10 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
     var meanConfidence = 0.0
     var unresolvedGates = 0
     var unfoldedGates = 0
-    /// Gates left out of VRADDH: unfolded by 3 or more intervals with confidence < 25 %.
+    /// Gates left out of VRADDH: unfolded by 3 or more intervals with confidence < 25 %; of those, the ones the
+    /// neighbouring elevations contradicted (`VelocityDealiaser.Options.crossCheckLargeFolds`).
     var maskedLargeFolds = 0
+    var contradictedLargeFolds = 0
     var validGates = 0
     var dualPRFCorrected = 0
     var fillRaysIgnored = 0
@@ -260,12 +265,14 @@ nonisolated struct SweepDealiasInfo: Sendable, Hashable {
         rejectedReferenceSweep = s.rejectedReferenceSweep
         referenceSweep = s.continuityReferenceSweep
         verticalReferenceSweep = s.verticalReferenceSweep
+        coincidentReferenceSweep = s.coincidentReferenceSweep
         inputQuality = s.inputQuality
         previousVolumeUsed = s.previousVolumeUsed
         meanConfidence = s.meanConfidence
         unresolvedGates = s.unresolvedGates
         unfoldedGates = s.unfoldedGates
         maskedLargeFolds = s.maskedLargeFoldGates
+        contradictedLargeFolds = s.contradictedLargeFoldGates
         validGates = s.validGates
         dualPRFCorrected = s.dualPRFCorrectedGates
         fillRaysIgnored = s.fillRaysIgnored

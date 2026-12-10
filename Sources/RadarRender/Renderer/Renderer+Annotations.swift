@@ -95,6 +95,37 @@ extension Renderer {
         }
     }
 
+    /// `lines` with each line wider than `width` broken between words (never between a number and its unit);
+    /// continuation lines are indented.
+    static func wrapLabel(_ lines: [String], width: Float, measure: (String) -> Float) -> [String] {
+        var result: [String] = []
+        for line in lines {
+            guard measure(line) > width else { result.append(line); continue }
+            var current = ""
+            // A unit stays with its number ("48 %", "2 km").
+            var words: [String] = []
+            for word in line.split(separator: " ", omittingEmptySubsequences: false).map(String.init) {
+                if let last = words.last, let c = word.first, "%°)".contains(c) || ["km", "m", "m/s", "dBZ"].contains(word),
+                   last.last?.isNumber == true {
+                    words[words.count - 1] = last + " " + word
+                } else {
+                    words.append(word)
+                }
+            }
+            for word in words {
+                let candidate = current.isEmpty ? word : current + " " + word
+                if current.isEmpty || measure(candidate) <= width {
+                    current = candidate
+                } else {
+                    result.append(current)
+                    current = "  " + word
+                }
+            }
+            if !current.isEmpty { result.append(current) }
+        }
+        return result
+    }
+
     /// `panels`: the readout panels placed so far; a new one goes where it overlaps none (beside its point, above or
     /// below, right or left), else below the ones in the way.
     private func encodeAnnotationLabels(_ annotations: [MapAnnotation], viewport: Viewport, pass: ViewportPass,
@@ -104,12 +135,14 @@ extension Renderer {
         let panelCount = annotations.filter(\.labelPanel).count
         var rects = InstanceWriter<RectInstance>(arena: pass.arena, capacity: panelCount + 1)
         var labels = InstanceWriter<GlyphInstance>(arena: pass.arena,
-                                                   capacity: annotations.reduce(0) { $0 + $1.label.reduce(0) { $0 + $1.count } } + 1)
+                                                   capacity: annotations.reduce(0) { $0 + $1.label.reduce(0) { $0 + $1.count + $1.count / 8 + 4 } } + 1)
         let bounds = Self.annotationBounds(viewport)
         let colorBar = colorBarPanel(viewport, clip: pass.clip)
         for a in annotations {
             guard let at = Self.labelAnchor(a, viewport, scale: s) else { continue }
-            let runs = a.label.map { textCache.run($0, atlas: labelAtlas) }
+            let measure = { (text: String) in self.textCache.run(text, atlas: self.labelAtlas).width }
+            let lines = a.labelWrapWidth > 0 ? Self.wrapLabel(a.label, width: Float(a.labelWrapWidth) * s, measure: measure) : a.label
+            let runs = lines.map { textCache.run($0, atlas: labelAtlas) }
             let lineHeight = ((runs.first.map { $0.ascent + $0.descent } ?? 10) + 3 * s).rounded()
             let width = runs.map(\.width).max() ?? 0
             let height = Float(runs.count) * lineHeight
@@ -133,7 +166,37 @@ extension Renderer {
             }
             func box(_ p: SIMD2<Float>) -> SIMD4<Float> { SIMD4(p.x - pad, p.y - pad, p.x + width + pad, p.y + height + pad) }
             var origin = place(above: a.labelAbove, left: false)
-            if a.labelPanel, panels.contains(where: { Self.overlaps($0, box(origin)) }) {
+            if a.labelPanel, !a.labelAvoid.isEmpty {
+                // Beside the points to keep clear (a caliper's gate pair), not over them.
+                let points = a.labelAvoid.map { Self.annotationPixel($0, viewport) }
+                let clearance = Float(a.labelClearance) * s
+                let lo = points.reduce(SIMD2<Float>(repeating: .infinity)) { pointwiseMin($0, $1) } - clearance
+                let hi = points.reduce(SIMD2<Float>(repeating: -.infinity)) { pointwiseMax($0, $1) } + clearance
+                let keep = SIMD4(lo.x, lo.y, hi.x, hi.y)
+                let mid = (lo + hi) / 2
+                let r = hi.x + pad, l = lo.x - pad - width, b = hi.y + pad, t = lo.y - pad - height
+                let options = [SIMD2(r, mid.y - height / 2), SIMD2(l, mid.y - height / 2), SIMD2(mid.x - width / 2, b),
+                               SIMD2(mid.x - width / 2, t), SIMD2(r, b), SIMD2(l, b), SIMD2(r, t), SIMD2(l, t)]
+                let bottom = bounds.w - 4 * s
+                func fits(_ o: SIMD2<Float>) -> Bool {
+                    let bx = box(o)
+                    return bx.x >= bounds.x + 2 * s && bx.z <= bounds.z - 2 * s && bx.y >= top - pad && bx.w <= bottom
+                        && !(colorBar.map { Self.overlaps($0, bx) } ?? false) && !panels.contains { Self.overlaps($0, bx) }
+                }
+                if let free = options.first(where: fits) {
+                    origin = free
+                } else {
+                    // Nowhere fully clear: the option kept inside the map that covers the least of the pair's box.
+                    func clamped(_ o: SIMD2<Float>) -> SIMD2<Float> {
+                        SIMD2(min(max(o.x, bounds.x + 4 * s), bounds.z - 4 * s - width), min(max(o.y, top), bottom - height - pad))
+                    }
+                    func covered(_ o: SIMD2<Float>) -> Float {
+                        let bx = box(o)
+                        return max(0, min(bx.z, keep.z) - max(bx.x, keep.x)) * max(0, min(bx.w, keep.w) - max(bx.y, keep.y))
+                    }
+                    origin = options.map(clamped).min { covered($0) < covered($1) } ?? origin
+                }
+            } else if a.labelPanel, panels.contains(where: { Self.overlaps($0, box(origin)) }) {
                 let options = [place(above: !a.labelAbove, left: false), place(above: a.labelAbove, left: true),
                                place(above: !a.labelAbove, left: true)]
                 if let free = options.first(where: { o in !panels.contains { Self.overlaps($0, box(o)) } }) {

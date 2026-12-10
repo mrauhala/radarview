@@ -1,0 +1,303 @@
+1
+00:00:00,000 --> 00:00:03,560
+RadarView: a native macOS viewer
+for weather radar volumes.
+
+2
+00:00:03,600 --> 00:00:07,960
+Case: a weak trombi near Tampere, 16
+August 2026, seen by the Kankaanpää radar.
+
+3
+00:00:08,000 --> 00:00:14,360
+File ▸ Open Event… (⌘E): source,
+radar or place, start and end in UTC.
+
+4
+00:00:14,400 --> 00:00:21,960
+fmi,fikan,2026-08-16T12:45Z,15:30
+loads 34 volumes of FMI open data.
+
+5
+00:00:22,000 --> 00:00:29,160
+The lowest sweep, 0.3°: radar, quantity,
+elevation and UTC time in the title strip.
+
+6
+00:00:29,200 --> 00:00:35,960
+⌥P: denser place names. The credit
+line names the data and map sources.
+
+7
+00:00:36,000 --> 00:00:41,860
+← → step one volume (5 min);
+Space plays the loop.
+
+8
+00:00:41,900 --> 00:00:49,960
+13:15–13:45 UTC: new cells grow south
+of Tottijärvi, south-west of Tampere.
+
+9
+00:00:50,000 --> 00:00:57,660
+One key per moment: T TH, Z DBZH,
+D ZDR, C RHOHV, K KDP, H HCLASS.
+
+10
+00:00:57,700 --> 00:01:05,960
+Every sweep has full dual-pol;
+↑ ↓ change the elevation.
+
+11
+00:01:06,000 --> 00:01:12,460
+⌘2 Dual-pol 2 × 2: reflectivity,
+velocity, ZDR and RHOHV, linked.
+
+12
+00:01:12,500 --> 00:01:19,960
+Negative ZDR behind the strongest cores:
+differential attenuation at C band.
+
+13
+00:01:20,000 --> 00:01:29,960
+⌘3 Quality control: TH before and DBZH
+after FMI's filtering; hatching is nodata.
+
+14
+00:01:30,000 --> 00:01:37,660
+A click pins the cursor on Tahmela, where
+the trombi was filmed (61.497 N, 23.725 E).
+
+15
+00:01:37,700 --> 00:01:45,960
+⌥O adds the observer: sight lines 215°,
+229° and 248°, rings at 10, 20 and 30 km.
+
+16
+00:01:46,000 --> 00:01:52,360
+V: dealiased velocity (VRADDH), computed by
+RadarView; the files hold only raw VRADH.
+
+17
+00:01:52,400 --> 00:01:57,660
+The low sweeps have a Nyquist velocity of
+7.6 m/s; the colour scale adapts to ±8 m/s.
+
+18
+00:01:57,700 --> 00:02:03,960
+The pill grades it FAIR: low NI, no
+high-NI reference, previous volume used.
+
+19
+00:02:04,000 --> 00:02:11,960
+⇧V: raw VRADH, aliased beyond
+±7.6 m/s. ⇧V again: back to dealiased.
+
+20
+00:02:12,000 --> 00:02:18,960
+⌥⇧V dims gates whose dealiasing
+confidence (VCONF) is below 50 %.
+
+21
+00:02:19,000 --> 00:02:25,960
+⌥⇧D: dealiasing details per sweep: Nyquist
+velocity, grade, confidence.
+
+22
+00:02:26,000 --> 00:02:32,360
+13:40. ⇧R, then click between inbound and outbound:
+the caliper finds the extremes within 4 km.
+
+23
+00:02:32,400 --> 00:02:39,160
+CONVERGENT, not rotation: ΔV 15.4 m/s over
+6.1 km, beam centre 0.87 km above sea level.
+
+24
+00:02:39,200 --> 00:02:43,960
+The outbound +8.3 m/s was unfolded
+once and has 50 % confidence.
+
+25
+00:02:44,000 --> 00:02:50,960
+Hold ⌥: the gate loupe lists the gates; with
+dimming on, the second line is confidence (c 50).
+
+26
+00:02:51,000 --> 00:02:57,960
+A single unfolded gate at the 50 % limit carries
+the convergence: check raw and nearby volumes.
+
+27
+00:02:58,000 --> 00:03:05,060
+⇧E: the environment. ERA5 at the radar for the
+volume time, beside the Jokioinen 12 UTC sounding.
+
+28
+00:03:05,100 --> 00:03:11,960
+0 °C at 2.78 km, −20 °C at 5.74 km; 0–6 km shear
+4.5 m/s (sounding 9.4); CAPE 1240 J/kg.
+
+29
+00:03:12,000 --> 00:03:17,860
+⌘5 and X: drag a section from Tahmela
+along the 229° sight line, 30 km.
+
+30
+00:03:17,900 --> 00:03:21,860
+⌥I adds the 0, −10 and
+−20 °C isotherms from ERA5.
+
+31
+00:03:21,900 --> 00:03:29,960
+13:25: 45–55 dBZ from the lowest beam to about
+5.5 km, 21–27 km out. Gaps between beams stay empty.
+
+32
+00:03:30,000 --> 00:03:35,560
+⌘4 Interrogation: PPI, CAPPI at 2 km,
+the section and the column maximum.
+
+33
+00:03:35,600 --> 00:03:40,460
+⌘6 MPR: W–E and S–N sections
+follow the cursor.
+
+34
+00:03:40,500 --> 00:03:43,960
+⌘7 adds 3D; ⌘9 needs two radars.
+
+35
+00:03:44,000 --> 00:03:52,760
+⌘8 3D. ⌥F frames a 60 × 60 km box around
+the cursor; U steps to Shell + cores.
+
+36
+00:03:52,800 --> 00:03:57,960
+Drag to orbit: the 30, 45 and
+55 dBZ shells of the line.
+
+37
+00:03:58,000 --> 00:04:07,960
+⌥V colours the reflectivity surfaces by ZDR:
+1–4 dB low in the cores, near 0 dB aloft in ice.
+
+38
+00:04:08,000 --> 00:04:14,960
+D and U: the Columns preset, 1 and 2 dB
+ZDR surfaces above the 0 °C level (2.78 km, ERA5).
+
+39
+00:04:15,000 --> 00:04:21,960
+Weak columns today, to about 4–5 km. At
+70 km the 2.9–3.5 km layer is not sampled.
+
+40
+00:04:22,000 --> 00:04:27,460
+⇧C: cells at 35 dBZ with outlines and
+tracks. ⌥⇧C: the cell table and trends.
+
+41
+00:04:27,500 --> 00:04:33,860
+13:30, the top-ranked cell near Suodenniemi:
+65 dBZ, POH 100 %, HHI 11.0, MESH 40 mm.
+
+42
+00:04:33,900 --> 00:04:39,960
+POH, HHI and MESH use the ERA5 0 °C and
+−20 °C heights. Hover HHI for FMI's THI.
+
+43
+00:04:40,000 --> 00:04:49,960
+⇧L follows the selected cell. Trends use
+only the sweeps common to all volumes.
+
+44
+00:04:50,000 --> 00:04:55,660
+⇧H: the VAD wind profile, a hodograph and
+time–height barbs from the velocity sweeps.
+
+45
+00:04:55,700 --> 00:05:01,960
+Light winds: mean wind from 186° at
+1.2 m/s, so storm-relative velocity adds little here.
+
+46
+00:05:02,000 --> 00:05:09,260
+⌥L: FMI lightning within ±2.5 min of the volume.
+Age colours: View ▸ Lightning ▸ Colour by Age.
+
+47
+00:05:09,300 --> 00:05:15,960
+13:40, the lightning peak near the line:
+11 ground and 91 cloud strokes in view.
+
+48
+00:05:16,000 --> 00:05:23,260
+NEXRAD Level II opens the same way:
+File ▸ Open… (⌘O), or drag the files in.
+
+49
+00:05:23,300 --> 00:05:29,960
+KTLX, 20 May 2013, 20:08 UTC: the
+hook echo west-south-west of Moore.
+
+50
+00:05:30,000 --> 00:05:38,060
+⌘2 at 20:08: in the hook's tip 69 dBZ, ZDR
+0.7 dB, RHOHV 0.5: a tornadic debris signature.
+
+51
+00:05:38,100 --> 00:05:43,960
+20:12: the low-RHOHV disc
+has moved east, toward Moore.
+
+52
+00:05:44,000 --> 00:05:53,960
+C and ⌥: RHOHV gate by gate,
+about 0.2–0.85 in the debris.
+
+53
+00:05:54,000 --> 00:06:00,660
+V and ⇧R at 20:08: a cyclonic couplet, Vrot
+40.1 m/s across 0.97 km, beam centre 0.66 km.
+
+54
+00:06:00,700 --> 00:06:06,360
+The inbound −56.7 m/s was unfolded once;
+at 45 % confidence the caliper warns.
+
+55
+00:06:06,400 --> 00:06:11,960
+⇧V, raw velocity: the inbound gate is
+aliased and Vrot drops to 26.0 m/s.
+
+56
+00:06:12,000 --> 00:06:19,960
+S: storm-relative velocity, here with the
+VAD mean wind (from 218° at 19.7 m/s).
+
+57
+00:06:20,000 --> 00:06:29,260
+Kuopio, 28 June 2009. The top cell's HHI:
+9.2 at 14:35, 11.3 at 14:40, 11.6 at 14:45.
+
+58
+00:06:29,300 --> 00:06:38,260
+HHI is 10 or more in six volumes, 14:40–15:05
+(25–30 min), and 8 or more from 14:20 to 15:25.
+
+59
+00:06:38,300 --> 00:06:47,960
+FMI asked for hail reports after 15 minutes
+of HHI 8–10: met here with margin.
+
+60
+00:06:48,000 --> 00:06:53,060
+⌘? lists every key and gesture.
+The manual is in docs/manual.
+
+61
+00:06:53,100 --> 00:06:57,960
+RadarView supports a specialist's
+judgement and is not a warning product.

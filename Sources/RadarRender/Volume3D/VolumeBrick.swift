@@ -62,6 +62,8 @@ struct BrickKey: Hashable {
     var sampling: VolumeSamplingMode
     /// Composites: their combination (method, weights, session centre); 0 for one radar.
     var variant: Int = 0
+    /// Built with low-confidence dimming (the sampler's): a low-confidence brick beside the codes.
+    var dimmed = false
 }
 
 /// A composite brick's inputs: the members and the combination, in the session frame (the brick's AEQD centre).
@@ -82,6 +84,10 @@ final class VolumeBrick {
     let composite: BrickComposite?
     let coding: BrickCoding
     let texture: MTLTexture
+    /// R8Unorm, 1 where the voxel's value came from a gate below the confidence threshold (only with `key.dimmed`).
+    let lowConfidence: MTLTexture?
+    /// The dimming strength the ray march applies with `lowConfidence` (0 without).
+    let dimStrength: Float
     let macro: MTLTexture
     let visible: MTLTexture
     let shadow: MTLTexture
@@ -100,10 +106,11 @@ final class VolumeBrick {
     }
 
     var byteCount: Int {
-        texture.allocatedSize + macro.allocatedSize + visible.allocatedSize + shadow.allocatedSize
+        texture.allocatedSize + (lowConfidence?.allocatedSize ?? 0) + macro.allocatedSize + visible.allocatedSize + shadow.allocatedSize
     }
 
-    init?(key: BrickKey, sampler: VolumeSampler, composite: BrickComposite? = nil, device: MTLDevice) {
+    /// - Parameter dimStrength: low-confidence dimming (with `key.dimmed`; the composite's, or the sampler's).
+    init?(key: BrickKey, sampler: VolumeSampler, composite: BrickComposite? = nil, dimStrength: Float = 0, device: MTLDevice) {
         self.key = key
         self.sampler = sampler
         self.composite = composite
@@ -128,6 +135,14 @@ final class VolumeBrick {
               let visible = texture3D(.r8Uint, cells, "Brick visible cells"),
               let shadow = device.makeTexture(descriptor: s) else { return nil }
         shadow.label = "Brick shadow"
+        if key.dimmed, dimStrength > 0 {
+            guard let low = texture3D(.r8Unorm, key.dims, "Brick low confidence") else { return nil }
+            lowConfidence = low
+            self.dimStrength = dimStrength
+        } else {
+            lowConfidence = nil
+            self.dimStrength = 0
+        }
         self.texture = texture
         self.macro = macro
         self.visible = visible
@@ -140,7 +155,7 @@ final class VolumeBrick {
         return BrickUniforms(origin: SIMD4(Float(r.centre.x - r.halfSize), Float(r.centre.y - r.halfSize), Float(r.bottom), 0),
                              spacing: SIMD4(Float(sp.x), Float(sp.y), Float(sp.z), 0),
                              dims: SIMD4(Int32(dims.x), Int32(dims.y), Int32(dims.z), key.sampling.rawValue),
-                             coding: SIMD4(Float(coding.lo), Float(1 / coding.step), Float(coding.hi), 0))
+                             coding: SIMD4(Float(coding.lo), Float(1 / coding.step), Float(coding.hi), lowConfidence != nil ? 1 : 0))
     }
 
     func macroUniforms(mode: Int32 = 0, levels: [Double] = [], masked: Bool = false) -> MacroUniforms {
@@ -163,12 +178,23 @@ final class BrickBuilder {
     let macro: MTLComputePipelineState
     let visibility: MTLComputePipelineState
     let shadow: MTLComputePipelineState
+    /// Bound as the low-confidence output of builds without one (never written).
+    let noLowConfidence: MTLTexture
 
     init(context: RenderContext) throws {
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
             guard let f = context.library.makeFunction(name: name) else { throw RenderError.shader("missing function \(name)") }
             return try context.device.makeComputePipelineState(function: f)
         }
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .r8Unorm
+        d.width = 1; d.height = 1; d.depth = 1
+        d.usage = [.shaderRead, .shaderWrite]
+        d.storageMode = .private
+        guard let dummy = context.device.makeTexture(descriptor: d) else { throw RenderError.resource("brick low-confidence placeholder") }
+        dummy.label = "Brick low confidence (none)"
+        noLowConfidence = dummy
         build = try pipeline("brickBuildKernel")
         probe = try pipeline("brickProbeKernel")
         compositeBuild = try pipeline("compositeBrickBuildKernel")
@@ -198,12 +224,14 @@ final class BrickBuilder {
             encoder.setBuffer(c.sampler.pointerBuffer, offset: 0, index: 2)
             encoder.useResources(c.sampler.resources, usage: .read)
             encoder.setTexture(brick.texture, index: 0)
+            encoder.setTexture(brick.lowConfidence ?? noLowConfidence, index: 1)
             dispatch(encoder, compositeBuild, brick.dims)
         } else {
             encoder.setBuffer(brick.sampler.tableBuffer, offset: 0, index: 1)
             encoder.setBuffer(brick.sampler.argumentBuffer, offset: 0, index: 2)
             encoder.useResources(brick.sampler.resources, usage: .read)
             encoder.setTexture(brick.texture, index: 0)
+            encoder.setTexture(brick.lowConfidence ?? noLowConfidence, index: 1)
             dispatch(encoder, build, brick.dims)
         }
         var m = brick.macroUniforms()
@@ -236,6 +264,11 @@ final class BrickBuilder {
 
     /// Codes the build kernel computes at arbitrary true-space points (tests).
     func probeCodes(_ brick: VolumeBrick, points: [SIMD3<Double>], context: RenderContext) -> [UInt16]? {
+        probeCodesAndConfidence(brick, points: points, context: context)?.map(\.code)
+    }
+
+    /// Codes and low-confidence flags the build kernel computes at arbitrary true-space points (tests).
+    func probeCodesAndConfidence(_ brick: VolumeBrick, points: [SIMD3<Double>], context: RenderContext) -> [(code: UInt16, low: Bool)]? {
         guard !points.isEmpty,
               let input = context.device.makeBuffer(bytes: points.map { SIMD4<Float>(Float($0.x), Float($0.y), Float($0.z), 0) },
                                                     length: points.count * 16, options: .storageModeShared),
@@ -265,7 +298,7 @@ final class BrickBuilder {
         cb.commit()
         cb.waitUntilCompleted()
         let p = output.contents().bindMemory(to: UInt32.self, capacity: points.count)
-        return (0..<points.count).map { UInt16(truncatingIfNeeded: p[$0]) }
+        return (0..<points.count).map { (UInt16(truncatingIfNeeded: p[$0]), brick.composite == nil && p[$0] & 0x10000 != 0) }
     }
 
     /// Codes and deciding radars (session index, −1 none) of a composite brick at arbitrary points (tests).
@@ -321,10 +354,11 @@ final class BrickCache {
     }
 
     /// The brick for `key`, created and its build encoded into `commandBuffer` when missing.
-    func brick(_ key: BrickKey, sampler: VolumeSampler, composite: BrickComposite? = nil, builder: BrickBuilder, context: RenderContext,
-               commandBuffer: MTLCommandBuffer, protecting: Set<BrickKey> = []) -> VolumeBrick? {
+    func brick(_ key: BrickKey, sampler: VolumeSampler, composite: BrickComposite? = nil, dimStrength: Float = 0, builder: BrickBuilder,
+               context: RenderContext, commandBuffer: MTLCommandBuffer, protecting: Set<BrickKey> = []) -> VolumeBrick? {
         if let b = cached(key) { return b }
-        guard let b = VolumeBrick(key: key, sampler: sampler, composite: composite, device: context.device) else { return nil }
+        guard let b = VolumeBrick(key: key, sampler: sampler, composite: composite, dimStrength: dimStrength, device: context.device)
+        else { return nil }
         builder.encodeBuild(b, commandBuffer: commandBuffer)
         clock += 1
         b.lastUsed = clock

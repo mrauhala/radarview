@@ -17,8 +17,10 @@ nonisolated struct CellFrame: Sendable {
     var fingerprint: String
     /// The freezing level POH was computed with (nil: POH undefined).
     var freezingLevel: Double?
-    /// The 0 °C surface POH took each cell's freezing level from (nil: `freezingLevel` everywhere).
+    /// The 0 °C surface POH took each column's freezing level from (nil: `freezingLevel` everywhere).
     var freezingField: IsothermSurface? = nil
+    /// The −20 °C height the hail indices used (nil: none computed).
+    var minus20: CellAnalyzer.Minus20? = nil
     var milliseconds: Double
 }
 
@@ -59,10 +61,17 @@ nonisolated struct CellAnalysis: Sendable {
 nonisolated enum CellAnalyzer {
     static let thresholds: [Double] = [35, 40, 45]
 
+    /// The −20 °C height (m MSL at the radar) and its sloping surface, for the hail indices.
+    struct Minus20: Sendable, Hashable {
+        var height: Double
+        var field: IsothermSurface?
+    }
+
     static func cacheKey(_ key: String, fingerprint: String, threshold: Double, sweeps: Set<Int>?, freezingLevel: Double?,
-                         field: IsothermSurface? = nil) -> String {
+                         field: IsothermSurface? = nil, minus20: Minus20? = nil) -> String {
         "\(key)|\(fingerprint)|\(threshold)|" + (sweeps.map { $0.sorted().map(String.init).joined(separator: ",") } ?? "all")
             + "|" + (freezingLevel.map { String(Int($0.rounded())) } ?? "-") + fieldTag(field)
+            + (minus20.map { "|m\(Int($0.height.rounded()))" + fieldTag($0.field) } ?? "")
     }
 
     /// Identifies a freezing-level field in the cache key (its grid and a few heights).
@@ -87,8 +96,10 @@ nonisolated enum CellAnalyzer {
 
     /// - Parameter freezingLevels: the freezing level (m MSL) per volume key for POH (`FreezingLevel.level`: the
     ///   user's value, else a confident bright-band estimate); POH is undefined for volumes without one.
+    /// - Parameter minus20: the −20 °C height per volume key for the hail indices (`AnalysisStore.minus20`).
     static func run(volumes: [(key: String, volume: RadarVolume)], threshold: Double, likeWithLike: Bool,
                     freezingLevels: [String: Double] = [:], freezingFields: [String: IsothermSurface] = [:],
+                    minus20: [String: Minus20] = [:],
                     cache: [String: CellFrame]) -> (analysis: CellAnalysis, computed: [String: CellFrame]) {
         let ordered = volumes.sorted { ($0.volume.nominalTime, $0.key) < ($1.volume.nominalTime, $1.key) }
         let common = likeWithLike && ordered.count > 1 ? CellTracker.commonSweeps(ordered.map(\.volume)) : nil
@@ -98,8 +109,9 @@ nonisolated enum CellAnalyzer {
             let (key, volume) = ordered[k]
             let sweeps = common?[k]
             let fingerprint = fingerprint(volume)
+            let m20 = freezingLevels[key] == nil ? nil : minus20[key]
             let cacheKey = cacheKey(key, fingerprint: fingerprint, threshold: threshold, sweeps: sweeps,
-                                    freezingLevel: freezingLevels[key], field: freezingFields[key])
+                                    freezingLevel: freezingLevels[key], field: freezingFields[key], minus20: m20)
             if let hit = cache[cacheKey] {
                 slots.withLock { $0[k] = hit }
                 reused.withLock { $0 += 1 }
@@ -111,12 +123,14 @@ nonisolated enum CellAnalyzer {
             o.sweeps = sweeps
             o.freezingLevel = freezingLevels[key]
             o.freezingLevelField = freezingLevels[key] == nil ? nil : freezingFields[key]
+            o.minus20Level = m20?.height
+            o.minus20Field = m20?.field
             let cells = (try? CellSegmentation(volume: volume, options: o).segment()) ?? []
             let origin = LatLon(volume.site)
             let outlines = cells.map { outline(footprint: $0.footprint, origin: origin) }
             let frame = CellFrame(key: key, time: volume.nominalTime, cells: cells, outlines: outlines, sweeps: sweeps,
                                   fingerprint: fingerprint, freezingLevel: freezingLevels[key],
-                                  freezingField: freezingLevels[key] == nil ? nil : freezingFields[key],
+                                  freezingField: freezingLevels[key] == nil ? nil : freezingFields[key], minus20: m20,
                                   milliseconds: t.duration(to: .now).milliseconds)
             slots.withLock { $0[k] = frame }
         }
@@ -126,7 +140,7 @@ nonisolated enum CellAnalyzer {
         var segmentation = 0.0
         for f in frames {
             let k = cacheKey(f.key, fingerprint: f.fingerprint, threshold: threshold, sweeps: f.sweeps, freezingLevel: f.freezingLevel,
-                             field: f.freezingField)
+                             field: f.freezingField, minus20: f.minus20)
             if cache[k] == nil {
                 computed[k] = f
                 segmentation += f.milliseconds

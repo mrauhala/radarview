@@ -385,12 +385,17 @@ public struct VolumeLayer {
     public var smoothing: Bool
     /// Volumes the 3D view should prepare next (the following time steps while a loop plays).
     public var upcoming: [GPUVolume]
+    /// Low-confidence dimming, as the PPI's (`PPIDim`): where the view combines gates, the minimum confidence of
+    /// the contributing gates decides.
+    public var dim: PPIDim?
 
-    public init(volume: GPUVolume, quantity: Quantity, scale: ColorScale, smoothing: Bool = false, upcoming: [GPUVolume] = []) {
+    public init(volume: GPUVolume, quantity: Quantity, scale: ColorScale, smoothing: Bool = false, upcoming: [GPUVolume] = [],
+                dim: PPIDim? = nil) {
         self.volume = volume
         self.quantity = quantity
         self.scale = scale
         self.smoothing = smoothing
         self.upcoming = upcoming
+        self.dim = dim
     }
 }

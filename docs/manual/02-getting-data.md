@@ -143,7 +143,7 @@ For each radar and the times you have loaded, RadarView can fetch the **environm
 radar, interpolated to every volume time, and the nearest radiosonde soundings beside it. It feeds the
 freezing level for POH (chapter 6), the model storm motions for SRV, an optional first guess for dealiasing,
 the isotherm overlays and the environment panel (**⇧E**; chapter 6 shows both, in
-[Figures 6.9 and 6.10](06-analysis-tools.md#environment-panel-and-isotherms)).
+[Figures 6.10 and 6.11](06-analysis-tools.md#environment-panel-and-isotherms)).
 
 **Which model.** The source is chosen by what covers the place and time, and the reason is shown:
 

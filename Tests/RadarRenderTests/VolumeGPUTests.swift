@@ -56,12 +56,12 @@ import Testing
         let centre = one(0)
         guard let slab else { return (centre, skip) }
         var accumulator = Accumulator(op: slab.operator)
-        accumulator.add(state: centre.state, value: centre.value, entry: centre.entry)
+        accumulator.add(centre)
         let n = slab.maxSamples
         for j in 0..<n where !(n % 2 == 1 && j == n / 2) {
             let offset = slab.halfWidth * ((2 * Double(j) + 1) / Double(n) - 1)
             let s = one(offset)
-            accumulator.add(state: s.state, value: s.value, entry: s.entry)
+            accumulator.add(s)
         }
         return (accumulator.result(table: reference.table), skip)
     }

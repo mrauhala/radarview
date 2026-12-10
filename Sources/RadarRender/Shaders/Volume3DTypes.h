@@ -21,7 +21,7 @@ struct BrickUniforms {
     metal::float4 origin;     // x, y = east, north of the brick's lower corner (m); z = bottom altitude (m MSL); w = 0
     metal::float4 spacing;    // voxel size (m); w = 0
     metal::int4   dims;       // voxels; w = sampling mode
-    metal::float4 coding;     // x = lo (value of the first value code), y = codes per unit value, z = hi, w = 0
+    metal::float4 coding;     // x = lo (value of the first value code), y = codes per unit value, z = hi, w = 1 to write the low-confidence brick
 };
 
 /// Macro cells of `dims.w`³ voxels (with a one-voxel apron) and their visibility under a transfer function.
@@ -57,6 +57,8 @@ struct MarchUniforms {
     metal::float4 light;      // world direction towards the key light; w = ambient
     metal::float4 mask;       // reflectivity mask: x = threshold (dBZ), y = lo, z = step of its brick; w = 1 when on
     metal::int4   debug;      // x = 0 image; 1 raw (MIP: extreme value; DVR/isosurfaces: opacity), depth, steps; 2 ray interval (tA, tB, cut)
+    metal::float4 dim;        // low-confidence dimming (textures 6, 7): x = strength on the brick's colours (0 off), y = on the fusion colours; z, w = 0
+    metal::float4 dimColour;  // what dimmed colours are mixed towards (the background)
 };
 
 /// Scene geometry of the 3D view (ground, basemap, outlines, planes) drawn into the frame.

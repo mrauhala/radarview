@@ -115,6 +115,7 @@ extension ViewerModel {
             d.colourNote = range
             d.detail = ([text.detail] + analysed.detail + [range].compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: " · ")
             d.tags = analysed.tags
+            d.lowConfidenceDimmed = dimsLowConfidence(quantity, volume: volume, sweepIndex: s)
             d.dataTime = volume.sweeps[s].startTime ?? volume.nominalTime
         default:
             // Echo top and VIL have their own scales (km, kg/m²), not the quantity's.
@@ -129,7 +130,12 @@ extension ViewerModel {
                 d.defaultScale = scale
             default: break
             }
-            d.volumeLayer = VolumeLayer(volume: loaded.gpu, quantity: quantity, scale: scale, smoothing: smoothing)
+            // Echo top and VIL are reflectivity products: nothing to dim.
+            let dims = state.content.kind != .echoTop && state.content.kind != .vil
+                && dimsLowConfidence(quantity, volume: volume)
+            d.volumeLayer = VolumeLayer(volume: loaded.gpu, quantity: quantity, scale: scale, smoothing: smoothing,
+                                        dim: dims ? lowConfidenceDim(quantity) : nil)
+            var dimmedNote = dims
             d.title = prefix + [site, quantity.name, what].joined(separator: " · ")
             if case .volume3D(let p) = state.content {
                 d.title = prefix + [site, quantity.name, title3D(p, quantity: quantity, exaggeration: geometry3D(i)?.exaggeration)]
@@ -160,10 +166,14 @@ extension ViewerModel {
                         // Storm-scale contrast on the surfaces: ±32 m/s unless the user set a range.
                         fscale = fscale.withRange(-32...32)
                     }
-                    d.fusionLayer = VolumeLayer(volume: loaded.gpu, quantity: fq, scale: fscale)
+                    let fusionDims = p.mode == .isosurface && dimsLowConfidence(fq, volume: volume)
+                    d.fusionLayer = VolumeLayer(volume: loaded.gpu, quantity: fq, scale: fscale,
+                                                dim: fusionDims ? lowConfidenceDim(fq) : nil)
+                    dimmedNote = dimmedNote || fusionDims
                 }
             }
-            d.detail = Presentation.utcStamp(volume.nominalTime)
+            d.detail = Presentation.utcStamp(volume.nominalTime) + (dimmedNote ? " · " + Self.lowConfidenceNote : "")
+            d.lowConfidenceDimmed = dimmedNote
             d.tags = analysisTags(key: loaded.key, volume: volume, sweepIndex: nil, quantity: quantity).tags
             d.dataTime = volume.nominalTime
             let selection = state.content.kind == .volume3D ? SweepSelection.all : state.content.sweepSelection
@@ -237,7 +247,8 @@ extension ViewerModel {
             parts.append(shown)
         }
         d.title = prefix + parts.joined(separator: " · ")
-        d.detail = Presentation.utcStamp(loaded.time) + " · " + text.offsets
+        d.detail = Presentation.utcStamp(loaded.time) + " · " + text.offsets + (layer.dim != nil ? " · " + Self.lowConfidenceNote : "")
+        d.lowConfidenceDimmed = layer.dim != nil
         if content.kind != .volume3D, content.kind != .ppi,
            context.compositeSamplers.sampler(layer, selection: content.sweepSelection, context: context) == nil {
             d.message = "No \(content.sweepSelection.title) sweeps carry \(quantity.name)"
@@ -267,8 +278,10 @@ extension ViewerModel {
         // Shorter forms of the detail for a narrow strip: the data time alone, then compact (the date of older data
         // stays; the renderer drops tags or shortens the title before it drops the last form).
         if let t = d.dataTime {
-            // The velocity colour range survives the shortening (it says how to read the colours), dropped only last.
-            let note = d.colourNote.map { [Presentation.utcStamp(t) + " · " + $0, Presentation.utcCompactStamp(t) + " · " + $0] } ?? []
+            // The velocity colour range and the low-confidence dimming survive the shortening (they say how to read the
+            // colours), dropped only last.
+            let kept = [d.colourNote, d.lowConfidenceDimmed ? Self.lowConfidenceNote : nil].compactMap { $0 }.joined(separator: " · ")
+            let note = kept.isEmpty ? [] : [Presentation.utcStamp(t) + " · " + kept, Presentation.utcCompactStamp(t) + " · " + kept]
             viewport.titleDetailAlternatives = (note + [Presentation.utcStamp(t), Presentation.utcCompactStamp(t)]).filter { $0 != d.detail }
         }
         if let loupe, loupe.viewport == i { viewport.loupe = loupe.loupe }

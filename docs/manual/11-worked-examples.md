@@ -57,19 +57,21 @@ from. The dealiasing details (⌥⇧D) show:
 
 | Sweeps | NI | Grade | Why |
 |---|---|---|---|
-| 0.3°, 0.7°, 1.5° | 7.6 m/s | GOOD, confidence 93–95 % | refined against a coincident high-NI sweep (0.4° or 2.0°) |
+| 0.3°, 1.5° | 7.6 m/s | GOOD, confidence 93 and 95 % | refined against a coincident high-NI sweep (0.4° or 2.0°) |
+| 0.7° | 7.6 m/s | FAIR, confidence 94 % | refined against 0.4°, but 531 gates (0.6 %) unfolded by three or more intervals at low confidence are left out, as the other elevations within 0.5° disagree |
 | 3.0°, 5.0°, 9.0° | 7.6 m/s | POOR, confidence 79–82 % | low NI, no coincident high-NI reference, no previous volume |
 | 0.4°, 2.0°, 7.0° and above | 48 m/s | GOOD | high NI: the reference itself |
 
 So the low-level structure in B is trustworthy, but the upper part of the section is partly drawn from POOR
 sweeps. The narrow yellow streaks (beyond +32 m/s) at about 1.5–2 km and at 9–10 km come from single rays; do not
-read them as features. Five minutes later, chained to 14:00, the same upper sweeps are FAIR
-([Figure 6.1](06-analysis-tools.md#dealiasing)).
+read them as features. To see which gates are in doubt, turn on dimming (**⌥⇧V**):
+[Figure 6.4](06-analysis-tools.md#dealiasing) shows this volume along 40°. Five minutes later, chained to 14:00,
+0.7° is GOOD and the upper sweeps are FAIR ([Figure 6.1](06-analysis-tools.md#dealiasing)).
 
 The VAD at 14:00 reaches well above 4 km AGL, so its mean wind over the levels up to 6 km AGL (from 229° at
-22 m/s) is the default storm motion for SRV ([Figure 6.7](06-analysis-tools.md#vad-wind-profile) shows the profile). The QVP shows a melting
+22 m/s) is the default storm motion for SRV ([Figure 6.8](06-analysis-tools.md#vad-wind-profile) shows the profile). The QVP shows a melting
 layer near 3 km; the app's estimate is 3.42 km with 50 % confidence, just enough to be used for POH
-([Figure 6.8](06-analysis-tools.md#quasi-vertical-profile-qvp-and-the-freezing-level)).
+([Figure 6.9](06-analysis-tools.md#quasi-vertical-profile-qvp-and-the-freezing-level)).
 
 ### A two-radar composite
 
@@ -141,12 +143,12 @@ As in the section, the strongest core reaches about 6 km, and weaker echo contin
 
 ### Column products
 
-6. Press **E** for the echo top and **L** for VIL ([Figures 6.13 and 6.14](06-analysis-tools.md#echo-top-vil-vil-density-and-poh)).
+6. Press **E** for the echo top and **L** for VIL ([Figures 6.14 and 6.15](06-analysis-tools.md#echo-top-vil-vil-density-and-poh)).
 7. Press **⌥⇧Z** and enter a freezing level. This volume has no dual-pol, so POH is undefined until you do, or
    until you fetch the environment (**⌥⇧E**): ERA5 gives 2.98 km at the radar at 15 UTC
-   ([Figure 6.9](06-analysis-tools.md#environment-panel-and-isotherms)). The figures here use 3.0 km entered by
+   ([Figure 6.10](06-analysis-tools.md#environment-panel-and-isotherms)). The figures here use 3.0 km entered by
    hand; the model's 2.98 km would change POH by less than 1 percentage point.
-8. Press **⇧C** and **⌥⇧C** for the cells and the table ([Figures 6.11 and 6.12](06-analysis-tools.md#cells-tracks-and-trends)).
+8. Press **⇧C** and **⌥⇧C** for the cells and the table ([Figures 6.12 and 6.13](06-analysis-tools.md#cells-tracks-and-trends)).
 
 Cell 0 at 14:55 (threshold 35 dBZ, like-with-like over 0.3°, 1.5°, 3.0°, 5.0° and 9.0°):
 
@@ -223,7 +225,7 @@ The VAD at 11:40 has 20 levels from 0.1 to 3.9 km: just short of 4 km AGL, so th
 
 3. Press **⇧C** to show cells, put the cursor on the Oulu cell (cell 1) and press **⇧M**: its tracked motion,
    from 229° at 19 m/s, becomes the storm motion.
-4. Press **S** ([Figure 6.4](06-analysis-tools.md#storm-relative-velocity-and-storm-motion)).
+4. Press **S** ([Figure 6.5](06-analysis-tools.md#storm-relative-velocity-and-storm-motion)).
 
 ### The caliper
 
@@ -262,8 +264,9 @@ cells north of it. Its track (yellow line with markers) comes from the south-wes
 ![Cell 1 table and trends](img/11c-ahti-cell-panel.png)
 
 *Figure 11.7. Cell 1 over seven volumes, 11:20–11:50 UTC. At 11:50: 63 dBZ at 4.3 km, ET45 `8.8+` (an open top),
-VIL 36, motion from 229° at 19 m/s. VIL fell from 44 to 36 kg/m² over the half hour. POH is blank: no
-freezing level was entered, and the QVP found no widespread precipitation around the radar to estimate one from.*
+VIL 36, motion from 229° at 19 m/s. VIL fell from 44 to 36 kg/m² over the half hour. POH, HHI and MESH are blank
+(—) in every row: no freezing level was entered, the QVP found no widespread precipitation around the radar to
+estimate one from, and MESH would also need the −20 °C height of an environment (**⌥⇧E**).*
 
 Reliability: the merge at 11:50 changes what "cell 1" is, so the changes at 11:50 (VIL down to 36, the
 maximum-Z height up from 1.4 to 4.3 km) are partly a change of object. Cell 1 ranks second in the table; the
@@ -436,12 +439,13 @@ NEXRAD of this year carries dual-pol moments; look at RHOHV (**C**) and ZDR (**D
 ### The couplet
 
 2. Press **V**, then **⇧R**, and click on the hook's tip
-   ([Figure 6.6](06-analysis-tools.md#couplet-caliper)).
+   ([Figure 6.7](06-analysis-tools.md#couplet-caliper)).
 
 The caliper on the 0.5° Doppler cut gives **Vrot 40.1 m/s, ΔV 80.2 m/s over 0.97 km**, beam centre 0.66 km MSL, at
 26.7 km. Its reliability statement: the inbound extreme (−56.7 m/s) was unfolded once and has only 45 %
 confidence (`! an extreme gate has low dealiasing confidence (45 %): it may be off by 2·NI`). The outbound
-(+23.5 m/s) has 98 %. At 27 km a 1° beam is about 0.47 km wide, so 0.97 km is about two beam widths: the couplet
+(+23.5 m/s) has 98 %. The gate loupe with dimming on shows that the inbound gate is not alone: five gates beside it
+are also at 45 % ([Figure 3.6](03-views-and-layouts.md#gate-loupe)). At 27 km a 1° beam is about 0.47 km wide, so 0.97 km is about two beam widths: the couplet
 is barely resolved and the true peak wind is likely higher.
 
 On raw velocity (**⇧V**) the same caliper gives Vrot 26.0 m/s (ΔV 52.0 m/s): the inbound gate is aliased. This is
@@ -449,7 +453,7 @@ why the caliper defaults to dealiased velocity, and why it shows each extreme's 
 
 The couplet search gives a consistent series: Vrot 40.0 m/s at 20:03 (reliability higher); 41.5 m/s at 0.9° at
 20:08 (moderate, flagged under-sampled) and 35.6 m/s at 2.4° (higher); 40.0 m/s at 20:12 (higher). Azimuthal shear
-at the hook exceeds +10 m/s/km ([Figure 6.5](06-analysis-tools.md#azimuthal-shear-and-divergence-llsd)).
+at the hook exceeds +10 m/s/km ([Figure 6.6](06-analysis-tools.md#azimuthal-shear-and-divergence-llsd)).
 
 The VAD has 57 levels and its 0–6 km mean (from 218° at 19.5 m/s) is the default storm motion.
 

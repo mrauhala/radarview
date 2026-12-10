@@ -37,6 +37,20 @@ struct PPIUniforms {
     metal::float4 foldedColor;   // range-folded gates (NEXRAD's purple)
 };
 
+/// A product grid (ProductGridLayer) drawn into one plan viewport. The camera part is PPIUniforms' (site = radar).
+struct ProductGridUniforms {
+    metal::float4 cameraInRadar; // as PPIUniforms, for the grid's site
+    metal::float4 rotation0;
+    metal::float4 rotation1;
+    metal::float4 rotation2;
+    metal::float4 projection;
+    metal::float4 grid;          // x, y = plane coordinates of point (0, 0) (m); z = 1 / spacing (1/m); w = earth radius (m)
+    metal::int4   size;          // x = nx; y = ny; z = 1: reliability given; w = low-reliability style (0 dim, 1 hatch)
+    metal::float4 style;         // x = reliable at or above; y = dim strength; z = hatch period (px); w = hatch line width (px)
+    metal::float4 background;
+    ScaleUniforms scale;
+};
+
 /// Camera for geographic vertices: camera-relative, with the centre split into hi + lo floats.
 struct GeoCameraUniforms {
     metal::float4 centreHi;      // xyz = camera-centre unit vector (earth-centred), high part

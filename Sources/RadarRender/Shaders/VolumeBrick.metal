@@ -24,25 +24,33 @@ static inline ushort brickCode(VolumeSample s, constant BrickUniforms& u) {
     }
 }
 
-/// Exact sample at a voxel centre (east, north in m from the radar; altitude in m MSL), as a brick code.
+/// Exact sample at a voxel centre (east, north in m from the radar; altitude in m MSL), as a brick code; `dim` is
+/// the sample's low-confidence dimming (0 none).
 static inline ushort brickSample(float east, float north, float altitude, constant BrickUniforms& u,
-                                 constant VolumeTable& t, constant VolumeTextures& tex) {
+                                 constant VolumeTable& t, constant VolumeTextures& tex, thread float& dim) {
+    dim = 0.0f;
     const float s = sqrt(east * east + north * north);
     if (s > t.beam.z) { return ushort(kBrickOutside); }
     const float gamma = s / t.earth.y;
     const VolumeSample v = sampleVolume(volumePoint(gamma, east, north, altitude - t.earth.w, t), u.dims.w, t, tex);
+    dim = v.state == kVolValue ? v.dim : 0.0f;
     return brickCode(v, u);
 }
 
+/// The brick; with `coding.w` also the low-confidence brick (1 where the voxel's value came from a gate below the
+/// confidence threshold).
 kernel void brickBuildKernel(uint3 tid [[thread_position_in_grid]],
                              constant BrickUniforms& u [[buffer(0)]],
                              constant VolumeTable& t [[buffer(1)]],
                              constant VolumeTextures& tex [[buffer(2)]],
-                             texture3d<float, access::write> brick [[texture(0)]]) {
+                             texture3d<float, access::write> brick [[texture(0)]],
+                             texture3d<float, access::write> lowConfidence [[texture(1)]]) {
     if (int(tid.x) >= u.dims.x || int(tid.y) >= u.dims.y || int(tid.z) >= u.dims.z) { return; }
     const float3 p = u.origin.xyz + (float3(tid) + 0.5f) * u.spacing.xyz;
-    const ushort code = brickSample(p.x, p.y, p.z, u, t, tex);
+    float dim;
+    const ushort code = brickSample(p.x, p.y, p.z, u, t, tex, dim);
     brick.write(float4(float(code) / 65535.0f, 0, 0, 0), tid);
+    if (u.coding.w > 0.0f) { lowConfidence.write(float4(dim > 0.0f ? 1.0f : 0.0f, 0, 0, 0), tid); }
 }
 
 /// Debug: the codes at arbitrary points (east, north, altitude), for comparison with the CPU reference.
@@ -55,7 +63,9 @@ kernel void brickProbeKernel(uint tid [[thread_position_in_grid]],
                              constant uint& count [[buffer(5)]]) {
     if (tid >= count) { return; }
     const float4 p = points[tid];
-    codes[tid] = brickSample(p.x, p.y, p.z, u, t, tex);
+    float dim;
+    const ushort code = brickSample(p.x, p.y, p.z, u, t, tex, dim);
+    codes[tid] = uint(code) | (dim > 0.0f ? 0x10000u : 0u);
 }
 
 static inline uint brickCodeAt(texture3d<float, access::read> brick, int3 v) {

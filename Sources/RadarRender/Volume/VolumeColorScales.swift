@@ -28,5 +28,14 @@ public enum VolumeColorScales {
         below: RGBA8(hex: 0x3c3f4a), above: RGBA8(hex: 0xffffff), units: "kg/m²", allowsSmoothing: false,
         ticks: stride(from: 0.0, through: 60, by: 10).map { $0 })
 
-    public static let all = [echoTop, echoTopUncertainty, vil]
+    /// Probability of hail (POH), % (product grids: `ProductGridLayer`).
+    public static let probabilityOfHail = ColorScale(
+        name: "Crameri lajolla (reversed, dark end cropped 20 %), POH", lutKey: "volume.poh.lajolla20",
+        lut: PublishedColorMaps.lajolla.reversed.cropped(0.20, 1.0, name: "lajolla reversed cropped 20")
+            .resampled(ColorScale.continuousLUTCount),
+        interpolation: .continuous, range: 0...100,
+        below: RGBA8(hex: 0x3c3f4a), above: RGBA8(hex: 0xffffff), units: "%", allowsSmoothing: false,
+        ticks: stride(from: 0.0, through: 100, by: 20).map { $0 })
+
+    public static let all = [echoTop, echoTopUncertainty, vil, probabilityOfHail]
 }

@@ -20,7 +20,6 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     private var analysisPanelWidth: NSLayoutConstraint?
     private(set) lazy var browserModel: SourceBrowserModel = makeBrowserModel()
     private var browser: SourceBrowserPanelController?
-    private var snapshotTimer: Timer?
     /// The status bar's map credit (`ViewerModel.mapCredit`), refreshed as the views move.
     private var shownMapCredit = "Map " + Basemap.attribution
     // MARK: Live (M4)
@@ -115,18 +114,26 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             emptyState.leadingAnchor.constraint(equalTo: metalView.leadingAnchor),
             emptyState.trailingAnchor.constraint(equalTo: metalView.trailingAnchor),
             emptyState.bottomAnchor.constraint(equalTo: metalView.bottomAnchor),
-            // Below the title strip drawn by the renderer.
-            probePanel.topAnchor.constraint(equalTo: metalView.topAnchor, constant: titleStripPoints + 10),
-            probePanel.leadingAnchor.constraint(equalTo: metalView.leadingAnchor, constant: 10),
-            probePanel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
             debugHUD.bottomAnchor.constraint(equalTo: metalView.bottomAnchor, constant: -10),
             debugHUD.leadingAnchor.constraint(equalTo: metalView.leadingAnchor, constant: 10),
-        ])
+        ] + Self.probePanelConstraints(probePanel, over: metalView, titleStrip: titleStripPoints))
         let width = analysisPanels.widthAnchor.constraint(equalToConstant: 0)
         width.isActive = true
         analysisPanelWidth = width
         analysisPanels.cells.onSelect = { [weak self] id in self?.model.selectTrack(id) }
         window.initialFirstResponder = metalView
+    }
+
+    /// The cursor readout at the map's top left, below the title strip drawn by the renderer. In a short window the
+    /// list of every quantity ends above the map's foot (its last lines cut) rather than covering the timeline and the
+    /// status bar.
+    static func probePanelConstraints(_ panel: NSView, over map: NSView, titleStrip: CGFloat) -> [NSLayoutConstraint] {
+        [
+            panel.topAnchor.constraint(equalTo: map.topAnchor, constant: titleStrip + 10),
+            panel.leadingAnchor.constraint(equalTo: map.leadingAnchor, constant: 10),
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            panel.bottomAnchor.constraint(lessThanOrEqualTo: map.bottomAnchor, constant: -10),
+        ]
     }
 
     /// Shows, hides and refreshes the analysis panels.
@@ -273,30 +280,6 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: Debug
-
-    /// Once a volume is loaded and on screen, renders the current scene offscreen at the drawable size and
-    /// writes it as PNG (verification aid for `--snapshot`).
-    func writeSnapshotWhenLoaded(to url: URL) {
-        snapshotTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.model.current != nil, !self.loader.isBusy, self.metalView.framesPresented > 0,
-                      self.renderer.canEncodeFrame else { return }
-                self.snapshotTimer?.invalidate()
-                self.snapshotTimer = nil
-                do {
-                    let size = self.model.drawableSize
-                    let image = try self.renderer.renderImage(self.metalView.scene, width: Int(size.x), height: Int(size.y))
-                    try writePNG(image, to: url)
-                    Log.render.info("""
-                        snapshot \(url.path, privacy: .public): \(Int(size.x))×\(Int(size.y)), \
-                        frames presented \(self.metalView.framesPresented), GPU \(self.renderer.statistics.lastGPUTime, format: .fixed(precision: 2)) ms
-                        """)
-                } catch {
-                    Log.render.error("snapshot failed: \(String(describing: error), privacy: .public)")
-                }
-            }
-        }
-    }
 
     private func debugText() -> String {
         let stats = renderer.statistics

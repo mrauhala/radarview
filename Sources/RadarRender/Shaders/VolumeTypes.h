@@ -34,7 +34,7 @@ struct VolumeTable {
     metal::float4 earth;         // x = effective earth radius R' (m), y = earth radius a (m), z = a / R', w = antenna height (m MSL)
     metal::float4 beam;          // x = half beam width (rad), y = undetect floor (physical), z = largest ground reach (m), w = range-folded code (0 = none)
     metal::int4   counts;        // x = entries, y = bands, z = flags (1 interpolable, 2 undetect is floor), w = groups
-    metal::float4 reserved;      // x = narrowest ray width (rad); y = range cells per metre (kVolumeRangeCells / cell span); z = smallest range step (m); w = 0
+    metal::float4 reserved;      // x = narrowest ray width (rad); y = range cells per metre (kVolumeRangeCells / cell span); z = smallest range step (m); w = low-confidence dimming strength (0 = off; VolumeTextures.dimPlanes)
     VolumeSweepEntry entries[kVolumeMaxSweeps];
     VolumeBand bands[kVolumeMaxBands];
     /// Slant range → band: cell i (i / reserved.y ≤ r < (i + 1) / reserved.y) holds a band starting at or
@@ -48,6 +48,10 @@ struct VolumeTable {
 struct VolumeTextures {
     const device ushort* planes[kVolumeMaxSweeps];
     metal::array<metal::texture1d<float>, kVolumeMaxSweeps> luts;
+    /// Low-confidence dimming (read only when the table's reserved.w > 0): per entry the companion quantity's plane
+    /// (VCONF: same gates, same layout) and the code below which a gate with a value is dimmed (0 = none on that entry).
+    const device ushort* dimPlanes[kVolumeMaxSweeps];
+    uint dimBelow[kVolumeMaxSweeps];
 };
 
 /// Colours of the non-data states and the colour axis.
@@ -112,7 +116,7 @@ struct ProjectionUniforms {
 /// Draws a precomputed side panel into a rectangle.
 struct PanelUniforms {
     metal::float4 rect;          // x0, y0, x1, y1 framebuffer pixels
-    metal::float4 target;        // x, y = render-target size (px); z, w = 0
+    metal::float4 target;        // x, y = render-target size (px); z = transposed (0/1); w = low-confidence dimming strength
     metal::float4 window;        // x = u at x0, y = u at x1 (table fractions 0…1); z = height fraction at y0, w = at y1
     metal::float4 grid;          // x = u step (fraction), y = height step (fraction), z = grid half width (px), w = 0
     metal::float4 gridColor;

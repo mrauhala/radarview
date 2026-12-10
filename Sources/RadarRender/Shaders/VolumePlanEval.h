@@ -44,6 +44,7 @@ static inline PlanResult planEmpty() {
     r.sample.entry2 = -1;
     r.sample.weight = 0.0f;
     r.sample.floored = 0;
+    r.sample.dim = 0.0f;
     r.covered = false;
     r.pseudo = false;
     r.aux = 0.0f;
@@ -116,7 +117,7 @@ static inline PlanResult planLayerAt(float gamma, float2 en, PlanProductParamete
             accumulate(acc, 0.0f, kVolAbove, chosen, op);
         } else {
             const VolumeGate g = readGate(t, tex, chosen, r, p);
-            accumulate(acc, g.value, g.state, chosen, op);
+            accumulate(acc, g.value, g.state, chosen, op, g.dim);
         }
     }
     out.sample = finish(acc, op);

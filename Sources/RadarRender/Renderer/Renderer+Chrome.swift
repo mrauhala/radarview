@@ -123,7 +123,7 @@ extension Renderer {
         if viewport.overlays.colorBar, let scale = viewport.primaryScale {
             // In the map part of the viewport (a MAX view's side panels stay clear).
             let area = Self.colorBarArea(viewport, clip: clip)
-            barUniforms = encodeColorBar(scale, box: area, top: box.y + stripHeight, theme: theme,
+            barUniforms = encodeColorBar(scale, box: area, top: box.y + stripHeight, theme: theme, note: viewport.legendNote,
                                          rects: &rects, labels: &labels)
         }
 
@@ -241,7 +241,7 @@ extension Renderer {
     }
 
     /// Lays out the colour bar on the right edge of `box`; returns the ramp uniforms (nil for a categorical legend).
-    private func encodeColorBar(_ scale: ColorScale, box: SIMD4<Float>, top: Float, theme: Theme,
+    private func encodeColorBar(_ scale: ColorScale, box: SIMD4<Float>, top: Float, theme: Theme, note: String? = nil,
                                 rects: inout InstanceWriter<RectInstance>,
                                 labels: inout InstanceWriter<GlyphInstance>) -> ColorBarUniforms? {
         let s = Float(uiScale)
@@ -252,6 +252,15 @@ extension Renderer {
         let noHalo = RGBA8(0, 0, 0, 0)
         let (x0, y0, x1, y1) = (g.panel.x, g.panel.y, g.panel.z, g.panel.w)
         let pad = g.pad, swatch = g.swatch
+        // The legend note (a product grid's reliability), in its own panel under the bar's, right-aligned.
+        if let note, !note.isEmpty {
+            let run = textCache.run(note, atlas: labelAtlas)
+            let top = (y1 + 4 * s).rounded(), height = (run.ascent * 1.9).rounded()
+            let left = max(box.x, x1 - run.width - 2 * pad)
+            rects.append(RectInstance(rect: SIMD4(left, top, x1, top + height), color: panelColor))
+            appendRun(run, origin: SIMD2((x1 - pad - run.width).rounded(), (top + height / 2 + run.ascent * 0.36).rounded()),
+                      color: textColor, halo: noHalo, to: &labels)
+        }
 
         if scale.isCategorical {
             let row = g.row

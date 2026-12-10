@@ -54,6 +54,10 @@ struct MarchUniforms {
     var light: SIMD4<Float>
     var mask: SIMD4<Float>
     var debug: SIMD4<Int32>
+    /// Low-confidence dimming: x = strength on the brick's colours (0 off), y = on the fusion colours.
+    var dim: SIMD4<Float> = .zero
+    /// What dimmed colours are mixed towards (the background).
+    var dimColour: SIMD4<Float> = .zero
 }
 
 struct Scene3DUniforms {
@@ -75,7 +79,7 @@ enum Volume3DShaderLayout {
     static let expectedSizes: [(name: String, swift: Int, metal: Int)] = [
         ("BrickUniforms", MemoryLayout<BrickUniforms>.stride, 4 * 16),
         ("MacroUniforms", MemoryLayout<MacroUniforms>.stride, 5 * 16),
-        ("MarchUniforms", MemoryLayout<MarchUniforms>.stride, 21 * 16),
+        ("MarchUniforms", MemoryLayout<MarchUniforms>.stride, 23 * 16),
         ("Scene3DUniforms", MemoryLayout<Scene3DUniforms>.stride, 64 + 9 * 16),
     ]
 }

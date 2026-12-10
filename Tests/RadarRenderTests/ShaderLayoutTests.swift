@@ -1,3 +1,4 @@
+import Metal
 import Testing
 @testable import RadarRender
 
@@ -21,5 +22,27 @@ import Testing
         #expect(MemoryLayout<ColorBarUniforms>.offset(of: \.scale) == 16)
         #expect(MemoryLayout<GlyphInstance>.offset(of: \.halo) == 48)
         #expect(MemoryLayout<GeoVertex>.offset(of: \.lo) == 16)
+        #expect(MemoryLayout<ProductGridUniforms>.offset(of: \.size) == 96)
+        #expect(MemoryLayout<ProductGridUniforms>.offset(of: \.scale) == 144)
+    }
+
+    /// The product-grid shader's reflection agrees with the Swift mirror.
+    @Test func productGridUniformsMatchTheShader() throws {
+        let context = try #require(PPIRenderTests.context)
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = context.library.makeFunction(name: "productGridVertex")
+        d.fragmentFunction = context.library.makeFunction(name: "productGridFragment")
+        d.colorAttachments[0].pixelFormat = .bgra8Unorm
+        let (_, reflection) = try context.device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo, .bufferTypeInfo])
+        let bindings = try #require(reflection).fragmentBindings
+        let binding = try #require(bindings.first { $0.type == .buffer && $0.index == 0 } as? MTLBufferBinding)
+        #expect(binding.bufferDataSize == MemoryLayout<ProductGridUniforms>.stride)
+        let s = try #require(binding.bufferStructType)
+        let offsets = Dictionary(uniqueKeysWithValues: s.members.map { ($0.name, $0.offset) })
+        #expect(offsets["grid"] == MemoryLayout<ProductGridUniforms>.offset(of: \.grid))
+        #expect(offsets["size"] == MemoryLayout<ProductGridUniforms>.offset(of: \.size))
+        #expect(offsets["style"] == MemoryLayout<ProductGridUniforms>.offset(of: \.style))
+        #expect(offsets["background"] == MemoryLayout<ProductGridUniforms>.offset(of: \.background))
+        #expect(offsets["scale"] == MemoryLayout<ProductGridUniforms>.offset(of: \.scale))
     }
 }

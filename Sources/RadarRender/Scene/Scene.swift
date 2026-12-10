@@ -29,8 +29,11 @@ public struct PPILayer {
     }
 }
 
-/// Dims the gates of a PPI layer where `quantity` (same sweep, same gates) is below `below`: the colour is mixed
-/// `strength` of the way towards the background.
+/// Dims the gates of a layer where `quantity` (same sweep, same gates) is below `below`: the colour is mixed
+/// `strength` of the way towards the background. Used by every view of a velocity-family moment (PPI, sections,
+/// CAPPI, MAX, 3D, composites, the gate loupe): where a view combines gates (interpolation, slabs, layers, 3D
+/// filtering) the result is dimmed when any gate that carries weight in it is (the minimum confidence of the
+/// contributing gates is below the threshold); a max / min shows one gate, and only that gate counts.
 public struct PPIDim: Hashable, Sendable {
     public var quantity: Quantity
     public var below: Double
@@ -41,6 +44,18 @@ public struct PPIDim: Hashable, Sendable {
         self.below = below
         self.strength = strength
     }
+
+    /// The threshold as a code of a plane with `encoding`: codes below it (sentinels excepted) are dimmed. Nil when
+    /// no value code can be below it, or every one is (then nothing is dimmed, as the PPI has always done).
+    public func belowCode(_ encoding: MomentEncoding) -> UInt32? {
+        guard encoding.gain > 0 else { return nil }
+        let code = ((below - encoding.offset) / encoding.gain).rounded(.up)
+        guard code > 1, code < 65535 else { return nil }
+        return UInt32(code)
+    }
+
+    /// Whether a value of the companion quantity is below the threshold.
+    public func isLow(_ value: Double?) -> Bool { value.map { $0 < below } ?? false }
 }
 
 /// How densely plan views name places (off: `OverlayOptions.placeLabels` false).
@@ -95,6 +110,13 @@ public struct MapAnnotation: Sendable {
     /// Where the label may go, in order of preference: the first inside the map is used (a ray's bearing where the
     /// ray leaves the view, a ring's radius on its visible arc). Empty: `labelPoint`.
     public var labelCandidates: [GeoPoint]
+    /// Readout panels: points the panel must not cover (a caliper's gate pair), kept `labelClearance` points clear;
+    /// the panel goes beside them (right, left, below, above, then the corners), inside the map and clear of the
+    /// colour bar and other panels.
+    public var labelAvoid: [GeoPoint] = []
+    public var labelClearance: Double = 0
+    /// Readout panels: lines wider than this (points) are wrapped between words (0: never).
+    public var labelWrapWidth: Double = 0
 
     public init(points: [GeoPoint] = [], closed: Bool = false, color: RGBA8, width: Double = 1.5, markers: [GeoPoint] = [],
                 markerSize: Double = 3, label: [String] = [], labelPoint: GeoPoint? = nil, labelAbove: Bool = false,
@@ -165,6 +187,9 @@ public struct Viewport {
     public var composite: CompositeLayer?
     /// Isotherms sloping along a vertical section (environment overlay; flat ones are `Localizer.height`).
     public var isotherms: [SectionIsotherm] = []
+    /// Products on a ground grid (POH, echo top…) drawn over a plan view's data, with their reliability; the
+    /// colour bar shows the last one's scale and its note.
+    public var productGrids: [ProductGridLayer] = []
 
     public init(rect: CGRect, camera: Camera, content: ViewportContent = .ppi, layers: [PPILayer] = [],
                 volumeLayers: [VolumeLayer] = [], overlays: OverlayOptions = OverlayOptions(),
@@ -196,8 +221,14 @@ public struct Viewport {
             case .quantity(let q): if let l = volumeLayers.dropFirst().first(where: { $0.quantity == q }) { return l.scale }
             }
         }
+        if content.isPlanView, let grid = productGrids.last { return grid.scale }
         if let composite { return composite.scale }
         return layers.first?.scale ?? volumeLayers.first?.scale
+    }
+
+    /// The note under the colour bar: what the dimming or hatching of the product grid it shows means.
+    public var legendNote: String? {
+        content.isPlanView ? productGrids.last?.legendNote : nil
     }
 }
 

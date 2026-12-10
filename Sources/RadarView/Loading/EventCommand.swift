@@ -275,16 +275,18 @@ enum ExportCredit {
 
     /// `overlays`: the credits of drawn overlays ("Lightning: FMI open data (CC BY 4.0)"), kept beside the data's.
     /// `mapCredit`: the map's credit for the view (`ViewerModel.mapCredit`); the full `Basemap.attribution` by default.
+    /// `notes`: what the image shows that its title strips may drop ("Low-confidence … dimmed"), first.
     static func make(data: String?, width: Double, scale: Double, overlays: [String] = [],
-                     mapCredit: String = Basemap.attribution) -> String {
+                     mapCredit: String = Basemap.attribution, notes: [String] = []) -> String {
+        let lead = notes.filter { !$0.isEmpty }.map { $0 + " · " }.joined()
         let map = "Map " + mapCredit
         let data = ([data].compactMap { $0 } + overlays).filter { !$0.isEmpty }.joined(separator: " · ")
-        guard !data.isEmpty else { return mapCredit }
+        guard !data.isEmpty else { return lead + mapCredit }
         let fits = { (text: String) in Double(text.count) * pointsPerCharacter * scale + 20 * scale <= width }
-        let full = data + " · " + map
+        let full = lead + data + " · " + map
         if fits(full) { return full }
         // Shorter wording; the data credit is kept even when the line still runs past the edge.
-        return data.replacingOccurrences(of: "Contains data from ", with: "")
+        return lead + data.replacingOccurrences(of: "Contains data from ", with: "")
             .replacingOccurrences(of: "EUMETNET MeteoGate Open Radar Data (OPERA)", with: "MeteoGate (OPERA)") + " · " + map
     }
 }

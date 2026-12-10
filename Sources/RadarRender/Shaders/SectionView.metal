@@ -19,7 +19,7 @@ static inline float cosM1Any(float x) { return metal::fabs(x) < 0.5f ? cosMinusO
 
 static inline VolumeSample outsideSample() {
     VolumeSample s;
-    s.value = 0.0f; s.state = kVolOutside; s.entry = -1; s.entry2 = -1; s.weight = 0.0f; s.floored = 0;
+    s.value = 0.0f; s.state = kVolOutside; s.entry = -1; s.entry2 = -1; s.weight = 0.0f; s.floored = 0; s.dim = 0.0f;
     return s;
 }
 
@@ -35,7 +35,8 @@ struct SectionEval {
 /// moves it is resolved per 2×2 pixel block (one point on a 2× display): the four fragments of a quad share the
 /// block centre's samples, each computing every fourth, and combine them with quad shuffles. At rest (flag 2)
 /// every pixel evaluates its own, without the blocks' stair steps. Ties go to the lowest sample index (centre
-/// line first, then offsets left to right), as in the CPU reference.
+/// line first, then offsets left to right), as in the CPU reference. Low-confidence dimming follows the value
+/// shown: max / min, the winning sample's; mean, any sample's (every value is in the mean).
 static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, constant VolumeTable& t,
                                         constant VolumeTextures& tex, constant SectionSegment* segments) {
     const int flags = int(u.slab.w);
@@ -78,6 +79,8 @@ static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, 
     int best = 1 << 20;                                     // sample index of acc.value
     int bestFloored = 0;                                    // acc.value leaned on the undetect floor
     int anyFloored = 0;
+    float bestDim = 0.0f;                                   // acc.value's low-confidence dimming
+    float anyDim = 0.0f;                                    // any value's (the mean's)
     const int first = perPixel ? 0 : lane, stride = perPixel ? 1 : 4;
     for (int i = first; i < samples; i += stride) {
         float3 q = p;
@@ -96,9 +99,13 @@ static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, 
         if (sj.state == kVolValue && (acc.count == 0 || (op == kOpMin ? sj.value < acc.value : sj.value > acc.value))) {
             best = i;
             bestFloored = sj.floored;
+            bestDim = sj.dim;
         }
-        if (sj.state == kVolValue) { anyFloored |= sj.floored; }
-        accumulate(acc, sj.value, sj.state, sj.entry, op);
+        if (sj.state == kVolValue) {
+            anyFloored |= sj.floored;
+            anyDim = metal::max(anyDim, sj.dim);
+        }
+        accumulate(acc, sj.value, sj.state, sj.entry, op, sj.dim);
     }
     // Combine the quad's four partial results (uniform branch: the flag is the same for the whole draw).
     for (ushort mask = 1; mask <= 2 && !perPixel; mask <<= 1) {
@@ -109,7 +116,9 @@ static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, 
         const int entry = metal::quad_shuffle_xor(acc.entry, mask);
         const int index = metal::quad_shuffle_xor(best, mask);
         const int otherFloored = metal::quad_shuffle_xor(bestFloored, mask);
+        const float otherDim = metal::quad_shuffle_xor(bestDim, mask);
         anyFloored |= metal::quad_shuffle_xor(anyFloored, mask);
+        anyDim = metal::max(anyDim, metal::quad_shuffle_xor(anyDim, mask));
         if (otherCount > 0) {
             const bool better = acc.count == 0 || (op == kOpMin ? value < acc.value : value > acc.value)
                                 || (value == acc.value && index < best);
@@ -118,6 +127,7 @@ static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, 
                 acc.entry = entry;
                 best = index;
                 bestFloored = otherFloored;
+                bestDim = otherDim;
             }
         }
         acc.sum += sum;
@@ -126,6 +136,7 @@ static inline VolumeSample evaluateSlab(float2 px, constant SectionUniforms& u, 
     }
     VolumeSample result = finish(acc, op);
     result.floored = op == kOpMean ? anyFloored : bestFloored;
+    result.dim = result.state == kVolValue ? (op == kOpMean ? anyDim : bestDim) : 0.0f;
     return result;
 }
 

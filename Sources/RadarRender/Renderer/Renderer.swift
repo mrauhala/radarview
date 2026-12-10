@@ -201,7 +201,7 @@ public final class Renderer {
             var y = Float(r.maxY) - 5 * s
             for line in credit.lines.reversed() {
                 let run = textCache.run(line, atlas: labelAtlas)
-                appendRun(run, origin: SIMD2(Float(r.minX) + 6 * s, y - run.descent),
+                appendRun(run, origin: SIMD2(credit.box.x + 6 * s, y - run.descent),
                           color: scene.theme.placeholderText, halo: scene.theme.textHalo, to: &glyphs)
                 y -= run.ascent + run.descent + 2 * s
             }
@@ -211,14 +211,18 @@ public final class Renderer {
         return true
     }
 
-    /// The map credit's lines in the first map view with a basemap (its index), and the box they cover (pixels), or
-    /// nil without a credit.
+    /// The map credit's lines in the first map view with a basemap (its index), else in the first 3D view (whose
+    /// image draws the basemap's lines too: an image of the 3D view alone carries the credit), and the box they cover
+    /// (pixels), or nil without a credit.
     private func creditLayout(_ scene: Scene) -> (index: Int, lines: [String], box: SIMD4<Float>)? {
         guard let credit = scene.credit, !credit.isEmpty,
-              let index = scene.viewports.firstIndex(where: { $0.content.isPlanView && $0.overlays.basemap }) else { return nil }
+              let index = scene.viewports.firstIndex(where: { $0.content.isPlanView && $0.overlays.basemap })
+                ?? scene.viewports.firstIndex(where: { $0.content.kind == .volume3D }) else { return nil }
         let map = scene.viewports[index]
-        let r = map.mapRect
         let s = Float(uiScale)
+        var r = map.mapRect
+        // 3D: right of the orientation gizmo in the lower-left corner (it reaches 78 points in).
+        if map.content.kind == .volume3D { r = CGRect(x: r.minX + CGFloat(74 * s), y: r.minY, width: max(1, r.width - CGFloat(74 * s)), height: r.height) }
         // Too long for the map's width (a narrow viewport of a many-panel layout): wrapped at the " · " between
         // credits, bottom line last.
         let measure = { (text: String) in self.textCache.run(text, atlas: self.labelAtlas).width }
@@ -286,6 +290,11 @@ public final class Renderer {
             drewContent = false
         }
         if !drewContent, !kind.isPlanView { encodePlaceholderBackground(viewport, pass: pass) }
+        if kind.isPlanView {
+            for grid in viewport.productGrids {
+                encodeProductGrid(grid, viewport: viewport, clip: pass.clip, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
+            }
+        }
         if kind.isPlanView {
             // A MAX view's map overlays stay in its plan, clear of the side panels.
             let map = viewport.mapRect.integral.intersection(pass.clip)

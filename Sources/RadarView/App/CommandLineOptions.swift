@@ -17,9 +17,15 @@ struct CommandLineOptions {
                RadarView --live-demo SOURCE,SITE,SECONDS [OUTDIR] [LAYOUT]   live mode without a window (at most 180 s)
                RadarView --help | -h | --version
 
-        Window:
+        Window (the window acts on these options only; the others set up --render-png):
           --latest N (1…48: the newest N volumes of the remembered source and site)   --layout 1…\(HangingProtocol.all.count)
-          --open-event source,site,start,end (also source,site+site,… or source,Place~250km,…)   --snapshot shown.png
+          --open-event source,site,start,end (also source,site+site,… or source,Place~250km,…)
+          --keys "⇧C ⌥⇧C V 2 →" (keys pressed in order once the files have loaded, as written in Help ▸ Keyboard;
+            also opt+shift+c, cmd+4, right; keys that open a dialog are refused)
+          --snapshot shown.png (what the window shows, map and panels, once loaded, keys done and analysis idle)
+          --snapshot-after s (wait s seconds more, 0…120)   --exit-after-snapshot (quit after writing it)
+          -MCPAllowClaudeControl YES|NO (Claude may control the window, this run only)
+          -"NSWindow Frame Viewer" "x y w h sx sy sw sh" (window and screen frames in points; remembered afterwards)
 
         Render (--render-png):
           --size WxH (default 1600x1200)   --scale s (pixel scale, above 0 and at most 4; default 2)   --layout 1…\(HangingProtocol.all.count)
@@ -60,6 +66,9 @@ struct CommandLineOptions {
         Environment (model profile and soundings, fetched before the analysis; costs are printed):
           --environment [auto|era5-arco|open-meteo|fmi-meps]   --no-soundings   --isotherms (0/−10/−20 °C in sections
           and 3D, with the credit)   --environment-panel out.png
+          --hail-maps DIR (with --environment and --cells: POH, its reliability, MESH, POSH and the −20 °C diagnostics
+          as maps on a 1 km grid, and the counts printed)   --hail-probe lat,lon[;lat,lon…] (the largest values within
+          10 km of each point, e.g. a hail report)
         """
 
     /// `--help` / `-h` and `--version`: print and exit 0, before anything else.
@@ -69,8 +78,17 @@ struct CommandLineOptions {
     var colourRanges: [(quantity: Quantity, range: ClosedRange<Double>)] = []
     var files: [URL] = []
     var renderPNG: URL?
-    /// Interactive mode: write the first fully loaded frame to this PNG (verification aid).
+    /// Interactive mode: write what the window shows (the map with the status bar, timeline and panels) to this PNG
+    /// once the launch files are loaded, `keys` performed and the analysis idle (verification aid).
     var snapshot: URL?
+    /// `--snapshot-after s`: seconds to wait before the snapshot (place names, map tiles and analysis arrive meanwhile).
+    var snapshotDelay: Double = 0
+    /// `--exit-after-snapshot`: quit once the snapshot is written.
+    var exitAfterSnapshot = false
+    /// `--keys`: key chords the window performs in order once the launch files have loaded.
+    var keys: [(chord: KeyChord, command: ViewerCommand)] = []
+    /// The options on the command line, in order (for `modeWarnings`).
+    var given: [String] = []
     /// Interactive mode: load the newest N volumes of the remembered source and site at launch.
     var latest: Int?
     var size = SIMD2<Int>(1600, 1200)
@@ -127,6 +145,10 @@ struct CommandLineOptions {
     var noSoundings = false
     var isotherms = false
     var environmentPanel: URL?
+    /// `--hail-maps DIR`: the column hail products as PNG maps (`RenderPNGCommand.printColumnPOH`).
+    var hailMaps: URL?
+    /// `--hail-probe lat,lon[;…]`: the column hail products near each point.
+    var hailProbes: [LatLon] = []
     var motion: StormMotion?
     var cellThreshold: Double?
     var noLikeWithLike = false
@@ -214,6 +236,9 @@ struct CommandLineOptions {
         }
         while i < arguments.count {
             let a = arguments[i]
+            if a.hasPrefix("-"), a.count > 1, !a.hasPrefix("-NS"), !a.hasPrefix("-Apple"), !a.hasPrefix("-psn"), a != Self.mcpControlArgument {
+                options.given.append(a)
+            }
             switch a {
             case "--help", "-h": options.help = true
             case "--version": options.version = true
@@ -230,6 +255,16 @@ struct CommandLineOptions {
                 if let v = value() { options.openEvent = v } else { options.errors.append("--open-event expects source,site,start,end") }
             case "--snapshot":
                 if let v = value() { options.snapshot = URL(fileURLWithPath: v) } else { options.errors.append("--snapshot needs a path") }
+            case "--snapshot-after":
+                if let v = value().flatMap(Double.init), v >= 0, v <= 120 { options.snapshotDelay = v } else {
+                    options.errors.append("--snapshot-after expects seconds (0…120)")
+                }
+            case "--exit-after-snapshot": options.exitAfterSnapshot = true
+            case "--keys":
+                switch Self.keyCommands(value() ?? "") {
+                case .success(let keys): options.keys += keys
+                case .failure(let error): options.errors.append(error.message)
+                }
             case "--size":
                 let parts = value()?.lowercased().split(separator: "x").compactMap { Int($0) } ?? []
                 if parts.count == 2, parts[0] > 0, parts[1] > 0, parts[0] <= 16384, parts[1] <= 16384 {
@@ -403,6 +438,13 @@ struct CommandLineOptions {
             case "--isotherms": options.isotherms = true
             case "--environment-panel":
                 if let v = value() { options.environmentPanel = URL(fileURLWithPath: v) } else { options.errors.append("--environment-panel needs a path") }
+            case "--hail-maps":
+                if let v = value() { options.hailMaps = URL(fileURLWithPath: v, isDirectory: true) } else { options.errors.append("--hail-maps needs a directory") }
+            case "--hail-probe":
+                let points = (value() ?? "").split(separator: ";").map { $0.split(separator: ",").compactMap { Double($0) } }
+                if !points.isEmpty, points.allSatisfy({ $0.count == 2 }) {
+                    options.hailProbes = points.map { LatLon(latitude: $0[0], longitude: $0[1]) }
+                } else { options.errors.append("--hail-probe expects lat,lon[;lat,lon…]") }
             case "--dealias-panel":
                 if let v = value() { options.dealiasPanel = URL(fileURLWithPath: v) } else { options.errors.append("--dealias-panel needs a path") }
             case "--motion":
@@ -519,14 +561,23 @@ struct CommandLineOptions {
             default:
                 // Ignore AppKit/Xcode launch arguments such as -NSDocumentRevisionsDebugMode YES or -psn_….
                 if a.hasPrefix("-psn") { break }
-                if a.hasPrefix("-NS") || a.hasPrefix("-Apple") { i += 1; break }
+                // AppKit's argument domain (-NSWindow… value) and the MCP switch for this run only (-MCPAllowClaudeControl
+                // YES|NO, not saved): passed through to UserDefaults with their value.
+                if a.hasPrefix("-NS") || a.hasPrefix("-Apple") || a == Self.mcpControlArgument { i += 1; break }
                 if a.hasPrefix("-") { options.errors.append("unknown option \(a)"); break }
                 options.files.append(URL(fileURLWithPath: a))
             }
             i += 1
         }
+        if options.renderPNG == nil, options.snapshot == nil {
+            if options.given.contains("--snapshot-after") { options.errors.append("--snapshot-after needs --snapshot") }
+            if options.exitAfterSnapshot { options.errors.append("--exit-after-snapshot needs --snapshot") }
+        }
         return options
     }
+
+    /// `-MCPAllowClaudeControl YES|NO`: Claude control of the window for this run, not remembered (MCPAppIntegration).
+    static let mcpControlArgument = "-MCPAllowClaudeControl"
 
     /// `QUANTITY=min,max` (`velocity` and `reflectivity` stand for VRADH and DBZH, as in MCP's colour_range).
     static func colourRange(_ text: String) -> (quantity: Quantity, range: ClosedRange<Double>)? {

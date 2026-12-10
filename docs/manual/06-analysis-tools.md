@@ -26,6 +26,9 @@ fold (0–100 %); and VFOLD, the number of 2·NI intervals added at each gate. T
    0.4° Doppler sweep for the 0.3° low-PRF sweep), other elevations adjusted for the wind change with height,
    and the previous volume's result.
 5. A per-gate confidence: the weighted share of reference votes that agree with the chosen fold.
+6. A cross-check of large folds: on a low-NI sweep, a gate unfolded by three or more intervals is left out of
+   VRADDH when another validated sweep within 0.5° of elevation sees it a fold or more away and none agrees. This
+   catches small patches beyond the end of the coincident sweep's echo, which have nothing else to check them.
 
 Fill rays (rays whose every gate holds one value at the Nyquist limit, as in FMI's 2009 125 m dual-PRF sweeps)
 are ignored. A sweep that fails input checks is never used as a reference.
@@ -36,7 +39,15 @@ is replaced, and the title says so: `provider VRADDH rejected · conf 94 % · re
 **How to use it.** Press **V**: dealiased velocity is the default. **⇧V** shows the raw field. **⇧O** shows
 VCONF and **⇧F** shows VFOLD. **⌥⇧D** opens the dealiasing details panel. **Analysis ▸ Chain Dealiasing to the
 Previous Volume** (on by default) lets the previous volume's result vote on the low-NI sweeps. **⌥⇧V** dims
-gates with VCONF below 50 % in VRADDH and SRV.
+gates with VCONF below 50 % in VRADDH and SRV, in every view that shows them: the PPI, sections, CAPPI, MAX,
+composites, 3D and the gate loupe. The title of each dimmed view says `conf < 50 % dimmed` where it fits.
+
+**How dimming combines.** A pixel made from several gates is no more reliable than the least reliable of them.
+An interpolated pixel, a slab or layer mean, a composite mean and a 3D sample between voxels are dimmed if any
+gate that contributed is below 50 %. A maximum, a minimum or a nearest pixel shows one gate and is dimmed if
+that gate is. Interpolation never turns a low-confidence gate into a clean pixel. (Velocity itself is never
+interpolated between sweeps; the rule shows in slabs, MAX layers, composites and 3D.) A view of a volume without
+VCONF dims nothing and does not claim to.
 
 **Reading its reliability.** The title-strip pill grades each sweep:
 
@@ -48,17 +59,21 @@ gates with VCONF below 50 % in VRADDH and SRV.
 
 The grade falls to FAIR when the mean confidence is below 75 %, more than 10 % of gates are unresolved
 (confidence below 50 %), the sweep has a low Nyquist velocity (below 25 m/s) without a coincident reference but
-with a previous volume, or an input check found a problem. It falls to POOR below 50 % mean confidence, above 25 %
-unresolved, or for a low-NI sweep with neither a coincident reference nor a previous volume. A provider field that
-RadarView kept is graded good.
+with a previous volume, an input check found a problem, or more than 0.5 % of the gates are left out as folds of
+three or more at low confidence (the details panel says how many of them other elevations contradicted). It falls
+to POOR below 50 % mean confidence, above 25 % unresolved, or for a low-NI sweep with neither a coincident
+reference nor a previous volume. A provider field that RadarView kept is graded good.
 
 ![Dealiasing details panel](img/06-dealias-panel.png)
 
 *Figure 6.1. The dealiasing details of Paula's 14:05 UTC volume (⌥⇧D). One line per sweep: Nyquist velocity,
 grade, mean confidence, unresolved and unfolded fractions, and the references used. The low-NI (7.6 m/s) sweeps
-at 0.3°, 0.5°, 0.7° and 1.5° were refined against a coincident sweep and graded GOOD: the high-NI 0.4° or 2.0°,
-or for 0.7° the 0.5° sweep (itself refined against 0.4°). 3.0°, 5.0° and 9.0° have no coincident high-NI sweep
-and are FAIR, with the previous volume used. The lower block reports the LLSD confidence mask per sweep. The last
+at 0.3°, 0.5°, 0.7° and 1.5° were refined against a coincident high-NI sweep, 0.4° or 2.0°, and graded GOOD.
+0.7° is first anchored to 0.5°, the nearest elevation already dealiased, and then refined against 0.4°; the line
+under it says so. Lines such as `278 gates unfolded by ≥ 3 left out: the other elevations within 0.5° disagree`
+count the gates the cross-check of large folds (step 6) took out of VRADDH. 3.0°, 5.0° and 9.0° have no
+coincident high-NI sweep and are FAIR, with the previous volume used. The lower block reports the LLSD confidence
+mask per sweep. The last
 two lines give the freezing level in use (here the bright-band estimate, 3.42 km at 50 % confidence) and the echo
 top that POH and VIL density are computed from.*
 
@@ -72,6 +87,21 @@ Puolanka, and south-west of Oulu are where the dealiased field may be off by 2·
 
 *Figure 6.3. VFOLD of the same sweep. Grey is 0 (unchanged); oranges and reds are +1 to +4 folds, blues −1 to
 −4. The bands follow the wind field: about 15 m/s per fold at NI 7.6 m/s.*
+
+With dimming on, the gates that VCONF marks below 50 % fade towards grey wherever the velocity is drawn. Figure
+6.4 shows it in a section, where the upper low-NI sweeps of a first volume are least sure; on the command line it
+is `--analysis dim`.
+
+![Low-confidence dimming in a velocity section](img/06-dim-section.png)
+
+*Figure 6.4. Low-confidence dimming (⌥⇧V) in Paula's first volume, 14:00 UTC: A, the 0.3° VRADDH; B, a section
+110 km along 40° from Utajärvi, nearest sampling. The dark grey and brownish blocks in B are gates below 50 %
+confidence, dimmed: at 2.7–5.9 km, 48–62 km along the line (the 3.0° and 5.0° sweeps, both POOR in this volume),
+and at 1.2–1.9 km, 72–77 km along. Dimming applies to values beyond the colour range too: part of the yellow
+(above +32 m/s) at 1.1–1.7 km near 68 km is olive. The hatched block at 1.3–2.5 km, 83–96 km along, is nodata:
+0.7° gates with VCONF 13–24 % that the cross-check of large folds left out of VRADDH (the raw VRADH there is
+measured). The titles here are too narrow for `conf < 50 % dimmed`; the credit line says `Low-confidence
+dealiased gates (VCONF < 50 %) dimmed in A, B`.*
 
 **Model wind as a first guess.** With an environment loaded (chapter 2), Analysis ▸ Environment ▸ Dealiasing
 First Guess (Model Wind) adds the model's wind at the radar, projected on each beam, as a reference: **Where the
@@ -137,7 +167,7 @@ motion (**⇧M**), when there is one, is measured.
 
 ![Storm-relative velocity](img/06-srv.png)
 
-*Figure 6.4. SRV of the Ahti cell, 21 June 2021 11:40 UTC, with the cell's own tracked motion (from 229° at
+*Figure 6.5. SRV of the Ahti cell, 21 June 2021 11:40 UTC, with the cell's own tracked motion (from 229° at
 19 m/s) entered. The VAD of this volume reaches only 3.9 km (3.8 km above the radar), short of the 4 km AGL it
 needs, so it does not give a default motion. Look at
 Oulu and Oulunsalo: inbound (blue) south of Oulu next to outbound (red) to its north-west.*
@@ -169,7 +199,7 @@ fold-repaired").
 
 ![Azimuthal shear](img/06-ashr.png)
 
-*Figure 6.5. ASHR at 0.5°, KTLX, 20 May 2013 20:08 UTC. The yellow blob west of Moore is above +10 m/s/km, the
+*Figure 6.6. ASHR at 0.5°, KTLX, 20 May 2013 20:08 UTC. The yellow blob west of Moore is above +10 m/s/km, the
 top of the colour range: the Moore tornado's parent circulation. Blue (anticyclonic) shear lies just south of
 it.*
 
@@ -190,9 +220,11 @@ aliased data every fold line is a false shear line; LLSD uses dealiased velocity
 
 **How to use it.** Press **⇧R**, then on a velocity PPI either click near a couplet (the caliper searches
 within 4 km of the click) or drag from one gate to another. Several calipers can be on the map; **⌥R** removes
-them. The caliper is measured on the sweep you see, on the quantity you see (VRADDH, SRV or raw VRADH).
+them. The caliper is measured on the sweep you see, on the quantity you see (VRADDH, SRV or raw VRADH). The
+readout sits beside the gate pair, at least 28 points clear of both gates, so it covers neither the pair nor
+the couplet around it; lines longer than 250 points wrap, indented.
 
-The label reads, line by line:
+The readout of Figure 6.7 reads, line by line:
 
 ```
 Vrot 40.1 m/s · ΔV 80.2 m/s
@@ -201,8 +233,11 @@ range 26.7 km · beam centre 0.66 km MSL
 cyclonic · VRADDH 0.5°
 out +23.5 m/s · fold +0 · conf 98 %
 in -56.7 m/s · fold -1 · conf 45 %
-! an extreme gate has low dealiasing confidence (45 %): it may be off by 2·NI
+! an extreme gate has low dealiasing confidence
+  (45 %): it may be off by 2·NI
 ```
+
+The first line is amber when the caliper has a warning and white when it has none.
 
 **Reading its reliability.** The warnings (lines starting with `!`) are the reliability statement:
 
@@ -220,10 +255,12 @@ so the KTLX couplet below (0.97 km) is at that limit.
 
 ![Couplet caliper on the Moore tornado](img/06-caliper.png)
 
-*Figure 6.6. Caliper on KTLX 0.5° VRADDH, 20:08 UTC: Vrot 40.1 m/s, ΔV 80.2 m/s over 0.97 km, beam centre 0.66
-km MSL. The inbound extreme (−56.7 m/s, fold −1) has only 45 % confidence, and the caliper says so. Measured on
+*Figure 6.7. Caliper on KTLX 0.5° VRADDH, 20:08 UTC: Vrot 40.1 m/s, ΔV 80.2 m/s over 0.97 km, beam centre 0.66
+km MSL. The inbound extreme (−56.7 m/s, fold −1) has only 45 % confidence, and the caliper says so: the readout,
+to the east of the pair and clear of the couplet, has an amber first line and the warning at the end. Measured on
 raw velocity instead, the same couplet gives Vrot 26.0 m/s (ΔV 52.0 m/s), because the inbound gate is aliased.
-The purple area at the lower right is range-folded data.*
+The purple area at the lower right is range-folded data. Figure 3.6 shows the gates around the inbound extreme in
+the loupe.*
 
 **Failure modes.**
 
@@ -251,7 +288,7 @@ column that ends there ends because of the scan strategy, not the wind: at Utaj�
 
 ![VAD wind profile panel](img/06-vad-panel.png)
 
-*Figure 6.7. Paula, 14:00–14:10 UTC: the hodograph at 14:10 (32 levels) and the barbs. The storm motion line at
+*Figure 6.8. Paula, 14:00–14:10 UTC: the hodograph at 14:10 (32 levels) and the barbs. The storm motion line at
 the bottom says where the motion came from; here it was entered by hand (`from 230° at 21.0 m/s (entered)`).*
 
 **Reading its reliability.** The number of levels and their height range are the first check: a profile with
@@ -282,24 +319,30 @@ Leave it empty to use the precedence below.
 captions, Claude's tools) takes it in this order:
 
 1. your value (**⌥⇧Z**);
-2. the model of the environment (chapter 2) at the volume's time: with ERA5, each cell takes the 0 °C height
-   at its own centroid from the model's grid, and titles give the value at the radar; with other models, the
-   profile at the radar. If you choose **Analysis ▸ Environment ▸ Freezing Level from the Nearest Sounding**,
-   the nearest sounding is used here instead;
+2. the model of the environment (chapter 2) at the volume's time: with ERA5, POH takes the 0 °C height at each
+   grid column from the model's sloping surface (bilinear between the 0.25° grid points), and titles give the
+   value at the radar; with other models, the profile at the radar. If you choose **Analysis ▸ Environment ▸
+   Freezing Level from the Nearest Sounding**, the nearest sounding is used here instead, as one value;
 3. the radar's bright-band estimate, when its confidence is at least 50 %.
 
 The others are shown as cross-checks with their differences in the environment panel
-([Figure 6.9](#environment-panel-and-isotherms)):
+([Figure 6.10](#environment-panel-and-isotherms)):
 
 ```
 freezing level 2.98 km MSL — ERA5 0.25° 15:00Z, ±0.1 km typical, higher reliability, worse near storms
-cells take the model's 0 °C surface at their centroid (2.49–3.14 km MSL within the radar's reach)
+POH takes the model's 0 °C surface at each column (2.49–3.14 km MSL within the radar's reach)
+−20 °C level for MESH/POSH 6.06 km MSL — ERA5 0.25° 15:00Z, ±0.1 km typical, higher reliability, worse near storms; per column from the model's surface
 cross-check: 2.90 km MSL — Jyvaskyla Airport 18Z sounding, ±0.1 km typical, higher reliability, 102 km away, 3.0 h later (-0.07 km)
 ```
 
+Your value overrides the surface too: with it, every column takes that one value. The −20 °C height (for MESH
+and POSH, below) comes from the same source as the freezing level when that is the model or the sounding; under
+your value or a bright-band estimate, which have no −20 °C partner, it is the model's. Without an environment
+there is no −20 °C height, and MESH and POSH are not computed.
+
 ![QVP panel](img/06-qvp-panel.png)
 
-*Figure 6.8. QVP of the 9.0° sweep, Paula 14:12 UTC. The melting layer shows near 3 km AGL: a ZDR peak, an
+*Figure 6.9. QVP of the 9.0° sweep, Paula 14:12 UTC. The melting layer shows near 3 km AGL: a ZDR peak, an
 RHOHV dip and a small reflectivity peak. The app's estimate for this period is 3.42 km with 50 % confidence,
 just enough to be used.*
 
@@ -338,35 +381,51 @@ When nothing is fetched yet, the panel states why and has **Fetch** (and **Cance
 
 ![Environment panel](img/06-environment-panel.png)
 
-*Figure 6.9. The environment of the Kuopio volume of 28 June 2009, 15:00 UTC (⇧E). ERA5 is the only source for
+*Figure 6.10. The environment of the Kuopio volume of 28 June 2009, 15:00 UTC (⇧E). ERA5 is the only source for
 that date: MEPS keeps only the current runs (the dates in the reason are those of the day the image was made) and
 Open-Meteo has no pressure levels before 2021. At the radar the model puts 0 °C at 2.98 km, −10 °C at 4.58 km and
 −20 °C at 6.06 km, marked on the T/Td chart. The Jyvaskyla Airport 18Z sounding, 102 km away and 3 hours later, is
 listed beside the model: 0 °C 2.90 km, 0.07 km lower. The VAD reaches only 2.0 km above the radar, so the SRV
 motion in use is the model's 0–6 km mean wind, from 321° at 6.9 m/s: in the hodograph the ringed S lies on M.
-CAPE is 549 J/kg at most, low reliability.*
+CAPE is 549 J/kg at most, low reliability. The credits at the foot name ERA5 (Hersbach et al. 2020; Copernicus
+Climate Change Service / ECMWF, CC BY 4.0, via Google's ARCO-ERA5) with the Copernicus licence notice, and IGRA
+v2 for the sounding.*
 
 **Isotherms.** **⌥I** (Analysis ▸ Environment ▸ Isotherms 0/−10/−20 °C) draws the three isotherms: lines with
 labels in vertical sections, translucent levels in the 3D view, and lines in Claude's time–height images
 (`column_history`). With ERA5 the section lines slope with the model's grid, sampled every 2 km along the
 section ("0 °C 2.85–3.02 km (ERA5 0.25°, sloping)"); where the height varies by less than 50 m along the section
 the label gives one value. Without the model's grid they are flat at the profile's height. While they are shown,
-images carry the data credit, for ERA5 "Contains modified Copernicus Climate Change Service information" with the
-year.
+images carry the data credit. For ERA5 it gives the hours of the fields used, then the licence notice, for
+example "Isotherms: ERA5 2009-06-28 14–15 UTC (CC BY 4.0); Contains modified Copernicus Climate Change Service
+information 2026". The notice is the Copernicus licence's wording; its year is the year the image was made (the
+licence leaves "[Year]" open; the year of publication is the usual reading), not the year of the data, which is
+why the data's own date comes first.
 
 ![Isotherms in a section](img/06-isotherms-section.png)
 
-*Figure 6.10. Isotherms (⌥I) in a south–north section through the Kuopio storm at 15:00 UTC, 35–67 km north of
+*Figure 6.11. Isotherms (⌥I) in a south–north section through the Kuopio storm at 15:00 UTC, 35–67 km north of
 the radar (south at the left). Along these 31 km the model's heights vary by less than 50 m, so the lines look
-flat: 0 °C at 2.93 km, −10 °C at 4.56 km and −20 °C at 6.03 km, slightly lower than at the radar (Figure 6.9).
+flat: 0 °C at 2.93 km, −10 °C at 4.56 km and −20 °C at 6.03 km, slightly lower than at the radar (Figure 6.10).
 Echo of 50 dBZ and more (crimson to pink) reaches from below the 0 °C line, through the −10 °C line, to above
-the −20 °C line at 6.3–7 km, about 9–17 km along the section. The PPI's credit line names ERA5 as the source of
-the isotherms.*
+the −20 °C line at 6.3–7 km, about 9–17 km along the section. The PPI's credit line names the isotherms' source
+between the radar data and the map: `Isotherms: ERA5 2009-06-28 14–15 UTC (CC BY 4.0); Contains modified
+Copernicus Climate Change Service information 2026`.*
 
 **Dealiasing first guess.** Analysis ▸ Environment ▸ Dealiasing First Guess (Model Wind) gives the dealiaser the
 model wind profile at the radar, projected on each beam: **Off** (default), **Where the VAD Has No Reference**
 (the model wind only fills heights the volume's own VAD does not reach), or **Instead of the VAD References**.
 The dealiasing panel names the source of the first guess. See the dealiasing section for when it helps.
+
+**Finnish context for MUCAPE and shear.** Tuovinen, Rauhala and Schultz (2015, *Wea. Forecasting* 30,
+1064–1076) compared 23 significant-hail days in Finland (hail of 5 cm or more, 1972–2011) with 93 thunderstorm
+days (Jokioinen 12 UTC soundings, 2007–13). Most-unstable CAPE averaged 1464 J/kg on significant-hail days (75 %
+above 922) against 593 J/kg on thunderstorm days (75 % below 826); 0–6 km shear 17.5 m/s (75 % above 12) against
+10.2 m/s (75 % below 13.5), with a Finnish summer mean of 11.5 m/s. ERA5 at Kuopio, 28 June 2009 14:55 (MUCAPE
+539 J/kg, 0–6 km shear 9.6 m/s, on a day with 8 cm hail) sits among the thunderstorm days. The methods differ:
+the paper's hail soundings were the nearest ones, modified at the lowest level with a nearby surface observation,
+and its shear took the sounding level nearest below 6 km; the panel shows an unmodified model column (CAPE marked
+low reliability) and shear from 10 to 6000 m. Use the numbers to place a value, not as a hail probability.
 
 **Failure modes.** The model is not the storm: near convection the 0 °C level, the low-level wind and CAPE
 differ from a 31 km grid box. A sounding 100 km and three hours away describes another air mass as often as
@@ -377,7 +436,8 @@ the same one: read the differences, do not average them.
 **What it computes.** Storm cells by 3D region growing in native polar geometry (as SCIT and TITAN do on other
 grids): gates at or above a threshold (35, 40 or 45 dBZ), connected within a sweep and between sweeps whose
 footprints overlap. For each cell: maximum reflectivity and its height, the 18 and 45 dBZ echo tops (ET18, ET45),
-VIL, VIL density (VILD), POH, the largest caliper Vrot inside it, and its motion. Cells are tracked from volume to
+VIL, VIL density (VILD), POH with the range the beams allow, MESH (with an environment), the largest caliper Vrot
+inside it, and its motion. Cells are tracked from volume to
 volume by footprint overlap after extrapolating their motion, with merges and splits. Motion is a least-squares
 fit of the centroid track since the last merge or split.
 
@@ -396,26 +456,30 @@ Click a row in the table to select a cell: the views centre on it and the 3D reg
 
 ![Cells](img/06-cells.png)
 
-*Figure 6.11. Cells at 35 dBZ in the Kuopio storm, 28 June 2009 14:55 UTC. Each cell has a white outline and a
+*Figure 6.12. Cells at 35 dBZ in the Kuopio storm, 28 June 2009 14:55 UTC. Each cell has a white outline and a
 track line; the selected cell (yellow) is labelled with its id, maximum Z and VIL: `0 · 64 dBZ · VIL 39`.*
 
 ![Cell table and trends](img/06-cell-panel.png)
 
-*Figure 6.12. The cell table and the trends of cell 0 over six volumes (14:30–14:55 UTC). Freezing level 3.0 km
-entered by hand. A hollow marker is an open top (no sweep above, so a lower bound): here ET18 from 14:40 on.
-The footer names the sweeps used for like-with-like trends.*
+*Figure 6.13. The cell table and the trends of cell 0 over six volumes (14:30–14:55 UTC). Freezing level 3.0 km
+entered by hand, so POH and HHI are filled in (cell 0: POH 100 %, HHI 10.9) but MESH is blank (—): a freezing
+level entered by hand brings no −20 °C height, and MESH needs the environment's. `?` marks a POH or HHI the beams
+leave poorly constrained; every cell but cell 0 has at least one. A hollow marker is an open top (no sweep above,
+so a lower bound): here ET18 from 14:40 on. The footer names the sweeps used for like-with-like trends.*
 
 The table columns:
 
 | Column | Meaning |
 |---|---|
 | Cell | the track id |
-| Rank | order by VIL, then max Z, the 45 dBZ top and volume for ties (the table header says "by VIL"); a simple ordering, not a severity rating |
-| Max Z, Z ht km | the maximum reflectivity and the beam-centre height (MSL) where it is |
-| ET45 km | 45 dBZ echo top (MSL); `8.8+` means an open top: at least 8.8 km |
+| Rank | order by VIL, then max Z, the 45 dBZ top and volume for ties (the header says so, "Cells by VIL, then max dBZ, the 45 dBZ echo top, volume", and gives the number of cells); a simple ordering, not a severity rating |
+| Max Z, Z ht | the maximum reflectivity and the beam-centre height (km MSL) where it is |
+| ET45 | 45 dBZ echo top (km MSL); `8.8+` means an open top: at least 8.8 km |
 | VIL | kg/m² |
 | VILD | VIL density, g/m³, per column: VIL / interpolated 18 dBZ echo top, from the column with the most VIL that has such a top; blank only when no column of the cell has one |
-| POH | probability of hail, % (needs a freezing level) |
+| POH | probability of hail, % (needs a freezing level): the highest over the cell's columns; `?` = poorly constrained, the beams allow a POH range wider than 50 points (below); where the 45 dBZ top is open, hover the value for FMI's extrapolated estimate |
+| HHI | FMI's hail index, 0–15 (below): from the cell's largest H45 − H0; `?` = the beams allow a range wider than 7.5; hover the value for FMI's THI and, with an open 45 dBZ top, the extrapolated estimate |
+| MESH | maximum expected hail size, mm (Witt et al. 1998; needs the environment's −20 °C height): the column with the largest SHI; `+` = lower bound (hail flux in the highest beam), `?` = the beams allow more than a factor of two |
 | Vrot | the largest rotational caliper Vrot whose midpoint lies in the cell in that volume; "—" if none |
 | Motion | direction the cell moves *from*, and speed: `338° 10 m/s` |
 
@@ -432,7 +496,7 @@ The table columns:
 **Failure modes.** Cells touching through weak bridges merge; raise the threshold. A merge or split restarts
 the motion estimate, so a new cell has no motion ("—").
 
-In Figure 6.12 cell 0 has ET45 5.9 km and POH 100 %. Both are right: ET45 is the beam top of the highest gate at
+In Figure 6.13 cell 0 has ET45 5.9 km and POH 100 %. Both are right: ET45 is the beam top of the highest gate at
 45 dBZ or more (the 5.0° tilt), while POH takes the 45 dBZ top interpolated between tilts (next section). Over the
 core the 9.0° tilt, 4 km higher at 55 km range, still measures 44–46.5 dBZ, so 45 dBZ reaches about 8.8 km:
 H45 − H0 ≈ 5.8 km with H0 3.0 km, and POH is clipped to 100 %. Claude's `list_cells` gives that top
@@ -456,6 +520,19 @@ H45 − H0 ≈ 5.8 km with H0 3.0 km, and POH is clipped to 100 %. Claude's `lis
   45 dBZ echo top and H0 the freezing level, both in km. The relation is from Swiss and Dutch data; verify it
   locally.
 
+**Where POH comes from.** Waldvogel et al. (1979) marked hail where echoes stronger than 45 dBZ reach more than
+1.4 km above the freezing level; POH is 50 % at exactly that height (0.319 + 0.133 · 1.4 = 0.505). FMI has used
+POH since 2003. As quoted in Saltikoff et al. (2010): in Belgium (Delobbe et al. 2005) 94 % of the verification
+cases had POH of 50 % or more and every event with hail of at least 2 cm had POH of at least 80 %, but the false
+alarm rate could not be determined; in the Netherlands (Holleman 2001) the critical success index was 0.48 and
+0.56 for two datasets after keeping only cases with a freezing level of 2 km or more (several May cases of
+"winter hail" from shallow clouds verified poorly), and the choice of warning threshold moved the balance between
+false alarms and misses strongly. Saltikoff et al. (2010) itself is a climatology, not a verification: five
+summers (2001–05) of Finnish radar hail (four elevations, a 1 km mosaic, ECMWF 0 °C heights, the 1.4 km criterion)
+compared with 77 years of newspaper reports and with lightning, with no Finnish hit or false-alarm rates. A 50 dBZ
+threshold tested on 2004 gave fewer hail days without lightning but more lightning days without hail, and 45 dBZ
+was kept.
+
 VIL density and POH use the echo top *interpolated* between the two tilts around the threshold crossing
 (Lakshmanan et al. 2013), not the beam-top height shown on the echo-top map. Where the tilt above is close, the
 interpolated top is lower than the beam top, which adds half a beam width (over 1 km at 100 km, tens of per cent
@@ -467,27 +544,230 @@ of the echo top) counts with its neighbours' value.
 
 ![Echo top](img/06-echotop.png)
 
-*Figure 6.13. 18 dBZ echo top of the Kuopio storm at 14:55 UTC. The tallest part (about 10–12 km, pale) is
+*Figure 6.14. 18 dBZ echo top of the Kuopio storm at 14:55 UTC. The tallest part (about 10–12 km, pale) is
 hatched: an open top, since no sweep above it covers the column at that range. The title reads `Echo top ≥ 18
 dBZ (beam top)`.*
 
 ![VIL](img/06-vil.png)
 
-*Figure 6.14. VIL at 14:55 UTC. The maximum (about 35–40 kg/m², orange) is the hail core south-west of
+*Figure 6.15. VIL at 14:55 UTC. The maximum (about 35–40 kg/m², orange) is the hail core south-west of
 Lapinlahti.*
 
 **Reading their reliability.** POH uses the freezing level of the precedence above, and says which one: the
 cell panel's title and the dealiasing panel state it, for example "Freezing level for POH: 2.98 km MSL (ERA5 0.25°
-15:00Z, ±0.1 km typical, worse near storms)", and the environment panel adds the cross-checks (Figure 6.9); with
-ERA5 each cell uses the model's 0 °C height at its
-centroid (Claude's `list_cells` reports it per cell as `poh_freezing_level_km_msl`). An error of 100 m in the
-freezing level changes POH by about 1.3 percentage points. POH is undefined when there is no freezing level
-("none … POH undefined; fetch an environment (⌥⇧E) or enter one (⌥⇧Z)"): blank rather than a guess. With a
-bright-band estimate, the freezing level is as good as its confidence.
+15:00Z, ±0.1 km typical, worse near storms)", and the environment panel adds the cross-checks (Figure 6.10); with
+ERA5 every column uses the model's 0 °C height there, and a cell's POH is that of its column with the highest
+POH (Claude's `list_cells` reports that column's height per cell as `poh_freezing_level_km_msl`). An error of
+100 m in the freezing level changes POH by about 1.3 percentage points. POH is undefined when there is no
+freezing level ("none … POH undefined; fetch an environment (⌥⇧E) or enter one (⌥⇧Z)"): blank rather than a
+guess. With a bright-band estimate, the freezing level is as good as its confidence.
 
-POH uses the 0 °C level only. The −10 °C and −20 °C heights (the environment panel, the isotherm overlay,
-Claude's `vertical_profile` and `column_history`) are for reading: the hail-growth and charge-separation layers,
-how high a ZDR column or a core reaches. No product in RadarView takes them as input yet.
+How much the sloping surface matters, against one value at the radar (1 km grid over the radar's reach, POH ≥ 50 %):
+
+| Case | 0 °C over the reach | Points ≥ 50 % (km²), surface / one value | Points crossing 50 % | Largest POH shift |
+|---|---|---|---|---|
+| Kuopio 2009-06-28 14:55 | 2.49–3.13 km | 317 / 315 | 16 | 3.0 points, 204 km from the radar |
+| Kankaanpää 2026-08-16 13:30 | 2.56–3.32 km | 165 / 168 | 3 | 4.3 points, 173 km |
+| KTLX 2013-05-20 20:08 | 3.22–4.49 km | 2249 / 2230 | 25 | 4.3 points, 244 km |
+
+The surface moves POH by a few points, most at far range where the model's 0 °C height differs most from the
+radar's; the storms near the radar hardly change.
+
+**POH reliability.** Between two tilts the 45 dBZ crossing can lie anywhere from the lower edge of the highest
+half-power beam that has 45 dBZ to the upper edge of the beam above it (above the highest beam: unbounded). POH
+is evaluated at both ends of that span, per column: the *POH range*, and its *reliability* = 1 − (high − low), 0
+to 1. Below 0.5 the tilt spacing and beam width there leave more than half the POH scale open. This comes from the
+actual tilts and beam width at that range, not a fixed range threshold: it is not monotonic in range (where POH
+saturates at 100 %, a wide span can still give a sure 100 %). The cell table marks such a POH with `?`; Claude's
+`list_cells` gives `poh_range` and `poh_reliability` and flags it. The range assumes the reflectivity decreases
+with height above the core; an overhang can put the crossing outside it.
+
+**Open 45 dBZ tops: FMI's extrapolation.** Where the highest beam covering a column still has 45 dBZ or more, the
+measured POH is a lower bound and its range is open above. FMI's procedure extrapolates upward from there with the
+reflectivity falling 5 dBZ per km, so H45 ≈ the beam centre + (Z − 45) / 5 km, and flags each POH as measured or
+extrapolated: about 8 % of FMI's values were extrapolated, most often near Luosto, and the method "can
+overestimate" (Saltikoff et al. 2010, section 4a). RadarView computes that estimate from the centre of the highest
+beam at 45 dBZ or more and shows it only beside the measured value, labelled: the POH shown, its range and its
+reliability stay the measured ones. It appears in the tooltips of the cell table's POH and HHI values, in Claude's
+`list_cells` and `cell_track` (`open_top_45_extrapolated`: the footprint columns with an open top, the highest
+estimated top and its POH, HHI and THI; a flag when it raises HHI) and, with `--hail-maps`, as a map of the
+extrapolated POH where the top is open. In the cone of silence the highest beam is only a few kilometres up, and
+the estimate can also stay far below a deep storm's real top.
+
+| Case | Points with a 45 dBZ echo whose top is open | Of the POH ≥ 50 % points | POH ≥ 50 % points with the extrapolation |
+|---|---|---|---|
+| Kuopio 14:55 | 0 of 516 | 0 of 317 | 317 |
+| Kankaanpää 13:30 | 46 of 400 (11.5 %; 5 within 50 km) | 5 of 165 | 171 |
+| KTLX 20:08 | 192 of 3381 (5.7 %; all within 50 km) | 96 of 2249 | 2254 |
+
+At KTLX the extrapolated tops reach about 12.5 km within 25 km of the radar. A cell there shows it: the storm 29 km from KTLX has
+open 45 dBZ tops in 799 of its columns; HHI 14.2 measured, 14.5 with the estimate. At Kankaanpää the cell 9 km
+from the radar has POH 64 % and HHI 6.4 measured, 100 % and 10.7 with the estimate.
+
+| Case | POH ≥ 50 % points with reliability < 0.5, by range |
+|---|---|
+| Kuopio 14:55 | 212 of 317: 0–50 km 3/7, 50–100 km 0/52, 100–150 km 14/51, 150–200 km 64/76, beyond 200 km 131/131 |
+| Kankaanpää 13:30 | 46 of 165: 0–50 km 1/30, 50–100 km 0/74, 100–150 km 33/49, 150–200 km 12/12 |
+| KTLX 20:08 | 227 of 2249: 0–50 km 2/173, 50–100 km 0/848, 100–150 km 2/245, 150–200 km 83/637, beyond 200 km 140/346 |
+
+Kuopio's 2009 volumes (six elevations up to 9°, only 0.3–3.0° beyond 160 km) lose the 45 dBZ crossing beyond
+about 150 km; the 14-elevation KTLX scan keeps it to about 200 km, and in Oklahoma's deep storms POH is 100 % at
+both ends far out.
+
+![POH dimmed where its reliability is below 0.5](img/06-poh-reliability.png)
+
+*Figure 6.16. POH for Kuopio at 14:55 UTC from `--hail-maps` (below): a 1 km grid, north up, the radar in the
+centre, rings every 50 km, no basemap. POH is drawn at a third of its colour where its reliability is below 0.5.
+The storm 54 km north of the radar (cell 0) is bright: POH 90–100 % in its core, reliability 0.58 at its
+highest-POH column. Beyond about 150 km almost everything is dimmed to brown, whatever its POH: 64 of the 76
+points of 50 % or more at 150–200 km and all 131 beyond 200 km, where the beams leave the 45 dBZ crossing open
+over most of the POH scale. The header gives the 0 °C surface used, 2.49–3.13 km MSL.*
+
+Tuovinen et al. (2020) list why radar hail detection misses, from FMI's verification: attenuation through cells
+and hail shafts, beam broadening smoothing small intense cores, a wet radome (up to 12 dB), the lowest beam
+overshooting the core at long range, hail with less than 45 dBZ, and distance: problematic very close to the radar
+and beyond 150 km (Delobbe et al. 2005). The reliability above is the geometric part of that list, computed from
+the actual tilts at each point rather than a fixed 150 km. Saltikoff et al. (2010) add: hail seen aloft can melt
+before it reaches the ground, and a 1 cm stone falling from 5 km takes about 10 minutes, in which the storm can
+move 10 km; heavy showers attenuate a C-band beam and wet its radome; anomalous propagation leaves sea clutter
+that Doppler filtering does not remove; beam broadening and overshooting grow with range (Delobbe and Holleman
+2006); and the method needs the higher elevations scanned often.
+
+**FMI's hail index HHI.** FMI replaced POH in 2009 with HHI = POH(Δh)/10, Δh = H45 − H0 (Tuovinen et al. 2020,
+Eq. 2), 0 to 15, dimensionless; 10 stands for Δh 5.5 km and 15 for 9 km. The paper's formula is terse: RadarView
+reads it with POH in per cent and not clipped at 100 %, (31.9 + 13.3 Δh[km]) / 10, capped at 0 and 15, which
+gives 10.5 at 5.5 km and 15 from 8.9 km. Unlike POH it keeps growing above Δh 5.1 km, so it still separates the
+strongest storms. A cell's HHI comes from its column with the largest Δh (the same interpolated 45 dBZ top), with
+the range the beams allow. FMI asked the public for hail reports when POH reached 80–100 %, later HHI 8–10, for at
+least 15 minutes in a cell (from 2012, HHI ≥ 10 when the 0 °C level was near 4 km). Claude's `cell_track` reports
+that persistence along the track (`hhi_persistence`: the longest run of volumes at or above 8 and 10; THI's runs
+are in `thi_persistence`). It was a
+criterion for asking about hail, not a hail forecast; hail can still fall 5–10 min after the last high value and up
+to 7 km from it.
+
+In Kuopio's storm the top cell had HHI 8.9–11.6 from 14:30 to 14:55: at least 8 for 25 min and at least 10 for
+15 min (14:40–14:55). At KTLX on 20 May 2013 the large storms reach 13–15 (capped).
+
+**POH and HHI in warm and cold weather (Finland).** FMI's verification found POH overestimating hail when the
+melting level was well above its summer mean of about 3 km (in July 2010 every HHI of 10 or less came back as
+rain only) and underestimating it when the 0 °C level was at least 1.5 km below that mean, down to hail with POH
+10–30 % or none (Tuovinen et al. 2020). For Finnish radars, cells whose freezing level is at least 3.5 km or at
+most 1.5 km carry that caveat (Claude's `list_cells` flags, the cell panel's title), with THI's correction at that
+height. On the cold side it adds that the Dutch POH verification kept only freezing levels of 2 km or more, as
+shallow "winter hail" verified poorly (Holleman 2001, as quoted in Saltikoff et al. 2010); the trigger stays the
+2020 paper's 1.5 km. The mean is Finland's: the caveat is not applied to other radars, whose climates differ
+(Oklahoma's 0 °C level of 4.3 km on 20 May 2013 is ordinary there).
+
+**FMI's tuned hail index THI.** FMI's correction for that bias. FMI's interpretation guide for THI (internal
+document, supplied by the user) defines it as HHI with an offset from the 0 °C height HT0:
+
+| HT0 | THI |
+|---|---|
+| below 1200 m | HHI + 2 |
+| 1200–1700 m | HHI + 1 |
+| 1700–3500 m | HHI |
+| above 3500 m | HHI − 1 |
+
+It lowers the index in warm air and raises it in cold air, the direction of the bias above. The sentence printed in
+Tuovinen et al. (2020, section 2c) has the sign the other way round and an extra ±2 step at 4 km; RadarView follows
+the guide. The guide leaves the boundaries open: here 1200 m takes +1, and 1700 m and 3500 m take no offset (only
+above 3500 m gets −1). HT0 is the 0 °C height at the cell's HHI column above sea level; the guide does not say sea
+level or ground, and for a radar a few hundred metres up that choice can move a column across a boundary. The offset is added
+after HHI's cap of 15 and before its floor of 0, so THI runs from 0 to 17 and never differs from HHI by more than
+the offset; no 45 dBZ echo gives 0. The cell table keeps the HHI column (the index of the survey criterion above)
+and shows THI when you hover a value; Claude's `list_cells` gives `thi`, `thi_range` and
+`hhi_freezing_level_km_msl`, `cell_track` gives `thi` per volume and `thi_persistence`, and the command line
+prints it per cell. THI is a Finnish index: elsewhere it is only arithmetic.
+
+| Case | 0 °C at the HHI column | HHI | THI |
+|---|---|---|---|
+| Kuopio 14:30–14:55, top cell | 1.7–3.5 km every volume (2.93 km at 14:55) | 8.9, 9.2, 11.3, 11.6, 11.2, 11.0 | the same |
+| Kankaanpää 13:30, storm 37 km away | 2.78 km | 11.0 | 11.0 |
+| KTLX 20:08, storm 29 km from the radar | 4.21 km | 14.2 | 13.2 |
+| KTLX 20:08, storms 87 and 172 km away | 4.31, 4.32 km | 15.0 | 14.0 |
+
+**Hail size and probability of severe hail: MESH, POSH, SHI.** With an environment, the −20 °C height joins the
+0 °C height in the indices of Witt et al. (1998), integrated per grid column as Stumpf et al. (2004) do:
+
+- the hail kinetic energy flux Ė = 5·10⁻⁶ · 10^(0.084 Z) · W(Z) J m⁻² s⁻¹, W rising from 0 at 40 dBZ to 1 at
+  50 dBZ;
+- the temperature weight W_T, 0 below the 0 °C height, 1 above the −20 °C height, linear between;
+- the severe hail index SHI = 0.1 ∫ W_T Ė dH from the 0 °C height to the top, J m⁻¹ s⁻¹, summed over the tilts
+  of the column with Witt's layer depths (half the distance to the beams above and below), at least two tilts;
+- MESH = 2.54 · SHI^0.5 mm (Witt's "MEHS");
+- POSH = 29 ln(SHI / WT) + 50 %, clipped to 0–100 %, with the warning threshold WT = 57.5 H0 − 121 (H0 in km
+  above the radar, at least 20).
+
+Two −20 °C diagnostics of Stumpf et al. (2004) go with them: the reflectivity at the −20 °C height, and the
+height of the 50 dBZ echo top (interpolated between tilts) above the −20 °C height. A cell gives MESH and POSH
+of its column with the largest SHI, the largest reflectivity at −20 °C over its footprint, and the highest 50 dBZ
+top above −20 °C.
+
+Each value comes with what the beams allow: SHI at the lower and upper edge of every beam (a beam's
+reflectivity can sit anywhere in it), so MESH and POSH have a range; when the highest beam still has hail flux
+(over 40 dBZ) the upper end is unbounded and the value is a lower bound. And a flag where the beam geometry
+cannot resolve a level:
+
+- *hail flux in the highest beam* (near the radar, the cone of silence): SHI, MESH and POSH are lower bounds;
+- *−20 °C level between two tilts*: the reflectivity there is interpolated in dBZ between them;
+- *−20 °C level above the highest tilt* (cone of silence) or *below the lowest tilt* (far range): not measured;
+- *beam deeper than the 0 to −20 °C layer* (far range): the temperature weighting is not resolved.
+
+**The cases.** The numbers below come from `--render-png … --environment era5-arco --cells 35`: for a storm, its
+cell's values; for a report, `--hail-probe lat,lon` (the largest values within 10 km of it; the reports' time and
+place are approximate).
+
+| Case | Value | Ground truth |
+|---|---|---|
+| Kuopio 14:55, storm 54 km north | MESH 29 mm (beams allow 26–32), POSH 91 %, Z at −20 °C 55 dBZ (between tilts), 50 dBZ top 1.0 km above −20 °C | FMI's 33 hail reports (Rauhala 2011): over 1.5 cm in Siilinjärvi and Kuopio, up to 3 cm at the time of the downbursts; 8 cm in Leppävirta, 16:55–17:25 UTC, after these volumes |
+| KTLX 20:08, 9 N Bigheart, 206 km | MESH 57 mm (42–65), POSH 100 %; the beam is deeper than the 0 to −20 °C layer | SPC: 108 mm (4.25 in), 20:15 UTC |
+| KTLX 20:03 / 20:08 / 20:12, 3 NNW Moore, 21 km | MESH ≥ 37 / ≥ 41 / ≥ 29 mm (open: hail flux in the 19.5° tilt), POSH ≥ 71 / 77 / 57 % | SPC: 64 mm (2.50 in), 20:06 UTC |
+| Kankaanpää 13:30, storm 37 km away | MESH 40 mm (38–41), POSH 100 %, Z at −20 °C 60 dBZ | none found (no hail report in the repository or in a web search) |
+
+MESH is fitted so that about 75 % of the reported sizes were smaller (Witt et al. 1998): it is neither the largest
+stone nor a calibrated size, and at Bigheart it is half the softball report. Near the radar it is a lower bound.
+
+![MESH at KTLX, 20:08 UTC](img/06-mesh.png)
+
+*Figure 6.17. MESH for KTLX at 20:08 UTC on 20 May 2013 from `--hail-maps` (1 km grid, north up, the radar in the
+centre, rings every 50 km). The storms lie in a line from south-west to north-east. The largest value on the map,
+57 mm (the beams allow 42–65 mm), is in the storm about 200 km north-north-east, near the Bigheart report in the
+table above; the storms 90 and 170 km to the south-south-west reach 30–60 mm (yellow to orange). The Moore storm,
+20–30 km west of the radar, is drawn dimmed: hail flux reaches its highest beam, so the beams allow more than a
+factor of two and its MESH is a lower bound. The header names the 0 °C and −20 °C surfaces used.*
+
+**Failure modes.** The relations come from US S-band radars and US hail reports; POSH over-forecast outside the
+southern Plains in Witt's own tests, and neither is calibrated for C band or for Europe. Witt's algorithm
+integrates the maximum reflectivity of each 2D component of a cell, which a tilted core makes larger than this
+column integral. C-band attenuation lowers Z behind intense cores, and with it Ė, which grows tenfold per
+12 dB. The model's −20 °C height describes a 31 km grid box, like its 0 °C height.
+
+The −10 °C height is shown (the environment panel, the isotherm overlay, Claude's `vertical_profile` and
+`column_history`) but no product uses it: no established hail definition with it could be verified. The
+hail-growth layer (−10 to −30 °C) needs a −30 °C height the environment does not give.
+
+**On the command line**, `--hail-maps DIR` (with `--environment` and `--cells`) writes POH (dimmed where its
+reliability is below 0.5), the POH reliability, the POH change from the sloping surface, POH with FMI's open-top
+extrapolation (only where the 45 dBZ top is open), MESH (dimmed where the beams allow more than a factor of two),
+POSH, the reflectivity at −20 °C (dimmed where that level lies between two tilts) and the 50 dBZ top above
+−20 °C as maps on a 1 km grid, for the last volume given. The files are named after the radar and the volume time,
+for example `fikuo_200906281455_poh.png` and `ktlx_201305202008_mesh.png` (Figures 6.16 and 6.17). The maps
+cover the radar's whole reach (±250 km) without a basemap; the counts behind them (points of POH ≥ 50 %, their
+reliability by range, the largest MESH, each cell's values) are printed.
+
+*Sources.* Witt, A., M. D. Eilts, G. J. Stumpf, J. T. Johnson, E. D. Mitchell and K. W. Thomas, 1998: An enhanced
+hail detection algorithm for the WSR-88D. *Wea. Forecasting*, 13, 286–303 (Eqs. 1–6). Stumpf, G. J., T. M. Smith
+and J. Hocker, 2004: New hail diagnostic parameters derived by integrating multiple radars and multiple sensors.
+*22nd Conf. on Severe Local Storms*, Hyannis, AMS, P7.8. Tuovinen, J.-P., H. Hohti and D. M. Schultz, 2020:
+Enlarging the severe hail database in Finland by using a radar-based hail detection algorithm and email surveys
+to limit underreporting and population biases. *Wea. Forecasting*, 35, 711–721 (HHI, Eq. 2; sections 2c and
+4b). Saltikoff, E., J.-P. Tuovinen, J. Kotro, T. Kuitunen and H. Hohti, 2010: A climatological comparison of
+radar and ground observations of hail in Finland. *J. Appl. Meteor. Climatol.*, 49, 101–114 (sections 2a and 4a;
+the Belgian and Dutch figures as quoted there from Delobbe et al. 2005 and Holleman 2001). FMI's interpretation
+guide for THI ("Nollarajan mukaan modifioidun rakeiden indeksin (THI) tulkintaohje", internal document, supplied
+by the user). Ground truth: SPC preliminary hail reports, 20 May 2013;
+Rauhala, J., 2011: Observations of a supercell structure, its visual appearance and relationship with severe
+weather. *6th European Conf. on Severe Storms*, Palma de Mallorca.
 
 ## Couplet search, column history and other tools for Claude
 

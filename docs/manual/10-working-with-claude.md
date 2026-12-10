@@ -86,7 +86,8 @@ Things to know:
   so: "Thinned: fikan every 2nd volume (17 of 34); for every volume split the range into calls of at most 36
   volumes per radar." A smaller `max_volumes_per_radar` thins more.
 - **Every image carries a caption band**: the radar, the full UTC date and time, the colour range of each
-  viewport, the data, lightning and map credits, and "not a warning product".
+  viewport, whether low-confidence velocity gates are dimmed (when a viewport shows VRADDH or SRV), the data,
+  lightning and map credits, and "not a warning product".
 - **Measurements come from tools**, not from reading colours off an image. Thresholds are reported as values,
   not verdicts.
 - **Loading takes time.** An event can take a minute or more, depending on the network and the cache.

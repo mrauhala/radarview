@@ -144,15 +144,19 @@ public struct CompositeLayer: Sendable {
     public var scale: ColorScale
     /// Centre of the session frame (sections, 3D bricks: azimuthal-equidistant around it).
     public var centre: GeoPoint
+    /// Low-confidence dimming of every member (`PPIDim`): the deciding radar's gate (max, nearest, lowest), or any
+    /// averaged gate (mean). Diagnostics are not dimmed.
+    public var dim: PPIDim?
 
     public init(members: [CompositeMember], method: CompositeMethod = .max, diagnostic: CompositeDiagnostic = .value,
-                weighting: CompositeWeighting = CompositeWeighting(), scale: ColorScale, centre: GeoPoint) {
+                weighting: CompositeWeighting = CompositeWeighting(), scale: ColorScale, centre: GeoPoint, dim: PPIDim? = nil) {
         self.members = members
         self.method = method
         self.diagnostic = diagnostic
         self.weighting = weighting
         self.scale = scale
         self.centre = centre
+        self.dim = dim
     }
 
     /// Radars a composite can hold.

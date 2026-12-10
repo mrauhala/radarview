@@ -85,6 +85,20 @@ static inline float opacityAt(float t, constant float* opacity) {
     return mix(opacity[i], opacity[i + 1], x - float(i));
 }
 
+/// Low-confidence dimming at `uvw` (0 none, else `strength`): the low-confidence brick holds 1 where a voxel's value
+/// came from a gate below the confidence threshold. With trilinear filtering a colour mixes up to eight voxels, and
+/// it is dimmed when any of them is low (the minimum confidence of what went into it), so filtering never turns a
+/// low-confidence voxel into a clean-looking one.
+static inline float dimAt(texture3d<float> d, float3 uvw, float strength, bool trilinear) {
+    if (strength <= 0.0f) { return 0.0f; }
+    const float f = trilinear ? d.sample(kBrickLinear, uvw).r : d.sample(kBrickNearest, uvw).r;
+    return f > 1.0e-4f ? strength : 0.0f;
+}
+
+static inline float3 dimmed(float3 c, float amount, constant MarchUniforms& u) {
+    return amount > 0.0f ? mix(c, u.dimColour.rgb, amount) : c;
+}
+
 static inline float3 fusionColour(float3 p, float3 uvw, constant MarchUniforms& u, constant ScaleUniforms& fs,
                                   texture2d<float> palette, texture3d<float> fusion) {
     if (u.flags.y == 2) {
@@ -107,7 +121,9 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
                                 texture2d<float> palette [[texture(2)]],
                                 texture3d<float> fusion [[texture(3)]],
                                 texture3d<uint> macro [[texture(4)]],
-                                texture3d<float> mask [[texture(5)]]) {
+                                texture3d<float> mask [[texture(5)]],
+                                texture3d<float> lowConfidence [[texture(6)]],
+                                texture3d<float> fusionLowConfidence [[texture(7)]]) {
     MarchOut out;
     out.colour = float4(0.0f);
     out.depth = 1.0f;
@@ -180,6 +196,7 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
         float v;
         if (valueAt(brick, uvw, trilinear, u.coding, v) && !masked(uvw, u, mask)) {
             face = colourForValue(v, scale, palette);
+            face.rgb = dimmed(face.rgb, dimAt(lowConfidence, uvw, u.dim.x, trilinear), u);
         } else if (c == kBrickNodata || c == kBrickGap) {
             face = float4(0.45f, 0.45f, 0.45f, 0.35f);
         }
@@ -190,6 +207,7 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
     int taken = 0;
     float best = mode == 2 ? 1.0e30f : -1.0e30f;
     float bestT = -1.0f;
+    float3 bestUvw = float3(0.0f);
     float prev = 0.0f;
     bool hasPrev = false;
     int k = 0;
@@ -227,7 +245,8 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
                 float a = opacityAt(tv, opacity);
                 if (a > 0.0f) {
                     a = 1.0f - pow(1.0f - min(a, 0.999f), exponent);
-                    const float3 c = lutColour(clamp(tv, 0.0f, 1.0f), scale, palette).rgb;
+                    const float3 c = dimmed(lutColour(clamp(tv, 0.0f, 1.0f), scale, palette).rgb,
+                                            dimAt(lowConfidence, uvw, u.dim.x, trilinear), u);
                     acc.rgb += (1.0f - acc.a) * a * c;
                     acc.a += (1.0f - acc.a) * a;
                     if (depthT < 0.0f && acc.a >= 0.5f) { depthT = t; }
@@ -238,6 +257,7 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
             if (valueAt(brick, uvw, trilinear, u.coding, v) && (mode == 1 ? v > best : v < best) && !masked(uvw, u, mask)) {
                 best = v;
                 bestT = t;
+                bestUvw = uvw;
             }
         } else {
             const float f = maskedField(brick, uvw, trilinear, u, mask);
@@ -276,8 +296,11 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
                     const float head = max(dot(nrm, -d), 0.0f);
                     const float spec = pow(max(dot(reflect(d, nrm), u.light.xyz), 0.0f), 24.0f) * 0.25f;
                     const float shade = ambient + (1.0f - ambient) * (0.55f * diffuse + 0.45f * head);
-                    const float3 base = u.flags.y != 0 ? fusionColour(ph, uh, u, fusionScale, palette, fusion)
-                                                       : colourForValue(level, scale, palette).rgb;
+                    float3 base = u.flags.y != 0 ? fusionColour(ph, uh, u, fusionScale, palette, fusion)
+                                                 : colourForValue(level, scale, palette).rgb;
+                    // Coloured by a second quantity: its confidence; else the surface's own quantity's.
+                    base = dimmed(base, u.flags.y == 1 ? dimAt(fusionLowConfidence, uh, u.dim.y, u.flags.w != 0)
+                                                       : dimAt(lowConfidence, uh, u.dim.x, trilinear), u);
                     const float alpha = u.isoAlpha[i];
                     const float3 c = min(base * shade + spec, float3(1.0f));
                     acc.rgb += (1.0f - acc.a) * alpha * c;
@@ -294,7 +317,8 @@ fragment MarchOut marchFragment(MarchVertexOut in [[stage_in]],
     if ((mode == 1 || mode == 2) && bestT >= 0.0f) {
         const float tv = axisPosition(best, scale);
         const float a = saturate(opacityAt(tv, opacity) * 8.0f);
-        const float3 c = lutColour(clamp(tv, 0.0f, 1.0f), scale, palette).rgb;
+        const float3 c = dimmed(lutColour(clamp(tv, 0.0f, 1.0f), scale, palette).rgb,
+                                dimAt(lowConfidence, bestUvw, u.dim.x, trilinear), u);
         acc = float4(c * a, a);
         if (a >= 0.5f) { depthT = bestT; }
     }

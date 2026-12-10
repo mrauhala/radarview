@@ -77,7 +77,9 @@ Press **V**.
 
 *Figure 1.2. The same sweep as velocity. Red is away from the radar, blue is towards it. The strong outbound
 band east of the radar is the bow echo's rear-inflow and outflow. Small yellow patches near Pudasjärvi are
-values beyond the colour range (here above +32 m/s).*
+values beyond the colour range (here above +32 m/s). With velocity shown, the credit line starts by saying whether
+gates of low dealiasing confidence are dimmed: here `Low-confidence dealiased gates (VCONF < 50 %) not dimmed`
+(**⌥⇧V** dims them; chapter 6).*
 
 By default **V** shows *dealiased* velocity (VRADDH), computed by RadarView when the file has none it trusts.
 Two pills in the title strip tell you this:

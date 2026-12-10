@@ -133,6 +133,7 @@ public final class CompositeSamplerCache: Sendable {
         var volumes: [ObjectIdentifier]
         var quantities: [Quantity]
         var selection: SweepSelection
+        var dim: PPIDim?
         var used: UInt64
     }
 
@@ -156,10 +157,12 @@ public final class CompositeSamplerCache: Sendable {
             h.combine(m.quantity)
         }
         h.combine(selection)
+        h.combine(layer.dim)
         let key = h.finalize()
         let hit = state.withLock { s -> CompositeSampler?? in
             s.clock += 1
-            guard var entry = s.entries[key], entry.selection == selection, entry.volumes.count == layer.members.count else { return nil }
+            guard var entry = s.entries[key], entry.selection == selection, entry.dim == layer.dim,
+                  entry.volumes.count == layer.members.count else { return nil }
             for (i, m) in layer.members.enumerated() where entry.volumes[i] != ObjectIdentifier(m.volume) || entry.quantities[i] != m.quantity {
                 return nil
             }
@@ -171,14 +174,14 @@ public final class CompositeSamplerCache: Sendable {
         var samplers: [VolumeSampler] = []
         var positions: [Int] = []
         for (i, m) in layer.members.prefix(CompositeLayer.maxMembers).enumerated() {
-            guard let s = context.volumeSamplers.sampler(m.volume, quantity: m.quantity, selection: selection) else { continue }
+            guard let s = context.volumeSamplers.sampler(m.volume, quantity: m.quantity, selection: selection, dim: layer.dim) else { continue }
             samplers.append(s)
             positions.append(i)
         }
         let sampler = CompositeSampler(samplers: samplers, memberPositions: positions, device: context.device)
         state.withLock { s in
             s.entries[key] = Entry(sampler: sampler, volumes: layer.members.map { ObjectIdentifier($0.volume) },
-                                   quantities: layer.members.map(\.quantity), selection: selection, used: s.clock)
+                                   quantities: layer.members.map(\.quantity), selection: selection, dim: layer.dim, used: s.clock)
             if s.entries.count > capacity, let oldest = s.entries.min(by: { $0.value.used < $1.value.used })?.key {
                 s.entries[oldest] = nil
             }

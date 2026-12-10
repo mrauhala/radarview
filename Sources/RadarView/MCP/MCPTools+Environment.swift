@@ -135,7 +135,7 @@ extension MCPToolbox {
             result["diagnostics"] = Self.diagnosticsJSON(e.diagnostics)
             if let x = e.isotherms.surfaces[0]?.extremes(around: request.location, radius: request.reachKm * 1000) {
                 result["freezing_level_over_area_km"] = ["low": .rounded(x.low.height / 1000, 2), "high": .rounded(x.high.height / 1000, 2),
-                                                         "note": "ERA5 0 °C surface within the radar's reach; cells use the value at their centroid"]
+                                                         "note": "ERA5 0 °C surface within the radar's reach; POH uses the value at each column"]
             }
             text = data.label + " at " + request.location.description + ", " + EnvironmentFormat.hour(p.validTime) + ": " + Self.summary(e.diagnostics)
         } else if let data, data.hourly.isEmpty, plan.sourceID != nil {

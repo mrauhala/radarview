@@ -24,10 +24,36 @@ final class TimelineView: NSView {
 
     private var scrollAccumulator = 0.0
     private let leftWidth: CGFloat = 158
-    private let rightWidth: CGFloat = 150
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
+
+    private static let small: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
+        .foregroundColor: NSColor.secondaryLabelColor,
+    ]
+
+    /// The right end: the span ("3 volumes · 10 min") and, at the edge, the loop state ("❚❚ 20 min/s"), measured so
+    /// that they never overlap; the track ends where they begin (at least 150 pt from the edge).
+    func rightLabels() -> (span: (text: String, frame: NSRect)?, loop: (text: String, frame: NSRect)) {
+        let symbol = state.isPlaying ? (state.mode == .rock ? "⇄" : "▶") : "❚❚"
+        let loopText = "\(symbol) \(Presentation.loopSpeed(state.speed))"
+        let loopSize = (loopText as NSString).size(withAttributes: Self.small)
+        let loop = NSRect(x: bounds.width - loopSize.width - 10, y: (bounds.height - loopSize.height) / 2,
+                          width: loopSize.width, height: loopSize.height)
+        guard let (a, b) = span, b > a else { return (nil, (loopText, loop)) }
+        let minutes = Int((b.timeIntervalSince(a) / 60).rounded())
+        let spanText = "\(state.times.count) volumes · \(minutes) min"
+        let spanSize = (spanText as NSString).size(withAttributes: Self.small)
+        let spanFrame = NSRect(x: loop.minX - 12 - spanSize.width, y: (bounds.height - spanSize.height) / 2,
+                               width: spanSize.width, height: spanSize.height)
+        return ((spanText, spanFrame), (loopText, loop))
+    }
+
+    private var rightWidth: CGFloat {
+        let labels = rightLabels()
+        return max(150, bounds.width - (labels.span?.frame.minX ?? labels.loop.frame.minX) + 8)
+    }
 
     private var track: NSRect {
         NSRect(x: leftWidth, y: 0, width: max(10, bounds.width - leftWidth - rightWidth), height: bounds.height)
@@ -49,10 +75,7 @@ final class TimelineView: NSView {
         bounds.fill()
         NSColor(white: 0, alpha: 1).setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
-        let small: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]
+        let small = Self.small
         let strong: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
             .foregroundColor: NSColor.labelColor,
@@ -118,18 +141,10 @@ final class TimelineView: NSView {
             NSColor(srgbRed: 1, green: 0.85, blue: 0.4, alpha: 1).setFill()
             NSBezierPath(roundedRect: NSRect(x: cx - 2, y: midY - 9, width: 4, height: 18), xRadius: 1.5, yRadius: 1.5).fill()
         }
-        // Span labels under the ends.
-        if let (a, b) = span, b > a {
-            let minutes = Int((b.timeIntervalSince(a) / 60).rounded())
-            let text = "\(state.times.count) volumes · \(minutes) min" as NSString
-            let size = text.size(withAttributes: small)
-            text.draw(at: NSPoint(x: bounds.width - rightWidth + 8, y: (bounds.height - size.height) / 2), withAttributes: small)
-        }
-        // Loop state, right.
-        let symbol = state.isPlaying ? (state.mode == .rock ? "⇄" : "▶") : "❚❚"
-        let loopText = "\(symbol) \(Presentation.loopSpeed(state.speed))" as NSString
-        let size = loopText.size(withAttributes: small)
-        loopText.draw(at: NSPoint(x: bounds.width - size.width - 10, y: (bounds.height - size.height) / 2), withAttributes: small)
+        // The span, then the loop state at the right edge.
+        let right = rightLabels()
+        if let span = right.span { (span.text as NSString).draw(at: span.frame.origin, withAttributes: small) }
+        (right.loop.text as NSString).draw(at: right.loop.frame.origin, withAttributes: small)
     }
 
     private static let utc: Calendar = {

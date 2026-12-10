@@ -402,7 +402,7 @@ public final class VolumeRenderer: @unchecked Sendable {
         let span = box.altitudeRange.upperBound - box.altitudeRange.lowerBound
         var uniforms = PanelUniforms(
             rect: SIMD4(Float(rect.minX), Float(rect.minY), Float(rect.maxX), Float(rect.maxY)),
-            target: SIMD4(Float(targetSize.x), Float(targetSize.y), transposed ? 1 : 0, 0),
+            target: SIMD4(Float(targetSize.x), Float(targetSize.y), transposed ? 1 : 0, cache.sampler?.dimStrength ?? 0),
             window: SIMD4(0, 1, 0, 1),
             grid: SIMD4(Float(steps.along / (2 * halfU)), Float(steps.altitude / span), Float(0.5 * uiScale), 0),
             gridColor: grid ? gridColor.floats : .zero,

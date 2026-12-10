@@ -117,6 +117,25 @@ them synchronously with injected planners and fetchers.
   DVR, MIP and isosurfaces ray-march the brick with empty-space skipping; half-resolution + MetalFX while
   interacting, jittered accumulation when still.
 - **Time:** a ring of time steps kept resident as textures; scrubbing never touches the disk.
+- **Low-confidence dimming** (⌥⇧V, `PPIDim`): a VRADDH or SRV gate whose VCONF on the same sweep is below 50 % is
+  drawn mixed 70 % towards the background, in every view: PPI, sections (beam, nearest, interpolated, slabs),
+  CAPPI and pseudo-CAPPI, MAX and its panels, composites, 3D (DVR, MIP, cut faces, isosurfaces coloured by
+  velocity), the gate loupe (its second line is VCONF) and Claude's time–height images (`column_history`: a
+  maximum by its gate, a 90th percentile by the gates it is interpolated from). A pixel made from several gates is no more reliable
+  than the least reliable gate that contributed: interpolation between sweeps or gates, a slab, layer or
+  composite mean, and the 3D trilinear filter dim the pixel if any gate with weight > 0 is low (the minimum
+  confidence); a maximum, minimum, nearest or lowest-sweep pixel shows one gate and takes that gate's state.
+  Interpolation never launders a low gate into a clean pixel. Velocity itself is never interpolated
+  (`VolumeSamplingRules`), so for velocity the rule matters in slabs, layers, panels, composites and 3D.
+  `GateConfidence` and `VolumeSamplerReference` are the CPU statement of the rule; the GPU paths are tested
+  against them. A view without VCONF for its gates dims nothing and says nothing; the legend note ("conf < 50 %
+  dimmed") appears only where dimming happens. Exports say it either way: `--render-png` in the credit line
+  and its output, `render_image` / `render_animation` in the caption and `low_confidence`, `get_view_state` per
+  viewport (`low_confidence_dimmed`).
+- **Product grids** (`ProductGridLayer`): a 2D product on a ground grid around a radar (`ColumnProducts`' grid,
+  the radar's azimuthal-equidistant plane) drawn over a plan view, nearest grid point per pixel, with an
+  optional per-point reliability 0…1: points below 0.5 are dimmed (or hatched) and the colour bar carries the
+  note ("reliability < 0.5 dimmed"). NaN draws nothing; a NaN reliability makes no claim.
 
 ### 2.4 Interaction
 
@@ -168,15 +187,44 @@ Definitions that captions and tool results state with the value:
   or a model Bunkers motion). Bulk shear starts from the
   lowest VAD level, stated, and is not given when that level is above 0.5 km AGL.
 - **Freezing level:** one precedence for every use (POH, the ZDR-columns preset, captions, MCP): the user's value,
-  then the environment's model at the volume time (with ERA5 the 0 °C surface at each cell's centroid; the nearest
-  sounding instead when the user picks it), then the radar's bright-band estimate (confidence ≥ 50 %). Every use
+  then the environment's model at the volume time (with ERA5 the 0 °C surface at each grid column, `IsothermUse`
+  says which; the nearest sounding instead when the user picks it), then the radar's bright-band estimate (confidence ≥ 50 %). Every use
   states the value, its source, reliability and typical error ("freezing level 2.92 km MSL — ERA5 0.25° 15:00Z,
   ±0.1 km typical, higher reliability, worse near storms"), with the other values as cross-checks and their
-  differences. Kilometres in the UI and MCP; the CLI takes a unit. POH uses H0 only; the −10/−20 °C heights are
-  shown, not used by any product.
+  differences. Kilometres in the UI and MCP; the CLI takes a unit. The −20 °C height (model, or the sounding's
+  when H0 is) feeds the Witt et al. (1998) SHI/MESH/POSH per column (Stumpf et al. 2004) and the Z at −20 °C and
+  H50 − H−20 diagnostics (`HailIndices.swift`); the −10 °C height is shown, not used (no verified definition).
+  FMI's HHI (Tuovinen et al. 2020) sits beside POH from the same unclipped Δh, with its 15-min persistence along a
+  track; FMI's warm/cold POH bias is a flag for Finnish radars only; THI follows FMI's interpretation guide (HHI
+  +2/+1/0/−1 by the 0 °C height; the 2020 paper's printed sign is the other way round). Open 45 dBZ tops get FMI's
+  5 dBZ/km extrapolation (Saltikoff et al. 2010) as a labelled estimate beside the measured lower bound, never in
+  its place or its reliability.
+- **Beam-geometry reliability of column products:** POH carries the range the tilts allow (45 dBZ crossing from
+  the lower edge of the highest beam with 45 dBZ to the upper edge of the beam above) and
+  `ColumnProducts.Result.pohReliability` = 1 − that POH spread per grid point (< 0.5: dim); MESH carries the SHI
+  at the beam edges and `HailIndices.sampling` flags (open top, −20 °C in a gap / above / below the beams, layer
+  unresolved). From the actual tilts and beam width, never a fixed range threshold.
 - **Dealiasing first guess:** optional (off by default): the model wind profile at the radar, projected on each
   beam, either only where the volume's own VAD reference does not reach ("fallback") or instead of it
   ("override"); the source is named in the dealiasing details.
+- **Dealiasing references named:** "refined vs coincident 0.4° (NI 48.0)" is the high-NI sweep the regions were
+  refined against; a low-NI sweep's components are first anchored to the nearest elevation already dealiased,
+  whatever its NI, and the details say so on a line of their own when that is another sweep (Paula 14:05 0.7°:
+  anchored to 0.5°, refined against 0.4°; anchoring to 0.4° instead changed 3 sweeps of the 38 fixture volumes, by
+  at most 0.05 points of confidence and 0.4 % of fold-sized jumps).
+- **Large folds cross-checked:** after every sweep is done, a low-NI gate unfolded by ≥ 3 intervals that no
+  validated sweep within 0.5° confirms (none within NI of it) and at least one contradicts gets a confidence just
+  below the large-fold limit (25 %), so VRADDH leaves it out and the details count it ("N gates unfolded by ≥ 3
+  left out: the other elevations within 0.5° disagree"). Where the coincident sweep's echo ends there was no
+  other check: Paula 14:05 0.3° kept 47 such gates 60–68 km east at 50–98 % confidence, inherited from the region
+  they merged into, where 0.5° and 0.7° read one fold less. Gates no other sweep sees are not judged
+  (`crossCheckLargeFolds`).
+- **Echo motion is not used by the dealiaser.** Advecting the previous volume by the echo motion from reflectivity
+  cross-correlation (and turning each value to the new beam with the VAD) predicts the coincident high-NI sweep
+  slightly better than the previous volume in place (gates within NI: Paula 94.7 → 95.4 %, Ahti 95.0 → 95.7 %),
+  but the dealiased low sweeps do not improve: with the coincident refinement held out, agreement with the high-NI
+  sweep falls (Paula 92.59 → 92.54 %, Ahti 93.02 → 92.57 %), and as a first guess where no VAD exists it is worse
+  still (Paula 91.4 → 84.0 %). `VelocityDealiaser.Options.echoMotion` stays for callers with a better motion.
 - **Terrain-following sweeps** (DWD's precipitation scan): every height uses the elevation of the ray in
   question; heights that would need one elevation per sweep (range-ring heights, the section's reference line)
   are not drawn, and the title strip says that the elevation varies by azimuth. Views across sweeps leave such

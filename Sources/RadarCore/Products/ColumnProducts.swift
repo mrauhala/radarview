@@ -76,9 +76,26 @@ public struct GroundGrid: Sendable, Hashable {
 /// - **Column maximum** of Z and the beam-centre height where it occurs.
 /// - **POH** (Waldvogel et al. 1979; Holleman 2001, KNMI WR-2001-01): 0.319 + 0.133 · (H45 − H0) in km,
 ///   clipped to [0, 1]; H45 = 45 dBZ echo top (the interpolated top, `hailEchoTopReference`: the beam top
-///   adds half a beam width — over 1 km at 100 km — and so tens of per cent of POH), H0 = freezing level (m MSL, from NWP or a sounding, or
-///   `FreezingLevel.level(user:estimate:)`: a user value, else a confident bright-band estimate; nil leaves POH
-///   undefined). The relation is from Swiss/Dutch data; local verification is advised.
+///   adds half a beam width — over 1 km at 100 km — and so tens of per cent of POH), H0 = freezing level (m MSL)
+///   *at each grid point*: the model's sloping 0 °C surface there (`Options.freezingLevelField`), else the one
+///   value `Options.freezingLevel` (a model or sounding value, or `FreezingLevel.level(user:estimate:)`: a user
+///   value, else a confident bright-band estimate); neither leaves POH undefined. The caller applies the
+///   precedence: a user value comes without a field, so it wins everywhere. `Result.freezingLevelUse` says which
+///   was used. The relation is from Swiss/Dutch data; local verification is advised.
+/// - **POH reliability** (`Result.pohReliability`): 1 − the spread of the POH values the beams allow. The 45 dBZ
+///   crossing lies between the lower edge of the half-power beam that measured ≥ 45 dBZ and the upper edge of the
+///   beam above that measured less (`EchoTopField.bracketLow/High`; open above when no tilt above measured less;
+///   below the lowest beam's upper edge when no tilt reached 45 dBZ), assuming reflectivity falls with height
+///   above the core. POH at both ends of that interval: their difference is what the tilt spacing and the beam
+///   width at that range leave unknown. 1 = pinned, below 0.5 = the beams allow more than half the POH scale.
+/// - **Open 45 dBZ tops** (`Result.pohExtrapolated`, `EchoTopField.extrapolated`): where the highest beam that
+///   reached 45 dBZ has nothing measured above it below 45 dBZ, FMI's procedure (Saltikoff et al. 2010) extrapolates
+///   upward from that beam's centre at 5 dBZ/km (`FMIHailIndex.extrapolatedTop`). A separate, labelled estimate: POH,
+///   its bracket and reliability stay the measured ones.
+/// - **Hail indices** (`Result.hail`, with a −20 °C height: `Options.minus20Level/minus20Field`): Witt et al. (1998)
+///   SHI, MESH and POSH per column (Stumpf et al. 2004's gridded form), the reflectivity at the −20 °C level and the
+///   height of the 50 dBZ top above it, and per point how the beams sample those levels (`HailSampling`). See
+///   `SevereHail`.
 ///
 /// **Limitations to show:** tops step with the elevation gaps and are too high at long range (beam width) and
 /// too low near the radar (cone of silence); VIL depends on which sweeps exist (FMI's volume types differ), so
@@ -107,6 +124,14 @@ public enum ColumnProducts {
     /// Short form of `hailEchoTopReference`.
     public static let hailEchoTopReferenceShort = "interpolated echo top"
 
+    /// POH (Holleman 2001) for a 45 dBZ top `deltaH` metres above the freezing level: 0.319 + 0.133 · Δh (km),
+    /// clipped to 0…1; −∞ (no 45 dBZ echo) → 0, +∞ → 1.
+    public static func probabilityOfHail(deltaH: Double) -> Double {
+        if deltaH == -.infinity { return 0 }
+        if deltaH == .infinity { return 1 }
+        return min(1, max(0, 0.319 + 0.133 * deltaH / 1000))
+    }
+
 
     public struct Options: Sendable, Hashable {
         public var quantity: Quantity = .dbzh
@@ -122,8 +147,16 @@ public enum ColumnProducts {
         public var undetectFloor: Double = 0
         /// VIL reflectivity cap (dBZ); nil = no cap.
         public var vilCap: Double? = 56
-        /// Freezing level (m above MSL) for POH; nil = no POH.
+        /// Freezing level (m above MSL) for POH and the hail indices where `freezingLevelField` has no value; with
+        /// neither, no POH.
         public var freezingLevel: Double? = nil
+        /// The model's 0 °C surface: its height at each grid point replaces `freezingLevel` there. Leave it nil when
+        /// the user's value must win.
+        public var freezingLevelField: IsothermSurface? = nil
+        /// The −20 °C height (m MSL) for the hail indices where `minus20Field` has no value; with neither (or no
+        /// freezing level) no hail indices.
+        public var minus20Level: Double? = nil
+        public var minus20Field: IsothermSurface? = nil
         /// Full half-power beam width (degrees); nil = the volume's vertical width, else horizontal, else 1°.
         public var beamWidth: Double? = nil
         /// Only these sweep indices (e.g. the elevations common to every volume of a loop); nil = all.
@@ -140,6 +173,47 @@ public enum ColumnProducts {
         public var interpolated: [Float]
         /// Centre height of the next covering sweep above; NaN = open (nothing measured above).
         public var upperBound: [Float]
+        /// The heights (m MSL) the threshold crossing can have given what the beams measured (reflectivity falling
+        /// with height above the core): from the lower edge of the half-power beam at or above the threshold to the
+        /// upper edge of the beam above that measured less (+∞: open, nothing above measured less). Where no gate
+        /// reached the threshold: −∞ to the upper edge of the lowest measured beam (a top below it would not have
+        /// been seen). NaN where nothing was measured.
+        public var bracketLow: [Float]
+        public var bracketHigh: [Float]
+        /// FMI's open-top estimate (`FMIHailIndex.extrapolatedTop`, Saltikoff et al. 2010) where `bracketHigh` is +∞:
+        /// the threshold height extrapolated from the centre of the highest beam that reached it, reflectivity
+        /// falling 5 dBZ/km; NaN elsewhere. Not a measurement.
+        public var extrapolated: [Float]
+    }
+
+    /// Witt et al. (1998) hail indices per column and the −20 °C diagnostics (`SevereHail`, `HailSampling`).
+    /// NaN where not defined: outside coverage, no 0 or −20 °C height at the point, fewer than two measured tilts.
+    public struct HailIndices: Sendable {
+        /// J m⁻¹ s⁻¹, and its bounds from where in each beam the reflectivity can lie (`SevereHail.columnIndex`;
+        /// +∞ high when the highest beam still has hail flux).
+        public var shi: [Float]
+        public var shiLow: [Float]
+        public var shiHigh: [Float]
+        /// mm (Eq. 6).
+        public var mesh: [Float]
+        /// meshLow / meshHigh: 1 = pinned, 0 = unbounded above (open top).
+        public var meshReliability: [Float]
+        /// 0…1, not rounded (Eq. 5), and the warning threshold WT it used (Eq. 4, J m⁻¹ s⁻¹, from the 0 °C height
+        /// above the antenna).
+        public var posh: [Float]
+        public var warningThreshold: [Float]
+        /// dBZ at the −20 °C height (−∞ no echo, NaN not measured: above or below every beam).
+        public var reflectivityAtMinus20: [Float]
+        /// Interpolated 50 dBZ echo top minus the −20 °C height (m; negative: below it), and the bracket of the 50 dBZ
+        /// top minus that height (low −∞ where no tilt reached 50 dBZ, high +∞ when open).
+        public var top50AboveMinus20: [Float]
+        public var top50AboveMinus20Low: [Float]
+        public var top50AboveMinus20High: [Float]
+        /// `HailSampling` bits per point.
+        public var sampling: [UInt8]
+        /// The −20 °C heights used (m MSL) and what they came from.
+        public var minus20Levels: [Float]
+        public var minus20Use: IsothermUse
     }
 
     public struct Result: Sendable {
@@ -154,8 +228,23 @@ public enum ColumnProducts {
         /// dBZ and m above MSL; NaN where nothing was detected.
         public var columnMax: [Float]
         public var columnMaxHeight: [Float]
-        /// 0…1 (from the interpolated 45 dBZ top), nil when no freezing level was given; NaN outside coverage.
+        /// 0…1 (from the interpolated 45 dBZ top), nil when no freezing level was given; NaN outside coverage and
+        /// where the point has no freezing level.
         public var probabilityOfHail: [Float]?
+        /// The POH values the beams allow at each point (`EchoTopField.bracketLow/High` of 45 dBZ), and
+        /// `pohReliability` = 1 − (high − low): the per-point reliability for dimming (< 0.5: the beams leave more
+        /// than half the POH scale open). NaN outside coverage.
+        public var pohLow: [Float]? = nil
+        public var pohHigh: [Float]? = nil
+        public var pohReliability: [Float]? = nil
+        /// POH from FMI's open-top estimate of the 45 dBZ top (`EchoTopField.extrapolated`) where that top is open;
+        /// NaN elsewhere. Labelled as extrapolated wherever shown; never replaces `probabilityOfHail`.
+        public var pohExtrapolated: [Float]? = nil
+        /// The 0 °C height POH used at each point (m MSL), and where it came from.
+        public var freezingLevels: [Float]? = nil
+        public var freezingLevelUse: IsothermUse = .none
+        /// With a −20 °C height as well.
+        public var hail: HailIndices? = nil
         /// Sweep indices that took part, and their elevations (degrees, ascending).
         public var sweepIndices: [Int]
         public var elevations: [Double]
@@ -368,7 +457,6 @@ public struct ColumnPlan: Sendable {
     public func evaluate(volume: RadarVolume, options: ColumnProducts.Options = ColumnProducts.Options()) -> ColumnProducts.Result {
         let count = grid.count
         let groupCount = self.groupCount
-        // Per member: decoded dBZ (NaN nodata, -inf undetect); decoding once is cheaper than per point.
         // Per member: its code plane and a lookup table code → dBZ (NaN nodata, −∞ undetect) shared by members
         // with the same encoding, and code → linear Z capped for VIL.
         let cap = Float(options.vilCap ?? 1e9)
@@ -399,7 +487,19 @@ public struct ColumnPlan: Sendable {
                 linearTable[slot] = pow(10, min(dbz, cap) / 10)
             }
         }
-        let thresholds = options.echoTopThresholds.map { Float($0) }
+        // The isotherm heights at every point: the model's surface where it has a value, else the single value.
+        let origin = LatLon(volume.site)
+        let wantPOH = options.freezingLevel != nil || options.freezingLevelField != nil
+        let h0Levels: [Float]? = wantPOH
+            ? IsothermUse.levels(grid: grid, origin: origin, field: options.freezingLevelField, single: options.freezingLevel) : nil
+        let wantHail = wantPOH && (options.minus20Level != nil || options.minus20Field != nil)
+        let m20Levels: [Float]? = wantHail
+            ? IsothermUse.levels(grid: grid, origin: origin, field: options.minus20Field, single: options.minus20Level) : nil
+        // The thresholds asked for, plus 45 dBZ for POH and 50 dBZ for the hail indices.
+        var thresholdValues = options.echoTopThresholds
+        if wantPOH && !thresholdValues.contains(where: { abs($0 - 45) < 0.5 }) { thresholdValues.append(45) }
+        if wantHail && !thresholdValues.contains(where: { abs($0 - 50) < 0.5 }) { thresholdValues.append(50) }
+        let thresholds = thresholdValues.map { Float($0) }
         let nt = thresholds.count
         let useTop = options.echoTopReference == .beamTop
         let requireSupport = options.echoTopRequiresSupport
@@ -419,9 +519,13 @@ public struct ColumnPlan: Sendable {
             var columnL = [Float](repeating: 0, count: groupCount)
             var columnH = [Float](repeating: .nan, count: groupCount)
             var columnT = [Float](repeating: .nan, count: groupCount)
+            // The measured levels of a column, ascending (hail indices).
+            var levelH = [Float](repeating: 0, count: groupCount)
+            var levelZ = levelH, levelHalf = levelH
             for p in chunk {
                 let s = ground[p]
                 var any = false
+                var lowest = -1
                 for g in 0..<groupCount {
                     let gi = gate[p * groupCount + g]
                     if gi < 0 { continue }
@@ -436,6 +540,7 @@ public struct ColumnPlan: Sendable {
                     }
                     columnH[g] = height(centres, member: m, ground: s) + antenna
                     columnT[g] = height(topsTable, member: m, ground: s) + antenna
+                    if lowest < 0 && !columnZ[g].isNaN { lowest = g }
                 }
                 guard any else { continue }
                 out.covered[p] = 1
@@ -443,6 +548,7 @@ public struct ColumnPlan: Sendable {
                 for ti in 0..<nt {
                     let tf = thresholds[ti]
                     var above = -1
+                    var found = false
                     var g = groupCount - 1
                     while g >= 0 {
                         if gate[p * groupCount + g] < 0 { g -= 1; continue }
@@ -462,7 +568,11 @@ public struct ColumnPlan: Sendable {
                             }
                         }
                         if accepted {
+                            found = true
                             out.top[ti * count + p] = useTop ? columnT[g] : columnH[g]
+                            // The lower edge of this half-power beam (symmetric about the centre).
+                            out.bracketLow[ti * count + p] = 2 * columnH[g] - columnT[g]
+                            var bracketHigh = Float.infinity
                             var interpolated = columnH[g]
                             if above >= 0 {
                                 out.upper[ti * count + p] = columnH[above]
@@ -492,12 +602,23 @@ public struct ColumnPlan: Sendable {
                                     let f = min(1, max(0, (z - tf) / (z - zAbove)))
                                     interpolated = columnH[g] + f * (columnH[above] - columnH[g])
                                 }
+                                if !zAbove.isNaN && zAbove < tf { bracketHigh = columnT[above] }
+                            }
+                            out.bracketHigh[ti * count + p] = bracketHigh
+                            if bracketHigh == .infinity {
+                                out.extrapolated[ti * count + p] = Float(FMIHailIndex.extrapolatedTop(
+                                    beamCentre: Double(columnH[g]), reflectivity: Double(z), threshold: Double(tf)))
                             }
                             out.interpolated[ti * count + p] = interpolated
                             break
                         }
                         above = g
                         g -= 1
+                    }
+                    if !found && lowest >= 0 {
+                        // Nothing reached the threshold: a top below the lowest beam's upper edge would not be seen.
+                        out.bracketLow[ti * count + p] = -.infinity
+                        out.bracketHigh[ti * count + p] = columnT[lowest]
                     }
                 }
                 // VIL and column maximum: bottom up.
@@ -529,6 +650,31 @@ public struct ColumnPlan: Sendable {
                 }
                 if anyMeasured { out.vil[p] = total }
                 if best > -.infinity { out.columnMax[p] = best; out.columnMaxHeight[p] = bestH }
+                // Hail indices: the measured levels of the column, ascending.
+                if let h0Levels, let m20Levels {
+                    let h0 = h0Levels[p], m20 = m20Levels[p]
+                    if h0.isFinite && m20.isFinite {
+                        var n = 0
+                        for g in 0..<groupCount where gate[p * groupCount + g] >= 0 && !columnZ[g].isNaN {
+                            levelH[n] = columnH[g]
+                            levelZ[n] = columnZ[g]
+                            levelHalf[n] = columnT[g] - columnH[g]
+                            n += 1
+                        }
+                        if let r = SevereHail.columnIndex(heights: levelH, dbz: levelZ, halfWidths: levelHalf, count: n,
+                                                          freezingLevel: h0, minus20: m20) {
+                            out.shi[p] = r.shi
+                            out.shiLow[p] = r.low
+                            out.shiHigh[p] = r.high
+                        }
+                        let r20 = HailSampling.minus20(heights: levelH, dbz: levelZ, halfWidths: levelHalf, count: n,
+                                                                   freezingLevel: h0, minus20: m20, floor: floor)
+                        var sampling = r20.sampling
+                        if n > 0 && SevereHail.kineticEnergyFlux(dbz: Double(levelZ[n - 1])) > 0 { sampling.insert(.openTop) }
+                        out.minus20Z[p] = r20.dbz
+                        out.sampling[p] = sampling.rawValue
+                    }
+                }
             }
         }
         }
@@ -537,11 +683,17 @@ public struct ColumnPlan: Sendable {
         }
         withExtendedLifetime(keep) {}
 
+        func array(_ pointer: UnsafeMutablePointer<Float>, _ offset: Int = 0) -> [Float] {
+            Array(UnsafeBufferPointer(start: pointer + offset, count: count))
+        }
         let covered = (0..<count).map { out.covered[$0] != 0 }
-        let tops = (0..<nt).map { ti in Array(UnsafeBufferPointer(start: out.top + ti * count, count: count)) }
-        let interpolated = (0..<nt).map { ti in Array(UnsafeBufferPointer(start: out.interpolated + ti * count, count: count)) }
-        let upper = (0..<nt).map { ti in Array(UnsafeBufferPointer(start: out.upper + ti * count, count: count)) }
-        let vil = Array(UnsafeBufferPointer(start: out.vil, count: count))
+        let tops = (0..<nt).map { array(out.top, $0 * count) }
+        let interpolated = (0..<nt).map { array(out.interpolated, $0 * count) }
+        let upper = (0..<nt).map { array(out.upper, $0 * count) }
+        let bracketLow = (0..<nt).map { array(out.bracketLow, $0 * count) }
+        let bracketHigh = (0..<nt).map { array(out.bracketHigh, $0 * count) }
+        let extrapolated = (0..<nt).map { array(out.extrapolated, $0 * count) }
+        let vil = array(out.vil)
         // VIL density and POH, from the interpolated echo tops (whatever `echoTopReference` gave `top`).
         var density = [Float](repeating: .nan, count: count)
         if let et18 = thresholds.firstIndex(where: { abs($0 - 18) < 0.5 }) {
@@ -550,35 +702,72 @@ public struct ColumnPlan: Sendable {
                 if !top.isNaN && top > 0 && !vil[p].isNaN { density[p] = vil[p] / top * 1000 }
             }
         }
-        var poh: [Float]? = nil
-        if let h0 = options.freezingLevel {
-            var result = [Float](repeating: .nan, count: count)
-            let h45: [Float]
-            if let et45 = thresholds.firstIndex(where: { abs($0 - 45) < 0.5 }) {
-                h45 = interpolated[et45]
-            } else {
-                var o = options
-                o.echoTopThresholds = [45]
-                o.freezingLevel = nil
-                h45 = evaluate(volume: volume, options: o).echoTops[0].interpolated
-            }
-            for p in 0..<count where covered[p] {
-                let h = h45[p]
-                result[p] = h.isNaN ? 0 : Float(min(1, max(0, 0.319 + 0.133 * (Double(h) - h0) / 1000)))
-            }
-            poh = result
-        }
-        return ColumnProducts.Result(
+        var result = ColumnProducts.Result(
             grid: grid, covered: covered,
             echoTops: (0..<nt).map {
-                ColumnProducts.EchoTopField(threshold: options.echoTopThresholds[$0], top: tops[$0],
-                                            interpolated: interpolated[$0], upperBound: upper[$0])
+                ColumnProducts.EchoTopField(threshold: thresholdValues[$0], top: tops[$0], interpolated: interpolated[$0],
+                                            upperBound: upper[$0], bracketLow: bracketLow[$0], bracketHigh: bracketHigh[$0],
+                                            extrapolated: extrapolated[$0])
             },
-            vil: vil, vilDensity: density,
-            columnMax: Array(UnsafeBufferPointer(start: out.columnMax, count: count)),
-            columnMaxHeight: Array(UnsafeBufferPointer(start: out.columnMaxHeight, count: count)),
-            probabilityOfHail: poh, sweepIndices: memberSweeps,
+            vil: vil, vilDensity: density, columnMax: array(out.columnMax), columnMaxHeight: array(out.columnMaxHeight),
+            probabilityOfHail: nil, sweepIndices: memberSweeps,
             elevations: memberSweeps.map { volume.sweeps[$0].elevation }.sorted(), milliseconds: 0)
+        guard let h0Levels, let et45 = thresholds.firstIndex(where: { abs($0 - 45) < 0.5 }) else { return result }
+        // POH per point, and the POH values the beams allow (the bracket of the 45 dBZ crossing).
+        var poh = [Float](repeating: .nan, count: count)
+        var low = poh, high = poh, reliability = poh, extrapolatedPOH = poh
+        func waldvogel(_ h: Float, _ h0: Float) -> Float { Float(ColumnProducts.probabilityOfHail(deltaH: Double(h) - Double(h0))) }
+        for p in 0..<count where covered[p] {
+            let h0 = h0Levels[p]
+            guard h0.isFinite else { continue }
+            let h = interpolated[et45][p]
+            poh[p] = h.isNaN ? 0 : waldvogel(h, h0)
+            let x = extrapolated[et45][p]
+            if !x.isNaN { extrapolatedPOH[p] = waldvogel(x, h0) }
+            let lo = bracketLow[et45][p], hi = bracketHigh[et45][p]
+            guard !lo.isNaN, !hi.isNaN else { continue }
+            low[p] = waldvogel(lo, h0)
+            high[p] = waldvogel(hi, h0)
+            reliability[p] = 1 - (high[p] - low[p])
+        }
+        result.probabilityOfHail = poh
+        result.pohLow = low
+        result.pohHigh = high
+        result.pohReliability = reliability
+        result.pohExtrapolated = extrapolatedPOH
+        result.freezingLevels = h0Levels
+        result.freezingLevelUse = IsothermUse.summary(levels: h0Levels, covered: covered, field: options.freezingLevelField,
+                                                      single: options.freezingLevel, grid: grid, origin: origin)
+        guard let m20Levels, let et50 = thresholds.firstIndex(where: { abs($0 - 50) < 0.5 }) else { return result }
+        // Hail indices.
+        let shi = array(out.shi), shiLow = array(out.shiLow), shiHigh = array(out.shiHigh)
+        var mesh = [Float](repeating: .nan, count: count)
+        var meshReliability = mesh, posh = mesh, warning = mesh, top50 = mesh, top50Low = mesh, top50High = mesh
+        for p in 0..<count where covered[p] {
+            let m20 = m20Levels[p], h0 = h0Levels[p]
+            guard m20.isFinite, h0.isFinite else { continue }
+            if !shi[p].isNaN {
+                mesh[p] = Float(SevereHail.mesh(shi: Double(shi[p])))
+                let wt = SevereHail.warningThreshold(freezingLevelAboveRadar: Double(h0) - antennaHeight)
+                warning[p] = Float(wt)
+                posh[p] = Float(SevereHail.probability(shi: Double(shi[p]), warningThreshold: wt))
+                let hi = shiHigh[p]
+                meshReliability[p] = hi.isInfinite ? 0 : (hi <= 0 ? 1 : Float((Double(shiLow[p]) / Double(hi)).squareRoot()))
+            }
+            let t = interpolated[et50][p]
+            if !t.isNaN { top50[p] = t - m20 }
+            let lo = bracketLow[et50][p], hi = bracketHigh[et50][p]
+            if !lo.isNaN { top50Low[p] = lo - m20 }
+            if !hi.isNaN { top50High[p] = hi - m20 }
+        }
+        result.hail = ColumnProducts.HailIndices(
+            shi: shi, shiLow: shiLow, shiHigh: shiHigh, mesh: mesh, meshReliability: meshReliability, posh: posh, warningThreshold: warning,
+            reflectivityAtMinus20: array(out.minus20Z), top50AboveMinus20: top50, top50AboveMinus20Low: top50Low,
+            top50AboveMinus20High: top50High, sampling: Array(UnsafeBufferPointer(start: out.sampling, count: count)),
+            minus20Levels: m20Levels,
+            minus20Use: IsothermUse.summary(levels: m20Levels, covered: covered, field: options.minus20Field,
+                                            single: options.minus20Level, grid: grid, origin: origin))
+        return result
     }
 }
 
@@ -588,9 +777,17 @@ final class ColumnBuffers: @unchecked Sendable {
     let top: UnsafeMutablePointer<Float>
     let interpolated: UnsafeMutablePointer<Float>
     let upper: UnsafeMutablePointer<Float>
+    let bracketLow: UnsafeMutablePointer<Float>
+    let bracketHigh: UnsafeMutablePointer<Float>
+    let extrapolated: UnsafeMutablePointer<Float>
     let vil: UnsafeMutablePointer<Float>
     let columnMax: UnsafeMutablePointer<Float>
     let columnMaxHeight: UnsafeMutablePointer<Float>
+    let shi: UnsafeMutablePointer<Float>
+    let shiLow: UnsafeMutablePointer<Float>
+    let shiHigh: UnsafeMutablePointer<Float>
+    let minus20Z: UnsafeMutablePointer<Float>
+    let sampling: UnsafeMutablePointer<UInt8>
     let count: Int
     let thresholds: Int
 
@@ -602,18 +799,33 @@ final class ColumnBuffers: @unchecked Sendable {
             p.initialize(repeating: .nan, count: max(1, n))
             return p
         }
-        covered = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, count))
-        covered.initialize(repeating: 0, count: max(1, count))
+        func bytes() -> UnsafeMutablePointer<UInt8> {
+            let p = UnsafeMutablePointer<UInt8>.allocate(capacity: max(1, count))
+            p.initialize(repeating: 0, count: max(1, count))
+            return p
+        }
+        covered = bytes()
         top = make(count * thresholds)
         interpolated = make(count * thresholds)
         upper = make(count * thresholds)
+        bracketLow = make(count * thresholds)
+        bracketHigh = make(count * thresholds)
+        extrapolated = make(count * thresholds)
         vil = make(count)
         columnMax = make(count)
         columnMaxHeight = make(count)
+        shi = make(count)
+        shiLow = make(count)
+        shiHigh = make(count)
+        minus20Z = make(count)
+        sampling = bytes()
     }
 
     func deallocate() {
-        covered.deallocate(); top.deallocate(); interpolated.deallocate(); upper.deallocate()
-        vil.deallocate(); columnMax.deallocate(); columnMaxHeight.deallocate()
+        for p in [top, interpolated, upper, bracketLow, bracketHigh, extrapolated, vil, columnMax, columnMaxHeight, shi, shiLow, shiHigh, minus20Z] {
+            p.deallocate()
+        }
+        covered.deallocate()
+        sampling.deallocate()
     }
 }

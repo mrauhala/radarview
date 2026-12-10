@@ -2,12 +2,16 @@ import Foundation
 import RadarModel
 
 /// The gate loupe: raw values of one quantity in a small window of rays × bins around the gate under the
-/// pointer, with their states, read from the same memory the GPU samples.
+/// pointer, with their states, read from the same memory the GPU samples. With the layer's low-confidence dimming
+/// each value gate also carries its confidence, and the low ones are dimmed as in the PPI.
 public struct GateLoupe: Sendable {
     public struct Cell: Sendable, Hashable {
         public var code: UInt16
         public var value: Double?
         public var state: GateState
+        /// With dimming: the companion quantity's value at this gate (VCONF, %) and whether it is below the threshold.
+        public var confidence: Double? = nil
+        public var lowConfidence = false
     }
 
     public var quantity: Quantity
@@ -24,6 +28,8 @@ public struct GateLoupe: Sendable {
     public var cells: [[Cell?]]
     /// Framebuffer pixel of the pointer: the panel is drawn next to it.
     public var anchor: SIMD2<Double>
+    /// The layer's dimming when its companion quantity is on this sweep (cells then carry their confidence).
+    public var dim: PPIDim? = nil
 
     public var centreRow: Int { rays.count / 2 }
     public var centreColumn: Int { bins.count / 2 }
@@ -63,15 +69,28 @@ public struct GateLoupe: Sendable {
         let ranges = columns.map { b in b.map { sweep.rangeStart + (Double($0) + 0.5) * sweep.rangeStep } }
 
         let plane = moment.plane
+        // The companion of the dimming: the same gates (as the PPI shader's dim plane).
+        let companion = layer.dim.flatMap { dim in sweep.moments[dim.quantity].flatMap { c in
+            c.plane.rays == plane.rays && c.plane.bins == plane.bins ? dim.belowCode(c.encoding).map { (dim, c, $0) } : nil
+        } }
         let cells: [[Cell?]] = rows.map { r in
             columns.map { b in
                 guard let r, let b, r < plane.rays, b < plane.bins else { return nil }
                 let code = plane[r, b]
-                return Cell(code: code, value: moment.encoding.value(code), state: PolarSampler.state(of: code, encoding: moment.encoding))
+                let state = PolarSampler.state(of: code, encoding: moment.encoding)
+                var cell = Cell(code: code, value: moment.encoding.value(code), state: state)
+                if state == .value, let (_, c, below) = companion {
+                    let d = c.plane[r, b]
+                    if d != MomentEncoding.undetectCode, d != MomentEncoding.nodataCode {
+                        cell.confidence = Double(d) * c.encoding.gain + c.encoding.offset
+                        cell.lowConfidence = UInt32(d) < below
+                    }
+                }
+                return cell
             }
         }
         return GateLoupe(quantity: layer.quantity, scale: layer.scale, rays: rows, rayAzimuths: azimuths, bins: columns,
-                         binRanges: ranges, cells: cells, anchor: anchor)
+                         binRanges: ranges, cells: cells, anchor: anchor, dim: companion?.0)
     }
 
     /// Compact value text for a cell: precision by quantity family, proper minus sign.

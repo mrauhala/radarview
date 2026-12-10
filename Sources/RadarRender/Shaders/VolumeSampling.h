@@ -62,11 +62,14 @@ struct VolumeSample {
     int entry2;         // upper entry when interpolating; −1 otherwise
     float weight;       // weight of entry2
     int floored;        // 1 when interpolated against an undetect side at the undetect floor
+    float dim;          // low-confidence dimming of the value (0 = none): the table's strength when any gate the value
+                        // came from is below the confidence threshold (the minimum over contributing gates)
 };
 
 struct VolumeGate {
     float value;
     int state;
+    float dim;          // the table's dimming strength when this value gate is low-confidence, else 0
 };
 
 // MARK: Small-angle helpers (|x| ≤ 0.12)
@@ -166,6 +169,7 @@ static inline VolumeGate readGate(constant VolumeTable& t, constant VolumeTextur
     VolumeGate g;
     g.value = 0.0f;
     g.state = kVolOutside;
+    g.dim = 0.0f;
     constant VolumeSweepEntry& e = t.entries[k];
     const float binPosition = (r - e.range.x) * e.range.y;
     if (!(binPosition >= 0.0f) || binPosition >= e.grid.x) { return g; }
@@ -177,12 +181,21 @@ static inline VolumeGate readGate(constant VolumeTable& t, constant VolumeTextur
         g.state = kVolNoRay;
         return g;
     }
-    const ushort code = tex.planes[k][uint(ray) * uint(e.grid.x) + uint(bin)];
+    const uint index = uint(ray) * uint(e.grid.x) + uint(bin);
+    const ushort code = tex.planes[k][index];
     if (code == 0) { g.state = kVolUndetect; return g; }
     if (code == 65535) { g.state = kVolNodata; return g; }
     if (t.beam.w > 0.0f && float(code) == t.beam.w) { g.state = kVolRangeFolded; return g; }
     g.state = kVolValue;
     g.value = float(code) * e.grid.z + e.grid.w;
+    // Low confidence (VCONF below the threshold at the same gate): uniform branch, skipped when dimming is off.
+    if (t.reserved.w > 0.0f) {
+        const uint below = tex.dimBelow[k];
+        if (below != 0u) {
+            const ushort d = tex.dimPlanes[k][index];
+            if (d != 0 && d != 65535 && uint(d) < below) { g.dim = t.reserved.w; }
+        }
+    }
     return g;
 }
 
@@ -234,6 +247,7 @@ static inline VolumeSample sampleFromGate(VolumeGate g, int entry) {
     s.entry2 = -1;
     s.weight = 0.0f;
     s.floored = 0;
+    s.dim = g.state == kVolValue ? g.dim : 0.0f;
     return s;
 }
 
@@ -247,6 +261,7 @@ static inline VolumeSample sampleBracketed(VolumePoint p, int4 br, int mode, con
     out.entry2 = -1;
     out.weight = 0.0f;
     out.floored = 0;
+    out.dim = 0.0f;
 
     if (br.w == 0) { return out; }
     constant VolumeBand& band = t.bands[br.z];
@@ -299,6 +314,9 @@ static inline VolumeSample sampleBracketed(VolumePoint p, int4 br, int mode, con
             out.state = kVolValue;
             out.value = vL + (vH - vL) * w;
             out.floored = (gL.state == kVolUndetect || gH.state == kVolUndetect) ? 1 : 0;
+            // Interpolation never launders a low-confidence gate: the value is dimmed when either gate that carries
+            // weight in it is (the minimum confidence of the contributing gates is below the threshold).
+            out.dim = metal::max(w < 1.0f ? gL.dim : 0.0f, w > 0.0f ? gH.dim : 0.0f);
         }
         out.entry = kLow;
         out.entry2 = kHigh;
@@ -321,6 +339,8 @@ struct VolumeAccumulator {
     int count;
     int state;          // best non-value state seen so far (priority below)
     int entry;
+    float dim;          // the extreme value's dimming (max / min: the value shown comes from that gate alone)
+    float anyDim;       // the largest dimming of any value (mean: every value contributes)
 };
 
 static inline VolumeAccumulator makeAccumulator() {
@@ -330,6 +350,8 @@ static inline VolumeAccumulator makeAccumulator() {
     a.count = 0;
     a.state = kVolOutside;
     a.entry = -1;
+    a.dim = 0.0f;
+    a.anyDim = 0.0f;
     return a;
 }
 
@@ -348,15 +370,18 @@ static inline int statePriority(int s) {
     }
 }
 
-static inline void accumulate(thread VolumeAccumulator& a, float value, int state, int entry, int op) {
+static inline void accumulate(thread VolumeAccumulator& a, float value, int state, int entry, int op, float dim = 0.0f) {
     if (state == kVolValue) {
         if (a.count == 0) {
             a.value = value;
             a.entry = entry;
+            a.dim = dim;
         } else if ((op == kOpMin && value < a.value) || (op != kOpMin && value > a.value)) {
             a.value = value;
             a.entry = entry;
+            a.dim = dim;
         }
+        a.anyDim = metal::max(a.anyDim, dim);
         a.sum += value;
         a.count += 1;
         return;
@@ -371,10 +396,12 @@ static inline VolumeSample finish(VolumeAccumulator a, int op) {
     s.entry2 = -1;
     s.weight = 0.0f;
     s.floored = 0;
+    s.dim = 0.0f;
     if (a.count > 0) {
         s.state = kVolValue;
         s.value = op == kOpMean ? a.sum / float(a.count) : a.value;
         s.entry = a.entry;
+        s.dim = op == kOpMean ? a.anyDim : a.dim;
     } else {
         s.state = a.state;
         s.value = 0.0f;
@@ -402,6 +429,8 @@ static inline float4 volumeColour(VolumeSample s, bool pseudo, float2 px, consta
             c = st.undetectColor;
         } else {
             c = colourForValue(s.value, st.scale, palette);
+            // Low confidence: towards the background, as the PPI's dimming.
+            if (s.dim > 0.0f) { c = float4(metal::mix(c.rgb, st.nodataColor.rgb, s.dim), c.a); }
         }
         break;
     case kVolUndetect: c = st.undetectColor; break;
@@ -418,9 +447,9 @@ static inline float4 volumeColour(VolumeSample s, bool pseudo, float2 px, consta
     return float4(c.rgb, 1.0f);
 }
 
-/// Debug output: (value, state, entry + 64 · (entry2 + 1), weight).
+/// Debug output: (value, state (+32 when dimmed for low confidence), entry + 64 · (entry2 + 1), weight).
 static inline float4 debugOutput(VolumeSample s) {
-    return float4(s.value, float(s.state), float(s.entry + 64 * (s.entry2 + 1)), s.weight);
+    return float4(s.value, float(s.state) + (s.dim > 0.0f ? 32.0f : 0.0f), float(s.entry + 64 * (s.entry2 + 1)), s.weight);
 }
 
 struct VolumeQuadOut {
