@@ -11,10 +11,11 @@ enum Fixtures {
         .deletingLastPathComponent()      // repo
         .appendingPathComponent("Fixtures", isDirectory: true)
 
+    /// Whether the provider's radar files are present: the directory alone is not enough, since listings and
+    /// index pages are committed while the `.h5` files are not.
     static func has(_ provider: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: root.appendingPathComponent(provider).path, isDirectory: &isDirectory)
-            && isDirectory.boolValue
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(provider).path)) ?? []
+        return names.contains { $0.hasSuffix(".h5") }
     }
 
     static let hasFMI = has("fmi")
