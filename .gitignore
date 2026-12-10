@@ -7,3 +7,5 @@ Fixtures/**/*.h5
 .swiftpm/
 Fixtures/nexrad/*
 .claude/worktrees/
+__pycache__/
+*.pyc
