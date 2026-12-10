@@ -42,17 +42,26 @@ import Testing
     /// The Vihti geometry: a 0.7° 500 m sweep (NI 7.6) and a 0.4° 125 m sweep (NI 48, flat +2.5 m/s with one
     /// dual-PRF spike) of the same volume, 95 s apart. `moved`: the outbound core is on the 0.4° sweep too, 1 km
     /// farther out along the beam (where a storm moving outward at 10.5 m/s takes it in 95 s).
+    /// A 360-ray moment: `value` nil writes undetect (no echo), `.nan` no data.
+    static func moment(_ q: Quantity, bins: Int, gain: Double, offset: Double, _ value: (Int, Int) -> Double?) -> Moment {
+        let rays = 360
+        let plane = PlaneBuffer(rays: rays, bins: bins) { b in
+            for r in 0..<rays {
+                for k in 0..<bins {
+                    b[r * bins + k] = value(r, k).map { $0.isNaN ? MomentEncoding.nodataCode : UInt16((($0 - offset) / gain).rounded()) }
+                        ?? MomentEncoding.undetectCode
+                }
+            }
+        }
+        return Moment(quantity: q, sourceName: q.name, encoding: MomentEncoding(gain: gain, offset: offset),
+                      sourceEncoding: SourceEncoding(dataType: "derived", gain: gain, offset: offset, nodata: 65535, undetect: 0),
+                      plane: plane)
+    }
+
     static func vihti(moved: Bool = false) -> RadarVolume {
         let rays = 360
         func moment(_ q: Quantity, bins: Int, gain: Double, offset: Double, _ value: (Int, Int) -> Double?) -> Moment {
-            let plane = PlaneBuffer(rays: rays, bins: bins) { b in
-                for r in 0..<rays {
-                    for k in 0..<bins { b[r * bins + k] = value(r, k).map { UInt16((($0 - offset) / gain).rounded()) } ?? 0 }
-                }
-            }
-            return Moment(quantity: q, sourceName: q.name, encoding: MomentEncoding(gain: gain, offset: offset),
-                          sourceEncoding: SourceEncoding(dataType: "derived", gain: gain, offset: offset, nodata: 65535, undetect: 0),
-                          plane: plane)
+            Self.moment(q, bins: bins, gain: gain, offset: offset, value)
         }
         let start = (0..<rays).map { Float($0) }, stop = (0..<rays).map { Float(($0 + 1) % 360) }
         let t0 = Date(timeIntervalSince1970: 1_692_885_600)   // 2023-08-24 14:00 UTC
@@ -100,24 +109,62 @@ import Testing
         #expect(check.sweepIndex == 1 && check.elevation == 0.4 && check.timeDifference == 95)
         // The median over the 500 m gate's four 125 m gates ignores the spike.
         #expect(check.outbound == 2.5 && check.inbound == 2.5, "\(check)")
-        #expect(abs((check.outboundDifference ?? 0) + 4.6) < 0.01 && check.disagrees)
-        // Agreement within 3 m/s: no disagreement.
-        var near = m
-        near.outbound.velocity = 4.8
-        near.inbound.velocity = 0.5
-        #expect(MCPToolbox.highNyquistCheck(volume: volume, sweepIndex: 0, measurement: near)?.disagrees == false)
-        // The storm motion moves the extremes to where the later sweep saw them: the core agrees there.
+        // 4.6 m/s apart is within NI 7.6: the same fold, a difference the sweeps' heights and times make.
+        #expect(abs((check.outboundDifference ?? 0) + 4.6) < 0.01 && abs(check.limit - 7.6) < 0.01 && !check.disagrees)
+        // One fold off (an outbound unfolded to +17.7 where the reference reads +2.5): a disagreement.
+        var folded = m
+        folded.outbound.velocity = 17.7
+        #expect(MCPToolbox.highNyquistCheck(volume: volume, sweepIndex: 0, measurement: folded)?.disagrees == true)
+        // The storm motion moves the extremes to where the later sweep saw them: the core reads +7 there, not +2.5.
         let movedVolume = Self.vihti(moved: true)
-        var steady = m
-        steady.inbound.velocity = 1.0
-        #expect(MCPToolbox.highNyquistCheck(volume: movedVolume, sweepIndex: 0, measurement: steady)?.disagrees == true, "not moved: +2.5")
+        #expect(MCPToolbox.highNyquistCheck(volume: movedVolume, sweepIndex: 0, measurement: m)?.outbound == 2.5, "not moved")
         let motion = WindVector(speed: 1000.0 / 95, heading: 155.5)
-        let followed = try #require(MCPToolbox.highNyquistCheck(volume: movedVolume, sweepIndex: 0, measurement: steady, motion: motion))
+        let followed = try #require(MCPToolbox.highNyquistCheck(volume: movedVolume, sweepIndex: 0, measurement: m, motion: motion))
         #expect(followed.outbound == 7 && !followed.disagrees && abs(followed.moved - 1000) < 1, "\(followed)")
         // A couplet on the high-Nyquist sweep itself is not checked.
         var onHigh = m
         onHigh.sweepIndex = 1
         #expect(MCPToolbox.highNyquistCheck(volume: volume, sweepIndex: 1, measurement: onHigh) == nil)
+    }
+
+    /// The high-Nyquist verdict with the values find_couplets read (low sweep NI 7.6 m/s): more than NI apart at an
+    /// extreme disagrees; smaller differences agree; no echo at an extreme on the reference, or gates moved more than
+    /// 5 km by the storm motion, is not comparable.
+    @Test func highNyquistVerdicts() {
+        func check(low: (Double, Double), reference: (Double?, Double?), movedKm: Double) -> CoupletHighNyquistCheck {
+            CoupletHighNyquistCheck(sweepIndex: 1, elevation: 0.4, elevationDifference: 0, timeDifference: 200,
+                                    outbound: reference.0, inbound: reference.1, outboundDifference: reference.0.map { $0 - low.0 },
+                                    inboundDifference: reference.1.map { $0 - low.1 }, moved: movedKm * 1000, nyquist: 7.6)
+        }
+        // Vihti 24 Aug 2023 13:50, 1.5°: the 2.0° sweep reads −4.6 where the outbound extreme is +4.7 (9.3 apart).
+        #expect(check(low: (4.7, -8.5), reference: (-4.6, -6.3), movedKm: 0.4).verdict == "disagrees")
+        // Utajärvi 21 Jun 2021 11:45, 0.3° (the caliper's 16.1 m/s couplet): +8.0 against +12.3, the inbound the same.
+        #expect(check(low: (12.3, -19.9), reference: (8.0, -19.9), movedKm: 4.5).verdict == "agrees")
+        // 11:30, 0.7°: the outbound extreme unfolded to +8.2 where the 0.4° sweep reads −12.5, one fold off.
+        #expect(check(low: (8.2, -22.2), reference: (-12.5, -16.9), movedKm: 4.1).verdict == "disagrees")
+        // Vihti 14:00, 0.7°: no echo at the inbound extreme on the 0.4° sweep.
+        let noEcho = check(low: (7.1, -1.3), reference: (4.2, nil), movedKm: 0.9)
+        #expect(noEcho.verdict == "not comparable: no echo at the inbound extreme on the reference sweep" && !noEcho.disagrees)
+        // Moved beyond 5 km: not the same air, even one fold off.
+        let far = check(low: (8.2, -22.2), reference: (-12.5, -16.9), movedKm: 5.6)
+        #expect(far.verdict == "not comparable: the gates were moved 5.6 km with the storm" && !far.disagrees)
+    }
+
+    /// FMI removes echo it judges non-meteorological from DBZH (no data there): TH, the unfiltered reflectivity, is
+    /// read instead. Kankaanpää 16 Aug 2026 13:35, 0.3°: the inbound extreme of the Vrot 7.6 m/s couplet has DBZH
+    /// removed, TH −6.0 dBZ, RHOHV 0.39, SQI 0.05; it passed as echo before.
+    @Test func removedReflectivityIsReadFromTH() {
+        var volume = Self.vihti()
+        volume.sweeps[0].moments[.dbzh] = Self.moment(.dbzh, bins: 200, gain: 0.5, offset: -32) { r, k in
+            k == 89 && r == 153 ? .nan : k == 89 && r == 154 ? nil : 25
+        }
+        volume.sweeps[0].moments[.th] = Self.moment(.th, bins: 200, gain: 0.5, offset: -32) { r, k in k == 89 && r == 153 ? -6 : 25 }
+        volume.sweeps[0].moments[.rhohv] = Self.moment(.rhohv, bins: 200, gain: 0.005, offset: 0) { r, k in k == 89 && r == 153 ? 0.39 : 0.97 }
+        let removed = MCPToolbox.gateEcho(volume: volume, sweepIndex: 0, gate: Self.pick(volume, ray: 153, bin: 89, velocity: -11.7))
+        #expect(removed.dbz == -6 && removed.noise(minimumDBZ: 20) == "-6.0 dBZ", "\(removed)")
+        // Undetect in DBZH is no echo, whatever TH says; echo in DBZH is read from DBZH.
+        #expect(MCPToolbox.gateEcho(volume: volume, sweepIndex: 0, gate: Self.pick(volume, ray: 154, bin: 89, velocity: 0)).dbz == -.infinity)
+        #expect(MCPToolbox.gateEcho(volume: volume, sweepIndex: 0, gate: Self.pick(volume, ray: 155, bin: 89, velocity: 7.1)).dbz == 25)
     }
 
     /// KTLX, Moore 2013-05-20 20:08: the tornado couplet on the 0.5° Doppler cut keeps clear of the noise test (RHOHV
@@ -128,21 +175,29 @@ import Testing
     @Test(.timeLimit(.minutes(5))) func mooreTornadoCoupletIsNotNoise() async throws {
         let url = Self.fixtures.appendingPathComponent("nexrad/KTLX20130520_200811_V06.gz")
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let found = try await Task.detached(priority: .userInitiated) { () throws -> [MCPCouplet] in
+        let (found, upper) = try await Task.detached(priority: .userInitiated) { () throws -> ([MCPCouplet], [MCPCouplet]) in
             let raw = try NEXRADReader.read(url: url)
             let volume = VelocityDealiaser.dealias(volume: raw).applied(to: raw)
             let lowest = try #require(volume.sweeps.firstIndex { $0.moments[.vradh] != nil })
-            let moore = LatLon(latitude: 35.31, longitude: -97.57)
-            var centres: [LatLon] = []
-            for dy in stride(from: -6000.0, through: 6000, by: 3000) {
-                for dx in stride(from: -6000.0, through: 6000, by: 3000) {
-                    centres.append(LatLon(latitude: moore.latitude + dy / 111_000,
-                                          longitude: moore.longitude + dx / (111_000 * cos(moore.latitude * .pi / 180))))
-                }
+            let cut24 = try #require(volume.sweeps.firstIndex { abs($0.elevation - 2.42) < 0.05 && $0.moments[.vradh] != nil })
+            // The grid of the manual's search (35.33 N 97.49 W, 25 km), near the hook.
+            let centres = MCPToolbox.coupletCentres(site: LatLon(volume.site), centre: LatLon(latitude: 35.33, longitude: -97.49),
+                                                    radius: 25_000)
+                .filter { $0.distanceAndAzimuth(to: LatLon(latitude: 35.31, longitude: -97.55)).distance < 9000 }
+            let scan = { (s: Int) in
+                MCPToolbox.scanCouplets(key: "ktlx", time: volume.nominalTime, volume: volume, sweeps: [s], centres: centres,
+                                        minimumVrot: 20, minimumDBZ: 20).couplets
             }
-            return MCPToolbox.scanCouplets(key: "ktlx", time: volume.nominalTime, volume: volume, sweeps: [lowest], centres: centres,
-                                           minimumVrot: 20)
+            return (scan(lowest), scan(cut24))
         }.value
+        // 2.4°: the tornado's cyclonic pair (−45.7/+25.5 m/s, Vrot 35.6) shares its inbound gate with a convergent pair
+        // of Vrot 36.2 whose midpoint is weak echo. That pair, dropped for the weak echo, must not take the tornado with it.
+        let tornado24 = try #require(upper.first { $0.measurement.sense == .cyclonic && $0.measurement.rotationalVelocity > 35 },
+                                     "\(upper.map { ($0.measurement.sense, $0.measurement.rotationalVelocity) })")
+        #expect(abs(tornado24.measurement.rotationalVelocity - 35.6) < 0.1)
+        #expect(tornado24.measurement.inbound.ray == 265 && tornado24.measurement.inbound.bin == 96)
+        #expect(!upper.contains { $0.measurement.sense == .convergent && $0.measurement.inbound.ray == 265 && $0.measurement.inbound.bin == 96 },
+                "the weak-echo convergent pair is dropped")
         let tornado = try #require(found.filter { $0.measurement.sense == .cyclonic }.max { $0.measurement.rotationalVelocity < $1.measurement.rotationalVelocity })
         print(String(format: "[couplet noise] Moore 20:08: Vrot %.1f at %.3f %.3f; outbound %@ dBZ RHOHV %@, inbound %@ dBZ RHOHV %@",
                      tornado.measurement.rotationalVelocity, tornado.midpoint.latitude, tornado.midpoint.longitude,

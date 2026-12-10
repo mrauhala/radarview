@@ -37,6 +37,12 @@ import Testing
         // A comparable couplet that is itself one unfolding step off its surroundings does not support it either.
         found.append(Self.couplet("1445", minutes: -5, sweep: 6, vrot: 20, km: 1, suspect: true))
         #expect(MCPToolbox.continuity(spike, among: found).supporting == 0)
+        // Nor does one on a 125 m dual-PRF sweep, whose velocity is noisy: the 16.9 m/s pair 5.9 km away on the 14:55
+        // 2.0° 125 m sweep, which rated the spike moderate once pairs of other senses no longer hid it.
+        var noisy = Self.couplet("1455", minutes: 5, sweep: 8, vrot: 16.9, km: 5.9)
+        noisy.noisySweep = true
+        found.append(noisy)
+        #expect(MCPToolbox.continuity(spike, among: found) == CoupletContinuity(volumes: 3, sweeps: 1, supportingVolumes: 0, supportingSweeps: 0))
         // A comparable, unsuspected one does.
         found.append(Self.couplet("1455", minutes: 5, sweep: 1, vrot: 18, km: -2))
         #expect(MCPToolbox.continuity(spike, among: found).supportingVolumes == 1)

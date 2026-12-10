@@ -197,7 +197,7 @@ struct MCPArgumentTests {
                                  sweeps: [sweep], beamWidthH: 1, beamWidthV: 1)
         let centres = (0..<2000).map { LatLon(latitude: 60.1 + Double($0) * 1e-4, longitude: 25.1) }
         #expect(MCPToolbox.scanCouplets(key: "k", time: Date(), volume: volume, sweeps: [0], centres: centres, minimumVrot: 0,
-                                        cancelled: flag).isEmpty)
+                                        cancelled: flag).couplets.isEmpty)
     }
 
     // MARK: sweep_data

@@ -179,11 +179,13 @@ the beam: `CONVERGENT — not rotation · ΔV 15.2 m/s`, separation 1.37 km, ran
 MSL; outbound +4.5 m/s (fold 0, confidence 60 %), inbound −10.7 m/s (fold −1, confidence 62 %).*
 
 The honest result for this storm's low-level velocity is a **convergent signature of about 7–13 m/s** (half the
-velocity difference): ΔV 15.2 m/s here at 14:55, and convergent pairs of ΔV/2 11–13 m/s (reliability moderate)
-found by the couplet search at 14:40, 14:55 and 15:00. Near the storm (48–62 km from the radar) the search also
-finds weak rotation-sense pairs of Vrot 6.6–11.3 m/s on the 500 m sweeps, cyclonic and anticyclonic, some rated
-higher because another sweep or volume has a pair of the same sense close by: they fit the same 7–13 m/s picture,
-not a mesocyclone. There is no rotation couplet to report at 14:55.
+velocity difference): ΔV 15.2 m/s here at 14:55, and convergent pairs of ΔV/2 11–13 m/s found by the couplet
+search at 14:40 and 15:00 (reliability moderate) and at 14:55 (low: the 125 m 0.3° high-Nyquist sweep reads
+−11.3 m/s where the inbound extreme was unfolded to −20.8, more than the 7.6 m/s Nyquist velocity apart). Near the
+storm (48–64 km from the radar) the search also finds weak rotation-sense pairs of Vrot 6–11 m/s on the 500 m
+sweeps, cyclonic and anticyclonic, four rated higher because another sweep or volume has a pair of the same sense
+close by, and four a step lower because a high-Nyquist sweep reads an extreme more than 7.6 m/s away: they fit
+the same 7–13 m/s picture, not a mesocyclone. There is no rotation couplet to report at 14:55.
 
 The search also lists larger values on the dual-PRF sweeps, all rated low and ranked below the 500 m pairs:
 Vrot 35.0 m/s at 14:50 on the 125 m 0.3° sweep, 33.4 m/s at 14:50 on the 250 m 2.0° sweep about 100 km
@@ -246,11 +248,18 @@ How to read it:
   wide, so the couplet is well resolved.
 - Both extremes were unfolded (fold ±1). The inbound gate's confidence, 48 %, is just below the 50 % at which the
   caliper warns. Check it with **⇧V** (raw) and on the next sweep up.
-- The couplet search gives a consistent series, all with reliability "higher" and good dealiasing: Vrot 15.2 m/s
-  at 11:30 (0.7°), 16.0 m/s at 11:45 (0.3°, 0.47 km) and 20.3 m/s at 11:55 (0.7°, 0.8 km). At 11:25–11:40 it
-  also finds anticyclonic pairs of Vrot 16–18 m/s on the 1.5° sweep, mostly rated higher; look at where each lies
-  in the storm before you combine them. The 33–56 m/s "couplets" it lists on the 125 m dual-PRF sweeps are
-  flagged low reliability and noisy: do not use them.
+- The couplet search (with the cell's motion set in step 3), which checks each extreme gate on its own, finds Vrot
+  15.2 m/s at 11:30 (0.7°), this 16.1 m/s at 11:45 (0.3°, 0.47 km) and 20.3 m/s at 11:55 (0.7°, 0.8 km). At 11:30
+  (moderate) the outbound extreme was unfolded to +8.2 m/s among gates of −8.7, and the 0.4° high-Nyquist sweep
+  reads −12.5 m/s there: one fold off, so the pair may be a dealiasing artefact. At 11:45 (low) the 0.4° sweep agrees
+  with both extremes (+8.0/−19.9 m/s), but the outbound extreme is a noise gate (4.7 dBZ, RHOHV 0.45) and the inbound
+  one has 48 % confidence. At 11:55 (low) the outbound extreme was unfolded twice (+23.4 m/s, 49 % confidence) and
+  the 0.4° sweep reads +9.9/−7.9 m/s at the extremes. At 11:35–11:40 it also finds anticyclonic pairs of Vrot
+  16–19 m/s on the 1.5° sweep, rated moderate because the 2.0° high-Nyquist sweep reads their outbound extremes about
+  12 m/s lower; look at where each lies in the storm before you combine them. Rated higher: cyclonic 15.1 m/s at
+  11:20 (1.5°, the 2.0° sweep agrees), 14.7 m/s at 11:25 (1.5°) and 17.2 m/s at 11:50 (0.5°), anticyclonic 14.7 m/s
+  at 11:50 (1.5°), and four weaker pairs of 10.7–13.5 m/s. The "couplets" of up to 56 m/s it finds on the 125 m
+  dual-PRF sweeps are all rated low and flagged noisy, many with noise extreme gates: do not use them.
 
 ### Cell tracking
 
@@ -332,16 +341,24 @@ lists in the key period:
 | Time UTC | Signature | Sweep, height | Reliability |
 |---|---|---|---|
 | 13:25 | cyclonic, Vrot 6.0 m/s (ΔV 12.0) | 0.7°, 1.3 km | moderate |
-| 13:30 | cyclonic, Vrot 6.3 m/s | 0.3°, 0.82 km | moderate |
-| 13:35 | cyclonic, Vrot 7.6 m/s (ΔV 15.2) | 0.3°, 0.72 km | moderate |
-| 13:40 | convergent, ΔV 15.4 m/s | 0.3°, 0.87 km | moderate |
+| 13:30 | cyclonic, Vrot 6.3 m/s | 0.3°, 0.82 km | low: noise at the inbound extreme |
+| 13:35 | cyclonic, Vrot 7.6 m/s (ΔV 15.2) | 0.3°, 0.72 km | low: noise at the inbound extreme |
+| 13:40 | convergent, ΔV 15.4 m/s | 0.3°, 0.87 km | low: noise at the inbound extreme |
+| 13:40 | cyclonic, Vrot 6.0 m/s (ΔV 11.9) | 0.3°, 0.83 km | moderate |
 | 13:45 | convergent, ΔV 11.8 m/s | 1.5° | moderate |
+| 13:45 | cyclonic, Vrot 6.6 m/s (ΔV 13.3) | 0.7°, 1.3 km | moderate: under-sampled |
 
-All with dealiasing FAIR. Later, at 14:20, the strongest entries of the whole search appear about 77 km from the
-radar on the 1.5° sweep (2.5 km): convergent ΔV 22.6 m/s and cyclonic Vrot 10.2 m/s, both moderate.
+All with dealiasing FAIR. The low 0.3° pairs end at a gate where FMI removed the reflectivity: TH, the unfiltered
+reflectivity, is −6 to −8 dBZ there, with RHOHV 0.30–0.39. That gate's velocity is noise, not wind, so the search
+rates the pair low and lets it support no other. The convergent pair of Figure 11.8 is one of them: its inbound
+extreme (−7.2 m/s) is such a gate. The moderate cyclonic pairs, Vrot 5.4–6.6 m/s at 13:25, 13:40 and 13:45 on the
+0.3°–1.5° sweeps, have both extremes in echo and support each other; they span 1.2–7.5 km. Later, at 14:20, the
+strongest entries of the whole search appear 76–78 km from the radar: cyclonic Vrot 10.8 m/s on the 0.7° sweep (low:
+noise at the outbound extreme) and 10.2 m/s on the 1.5° sweep (2.5 km, moderate), and convergent ΔV 22.6 m/s on the
+1.5° sweep (low: noise at the inbound extreme).
 
-Weak cyclonic shear of 6–7.6 m/s on a broad convergence line is what one would expect around a landspout's parent
-line; it is not a vortex signature. A landspout is far smaller than the 1.2 km beam and lives in the lowest few
+Weak cyclonic shear of 5–7.6 m/s on a broad convergence line is what one would expect around a landspout's parent
+line; it is not a vortex signature, and its strongest pairs rest on noise gates. A landspout is far smaller than the 1.2 km beam and lives in the lowest few
 hundred metres, below the lowest beam's centre at 0.8 km above sea level.
 
 ### Column history: the first echo aloft
@@ -405,7 +422,9 @@ at 13:50) reports a lightning jump at 13:35.
 ### What the radar shows, and what it does not
 
 - It shows a convergence line south-west of Tampere on the observer's 229° line of sight, a new updraft growing over
-  it from 13:15, weak cyclonic shear of 6–7.6 m/s at 13:25–13:35, and lightning from 13:15 with a peak at 13:40.
+  it from 13:15, weak cyclonic shear of 5–7.6 m/s at 13:25–13:45 (the 6.3–7.6 m/s pairs rated low: their inbound extremes are
+  noise gates),
+  and lightning from 13:15 with a peak at 13:40.
 - It cannot show the vortex itself: at this range the lowest beam's centre is 0.8 km above sea level (its
   bottom edge 0.2 km) and the beam is 1.2 km wide, a volume comes every 5 minutes, and the low sweeps' dealiasing
   is FAIR.
@@ -454,9 +473,12 @@ is barely resolved and the true peak wind is likely higher.
 On raw velocity (**⇧V**) the same caliper gives Vrot 26.0 m/s (ΔV 52.0 m/s): the inbound gate is aliased. This is
 why the caliper defaults to dealiased velocity, and why it shows each extreme's fold.
 
-The couplet search gives a consistent series: Vrot 40.0 m/s at 20:03 (reliability higher); 41.5 m/s at 0.9° at
-20:08 (moderate, flagged under-sampled) and 35.6 m/s at 2.4° (higher); 40.0 m/s at 20:12 (higher). Azimuthal shear
-at the hook exceeds +10 m/s/km ([Figure 6.6](06-analysis-tools.md#azimuthal-shear-and-divergence-llsd)).
+The couplet search gives a consistent series: Vrot 40.0 m/s at 20:03 (reliability higher); at 20:08 41.5 m/s at 0.9°
+(moderate, flagged under-sampled), 35.6 m/s at 2.4° (higher) and the caliper's 40.1 m/s at 0.5° (low: the inbound
+gate's 45 % dealiasing confidence); at 20:12 41.9 m/s at 0.5° and 40.0 m/s at 0.9° (both higher). Their extreme
+gates are strong echo (51–67 dBZ) with RHOHV 0.53–0.75, the debris signature; the search's noise test leaves low
+RHOHV in echo above 35 dBZ alone. Azimuthal shear at the hook exceeds +10 m/s/km
+([Figure 6.6](06-analysis-tools.md#azimuthal-shear-and-divergence-llsd)).
 
 The VAD has 57 levels. Its mean over the 30 of them from 0.1 to 5.9 km AGL (`VAD mean 0.1–5.9 km AGL (30 levels):
 from 218° at 19.7 m/s`) is the default storm motion.

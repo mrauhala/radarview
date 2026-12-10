@@ -231,7 +231,7 @@ final class MCPToolbox {
         return .object(result)
     }
 
-    static func isDualPRF(_ sweep: Sweep) -> Bool {
+    nonisolated static func isDualPRF(_ sweep: Sweep) -> Bool {
         (sweep.highPRF ?? 0) > 0 && (sweep.lowPRF ?? 0) > 0 && sweep.highPRF != sweep.lowPRF
     }
 

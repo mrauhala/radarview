@@ -98,9 +98,10 @@ Things to know:
 - **Panels as images.** `vad_profile` and `environment` (without a place) take `image: true` and return the
   VAD panel (hodograph and time–height winds) or the environment panel (skew-T and hodograph), as drawn in
   the window.
-- **Couplets are checked gate by gate.** `find_couplets` gives each extreme gate's own reflectivity, RHOHV,
-  fold and confidence; a couplet built on a noise gate is rated low and supports no other, and on a low-Nyquist
-  sweep it is compared with the volume's high-Nyquist sweep (`high_nyquist_check`).
+- **Couplets are checked gate by gate.** `find_couplets` gives each extreme gate's own reflectivity (TH where
+  DBZH was removed), RHOHV, fold and confidence; a couplet built on a noise gate is rated low and supports no other,
+  and on a low-Nyquist sweep it is compared with the volume's high-Nyquist sweep (`high_nyquist_check`): more than
+  the Nyquist velocity apart at an extreme, it is rated a step lower.
 - **Images count against the client's tool-output limit.** `render_image` returns a copy at most 1280 px on its
   longer side by default (`inline_max_px`, up to 2000); the full-size file is in the output folder.
 - **No web access.** The server only downloads radar, lightning and station data from the supported providers.
@@ -135,7 +136,9 @@ Things that help:
 From case (d) in chapter 11, a weak landspout near Tampere, an assessment should read like this:
 
 - the evidence, each item with its reliability: a convergent signature of ΔV 15.4 m/s at 13:40 UTC at 0.87 km,
-  dealiasing FAIR; weak cyclonic couplets of Vrot 6–7.6 m/s at 13:25–13:35, reliability moderate;
+  dealiasing FAIR, rated low because its inbound extreme is a noise gate; weak cyclonic couplets of Vrot 6.3–7.6 m/s at
+  13:30–13:35, rated low because they end at noise gates, and broad ones of 5.4–6.6 m/s at 13:25–13:45, rated
+  moderate;
 - what the radar cannot see: the lowest beam's centre is 0.8 km above sea level there, a landspout is far smaller than a
   1.2 km wide beam, and a volume comes every 5 minutes;
 - a conclusion that matches the evidence: consistent with a convergence line and new updrafts, cannot confirm
