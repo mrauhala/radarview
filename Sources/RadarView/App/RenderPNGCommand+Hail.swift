@@ -5,9 +5,10 @@ import RadarRender
 
 /// The column hail products from the command line (`--environment … --cells`, optional `--hail-maps DIR`): POH with
 /// the freezing level per grid point against one value, its per-point reliability, and the Witt et al. (1998)
-/// indices with the −20 °C diagnostics; counts printed, maps written as PNGs.
+/// indices with the −20 °C diagnostics; counts printed, maps written as PNGs (POH and MESH on the map, as the
+/// window's hail maps draw them; the diagnostics on the plain grid).
 extension RenderPNGCommand {
-    static func printColumnPOH(_ model: ViewerModel, maps: URL? = nil, probes: [LatLon] = []) {
+    static func printColumnPOH(_ model: ViewerModel, maps: URL? = nil, probes: [LatLon] = [], renderer: Renderer? = nil, size: Int = 1200) {
         guard let current = model.current, model.environment.cases.isEmpty == false else { return }
         let volume = current.volume
         let key = current.key
@@ -186,9 +187,13 @@ extension RenderPNGCommand {
                 written.append(url.path)
             }
             let rel = product.pohReliability
-            try write("poh", HailMap.draw(values: poh, grid: grid, title: ["POH (Waldvogel; Holleman 2001), \(siteName) \(when)", levels,
-                                                                               "dimmed where the POH reliability is below 0.5"],
-                                          scale: HailMap.percent, dim: rel))
+            if let renderer, let layer = ProductGridLayer.probabilityOfHail(product, site: volume.site) {
+                try write("poh", mapImage(model, layer: layer, product: .poh, reach: reach, renderer: renderer, size: size))
+            } else {
+                try write("poh", HailMap.draw(values: poh, grid: grid, title: ["POH (Waldvogel; Holleman 2001), \(siteName) \(when)", levels,
+                                                                                   "dimmed where the POH reliability is below 0.5"],
+                                              scale: HailMap.percent, dim: rel))
+            }
             if let rel {
                 try write("poh_reliability", HailMap.draw(values: rel, grid: grid, title: ["POH reliability (1 − the POH spread the beams allow), \(siteName) \(when)",
                                                                                            "below 0.5: the tilt spacing and beam width leave more than half the POH scale open"],
@@ -208,9 +213,13 @@ extension RenderPNGCommand {
             }
             if let hail = product.hail {
                 let note = hail.minus20Use.text(-20)
-                try write("mesh", HailMap.draw(values: hail.mesh, grid: grid, title: ["MESH (Witt et al. 1998, US S-band calibration), \(siteName) \(when)", levels, note,
-                                                                                      "dimmed where the beams allow more than a factor of two"],
-                                               scale: HailMap.mesh, dim: hail.meshReliability.map { $0.isFinite ? ($0 < 0.5 ? 0 : 1) : .nan }))
+                if let renderer, let layer = ProductGridLayer.maximumExpectedHailSize(product, site: volume.site) {
+                    try write("mesh", mapImage(model, layer: layer, product: .mesh, reach: reach, renderer: renderer, size: size))
+                } else {
+                    try write("mesh", HailMap.draw(values: hail.mesh, grid: grid, title: ["MESH (Witt et al. 1998, US S-band calibration), \(siteName) \(when)", levels, note,
+                                                                                          "dimmed where the beams allow more than a factor of two"],
+                                                   scale: HailMap.mesh, dim: hail.meshReliability.map { $0.isFinite ? ($0 < 0.5 ? 0 : 1) : .nan }))
+                }
                 try write("posh", HailMap.draw(values: hail.posh, grid: grid, title: ["POSH (Witt et al. 1998, US S-band calibration), \(siteName) \(when)", levels, note],
                                                scale: HailMap.percent, dim: nil))
                 try write("dbz_minus20", HailMap.draw(values: hail.reflectivityAtMinus20, grid: grid, title: [
@@ -228,6 +237,30 @@ extension RenderPNGCommand {
 }
 
 extension RenderPNGCommand {
+    /// A hail map of the focused viewport's volume as the window draws it (`ViewportContent.hail`: the layer over the
+    /// basemap with rings and place names, dimmed below reliability 0.5, the levels in the title strip and the credit),
+    /// `size` pixels square over the radar's reach.
+    static func mapImage(_ model: ViewerModel, layer: ProductGridLayer, product: HailProduct, reach: Double, renderer: Renderer,
+                         size: Int) throws -> CGImage? {
+        guard let current = model.current, let inputs = model.hailInputs(key: current.key, volume: current.volume) else { return nil }
+        let volume = current.volume
+        let site = GeoPoint(latitude: volume.site.latitude, longitude: volume.site.longitude)
+        let camera = Camera(centre: site, metresPerPixel: 2 * reach / Double(size) * 1.02)
+        var v = Viewport(rect: CGRect(x: 0, y: 0, width: size, height: size), camera: camera, content: .hail(HailParameters(product: product)),
+                         title: [Presentation.siteLabel(volume), inputs.quantity.name, Presentation.contentTitle(.hail(HailParameters(product: product)))]
+                            .joined(separator: " · "),
+                         titleDetail: Presentation.utcStamp(volume.nominalTime) + " · " + ViewerModel.hailSourceNote(inputs, product: product))
+        let t = volume.nominalTime, note = ViewerModel.hailSourceNote(inputs, product: product)
+        v.titleDetailAlternatives = ([note] + ViewerModel.hailShortNotes(inputs, product: product)).map { Presentation.utcCompactStamp(t) + " · " + $0 }
+            + [Presentation.utcStamp(t), Presentation.utcCompactStamp(t)]
+        v.productGrids = [layer]
+        var scene = Scene(viewports: [v], theme: .dark)
+        scene.credit = ExportCredit.make(data: current.attribution, width: Double(size), scale: Double(renderer.uiScale),
+                                         overlays: model.hailCredits(key: current.key, volume: volume, product: product))
+        renderer.loadBasemapDetail(for: scene)
+        return try renderer.renderImage(scene, width: size, height: size)
+    }
+
     /// The largest column values within 10 km of `probe` (a ground report is a point; the products are 1 km columns
     /// and the report's time and place are approximate).
     static func printProbe(_ probe: LatLon, product: ColumnProducts.Result, grid: GroundGrid, site: LatLon) {

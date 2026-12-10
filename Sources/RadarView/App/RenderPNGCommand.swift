@@ -44,6 +44,7 @@ enum RenderPNGCommand {
 
             let model = ViewerModel(context: context, persists: false)
             model.analysis.synchronous = true
+            model.hailMaps.synchronous = true
             let size = SIMD2(Double(options.size.x), Double(options.size.y))
             model.setDrawable(size: size, scale: options.scale)
             if options.conventionalPalettes { model.togglePalettes() }
@@ -83,7 +84,8 @@ enum RenderPNGCommand {
             printSummary(volume)
             printRadars(model)
             printAnalysis(model, wall: analysisTime)
-            if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model, maps: options.hailMaps, probes: options.hailProbes) }
+            if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model, maps: options.hailMaps, probes: options.hailProbes, renderer: renderer,
+                                                                                               size: min(options.size.x, options.size.y)) }
 
             let focus = min(options.focus, model.viewports.count) - 1
             model.focus(focus)
@@ -139,6 +141,7 @@ enum RenderPNGCommand {
             scene.credit = ExportCredit.make(data: model.current?.attribution, width: Double(options.size.x), scale: options.scale,
                                              overlays: model.overlayCredits, mapCredit: model.mapCredit(),  // MARK: Live (M4)
                                              notes: [model.lowConfidenceSummary()].compactMap { $0 })
+            scene.creditViewport = model.lowConfidenceCreditViewport()
             renderer.loadBasemapDetail(for: scene)
             let t3 = ContinuousClock.now
             let image = try renderer.renderImage(scene, width: options.size.x, height: options.size.y)
@@ -158,6 +161,7 @@ enum RenderPNGCommand {
                 }
                 if d.lowConfidenceDimmed { line += " — \(ViewerModel.lowConfidenceNote)" }
                 if let message = d.message { line += " — \(message)" }
+                if let frame = model.hailFrame(i) { line += " — " + frame.summary }
                 print(line)
             }
             if let dimming = model.lowConfidenceSummary() { print(dimming) }
@@ -166,6 +170,7 @@ enum RenderPNGCommand {
                 print(String(format: "probe at %.4f, %.4f", c.point.latitude, c.point.longitude)
                       + (c.height.map { String(format: ", %.2f km", $0 / 1000) } ?? ""))
                 for line in report.lines { print("  \(line.letter) \(line.quantity): \(line.value) · \(line.context)") }
+                for line in report.column { print("    " + line) }
                 if report.lines.isEmpty, let s = report.sample {
                     // One viewport: the gate under the cursor, every quantity of its sweep.
                     print("  " + s.values.map { "\($0.quantity.name) \(Presentation.gateText($0))" }.joined(separator: " · "))
@@ -400,7 +405,11 @@ enum RenderPNGCommand {
 
     /// Section line, CAPPI height, MAX layer, modes and sweep sets of the layout's volume views.
     private static func applyVolumeOptions(_ options: CommandLineOptions, model: ViewerModel, focus: Int, volume: RadarVolume) {
-        if let plan = options.plan { model.showContent(plan, viewport: focus) }
+        if let product = options.planHail {
+            model.showHailMap(product, viewport: focus)
+        } else if let plan = options.plan {
+            model.showContent(plan, viewport: focus)
+        }
         if let q = options.volumeQuantity {
             for i in model.viewports.indices where model.viewports[i].content.kind.isVolumeView {
                 model.selectQuantity([q], viewport: i)
@@ -444,6 +453,8 @@ enum RenderPNGCommand {
                 if let mode = options.mode { p.panelMode = mode }
                 if let sweeps = options.sweeps { p.selection = sweeps }
                 model.updateContent(.max(p), viewport: i)
+            case .hail:
+                break
             case .echoTop, .vil:
                 if let sweeps = options.sweeps {
                     var content = model.viewports[i].content
@@ -640,10 +651,14 @@ enum RenderPNGCommand {
     private static func writePanels(_ options: CommandLineOptions, model: ViewerModel) throws {
         if let url = options.cellPanel {
             let rows = model.cellRows(), trend = model.selectedTrend()
-            try AnalysisCharts.writeImage(size: CGSize(width: 430, height: 620), to: url) { ctx, rect in
-                let split = rect.minY + 220
+            // The table's title is followed by the freezing level and −20 °C height its hail columns use.
+            let width: CGFloat = 430
+            let levels = AnalysisCharts.cellTableLevels(model.cellPanelLevels(), width: width)
+            let extra = AnalysisCharts.cellTableLevelHeight * CGFloat(levels.count)
+            try AnalysisCharts.writeImage(size: CGSize(width: width, height: 620 + extra), to: url) { ctx, rect in
+                let split = rect.minY + 220 + extra
                 AnalysisCharts.drawCellTable(ctx, rect: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: split - rect.minY),
-                                             rows: rows, selected: model.analysis.settings.selectedTrack)
+                                             rows: rows, selected: model.analysis.settings.selectedTrack, levels: levels)
                 AnalysisCharts.drawTrend(ctx, rect: CGRect(x: rect.minX, y: split, width: rect.width, height: rect.maxY - split), trend: trend)
             }
             print(url.path)
@@ -659,10 +674,11 @@ enum RenderPNGCommand {
         }
         if let url = options.dealiasPanel {
             let key = model.viewports[safe: model.focused]?.volumeKey ?? model.current?.key
-            let lines = model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key),
-                                                     "POH and VILD from the " + ColumnProducts.hailEchoTopReferenceShort + "; ET45 is the beam top"]
-            try AnalysisCharts.writeImage(size: CGSize(width: 780, height: 34 + 15 * CGFloat(lines.count)), to: url) { ctx, rect in
-                AnalysisCharts.drawTextLines(ctx, rect: rect, lines: lines)
+            let width: CGFloat = 780
+            let lines = AnalysisCharts.wrappedPanelLines(model.dealiasPanelLines(key),
+                                                         width: width - 20)
+            try AnalysisCharts.writeImage(size: CGSize(width: width, height: 34 + 15 * CGFloat(lines.count)), to: url) { ctx, rect in
+                AnalysisCharts.drawPanelLines(ctx, rect: rect, lines: lines)
             }
             print(url.path)
         }

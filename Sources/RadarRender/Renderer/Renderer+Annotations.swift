@@ -6,14 +6,11 @@ extension Renderer {
     /// Analysis annotations of a plan view (`Viewport.annotations`): geographic lines (cell outlines, tracks,
     /// caliper lines) with a dark casing, square markers, and text labels (optionally on a dark panel).
     /// Everything is built from the scene's values; nothing is computed here but pixel positions.
-    /// `labels` false: the lines and markers (under the place names); true: the label text and panels (over them).
-    func encodeAnnotations(_ viewport: Viewport, pass: ViewportPass, labels drawsLabels: Bool) {
+    /// This draws the lines and markers (under the place names); `encodeAnnotationLabels` the label text and panels
+    /// (over them).
+    func encodeAnnotations(_ viewport: Viewport, pass: ViewportPass) {
         let annotations = viewport.annotations
         guard !annotations.isEmpty else { return }
-        if drawsLabels {
-            encodeAnnotationLabels(viewport, pass: pass)
-            return
-        }
         let s = Float(pass.uiScale)
         var camera = Self.geoCamera(viewport.camera, centrePixel: viewport.centrePixel)
         // Lines: one batch per colour and width (cell outlines are hundreds of strips), casings under cores.
@@ -69,32 +66,6 @@ extension Renderer {
         return SIMD2(Float(q.x).rounded(), Float(q.y).rounded())
     }
 
-    /// Where `a`'s label goes in `viewport`: the first of its candidates 10 points inside the viewport (below the
-    /// title strip, above the credit lines), else none.
-    static func labelAnchor(_ a: MapAnnotation, _ viewport: Viewport, scale s: Float) -> GeoPoint? {
-        guard !a.labelCandidates.isEmpty else { return a.labelPoint }
-        let b = annotationBounds(viewport)
-        let inset = 10 * s
-        // Clear of the title strip at the top and of the credit lines at the bottom.
-        let top = b.y + Float(titleStripPoints) * s, bottom = b.w - 34 * s
-        for p in a.labelCandidates {
-            let c = annotationPixel(p, viewport)
-            if c.x >= b.x + inset, c.x <= b.z - inset, c.y >= top + inset, c.y <= bottom { return p }
-        }
-        return nil
-    }
-
-    /// Label text (and readout panels), kept inside the map and clear of the colour bar.
-    private func encodeAnnotationLabels(_ viewport: Viewport, pass: ViewportPass) {
-        let labelled = viewport.annotations.filter { !$0.label.isEmpty && ($0.labelPoint != nil || !$0.labelCandidates.isEmpty) }
-        // Plain labels first, then each readout with its panel, so no other text lands on a panel.
-        var panels: [SIMD4<Float>] = []
-        encodeAnnotationLabels(labelled.filter { !$0.labelPanel }, viewport: viewport, pass: pass, panels: &panels)
-        for readout in labelled where readout.labelPanel {
-            encodeAnnotationLabels([readout], viewport: viewport, pass: pass, panels: &panels)
-        }
-    }
-
     /// `lines` with each line wider than `width` broken between words (never between a number and its unit);
     /// continuation lines are indented.
     static func wrapLabel(_ lines: [String], width: Float, measure: (String) -> Float) -> [String] {
@@ -126,35 +97,48 @@ extension Renderer {
         return result
     }
 
-    /// `panels`: the readout panels placed so far; a new one goes where it overlaps none (beside its point, above or
-    /// below, right or left), else below the ones in the way.
-    private func encodeAnnotationLabels(_ annotations: [MapAnnotation], viewport: Viewport, pass: ViewportPass,
-                                        panels: inout [SIMD4<Float>]) {
-        guard !annotations.isEmpty else { return }
-        let s = Float(pass.uiScale)
-        let panelCount = annotations.filter(\.labelPanel).count
-        var rects = InstanceWriter<RectInstance>(arena: pass.arena, capacity: panelCount + 1)
-        var labels = InstanceWriter<GlyphInstance>(arena: pass.arena,
-                                                   capacity: annotations.reduce(0) { $0 + $1.label.reduce(0) { $0 + $1.count + $1.count / 8 + 4 } } + 1)
+    /// Where an annotation's label is drawn: its laid-out lines, the text's top-left corner and the box it covers
+    /// (pixels; panels: with their padding).
+    struct AnnotationLabelPlacement {
+        var annotation: Int
+        var runs: [TextRun]
+        var lineHeight: Float
+        var origin: SIMD2<Float>
+        var box: SIMD4<Float>
+        var isPanel: Bool
+    }
+
+    /// The labels of `viewport`'s annotations, laid out once for everything that must agree on where they are: place
+    /// names keep clear of them (reserved before the names are placed), the labels are drawn there, and the gate loupe
+    /// keeps clear of the readout panels. Plain labels first, then each readout panel clear of the earlier ones;
+    /// beside their point, inside the map, left of the colour bar, and clear of `credit` (an exported image's credit
+    /// lines in this viewport). A label with candidate points takes the first that is inside the map (below the title
+    /// strip, above the credit) with its label clear of the credit; without one it is left out. A plain label stays
+    /// within `labelLeader` of its point (another side when an edge pushes it off), else it is left out.
+    func annotationLabelLayout(_ viewport: Viewport, clip: CGRect, avoiding credit: SIMD4<Float>?) -> [AnnotationLabelPlacement] {
+        let all = viewport.annotations
+        let labelled = all.indices.filter { !all[$0].label.isEmpty && (all[$0].labelPoint != nil || !all[$0].labelCandidates.isEmpty) }
+        guard !labelled.isEmpty else { return [] }
+        let s = Float(uiScale)
         let bounds = Self.annotationBounds(viewport)
-        let colorBar = colorBarPanel(viewport, clip: pass.clip)
-        for a in annotations {
-            guard let at = Self.labelAnchor(a, viewport, scale: s) else { continue }
-            let measure = { (text: String) in self.textCache.run(text, atlas: self.labelAtlas).width }
+        let colorBar = colorBarPanel(viewport, clip: clip)
+        let top = bounds.y + Float(titleStripPoints) * s + 4 * s
+        let measure = { (text: String) in self.textCache.run(text, atlas: self.labelAtlas).width }
+        var placements: [AnnotationLabelPlacement] = []
+        var panels: [SIMD4<Float>] = []
+        func hitsCredit(_ b: SIMD4<Float>) -> Bool { credit.map { Self.overlaps($0, b) } ?? false }
+        for index in labelled.filter({ !all[$0].labelPanel }) + labelled.filter({ all[$0].labelPanel }) {
+            let a = all[index]
             let lines = a.labelWrapWidth > 0 ? Self.wrapLabel(a.label, width: Float(a.labelWrapWidth) * s, measure: measure) : a.label
             let runs = lines.map { textCache.run($0, atlas: labelAtlas) }
             let lineHeight = ((runs.first.map { $0.ascent + $0.descent } ?? 10) + 3 * s).rounded()
             let width = runs.map(\.width).max() ?? 0
             let height = Float(runs.count) * lineHeight
-            let c = Self.annotationPixel(at, viewport)
-            // Only labels whose point is on the map (a clamped label would name something not shown).
-            guard c.x >= bounds.x, c.x <= bounds.z, c.y >= bounds.y, c.y <= bounds.w else { continue }
             // Readout panels sit further off their point, clear of the markers at the caliper's ends.
             let gap = (a.labelPanel ? 14 : 8) * s
             let pad = (4 * s).rounded()
-            let top = bounds.y + Float(titleStripPoints) * s + 4 * s
             // Keep the label inside the viewport, and left of the colour bar where they share rows.
-            func place(above: Bool, left: Bool, y wanted: Float? = nil) -> SIMD2<Float> {
+            func place(_ c: SIMD2<Float>, above: Bool, left: Bool, y wanted: Float? = nil) -> SIMD2<Float> {
                 var y = wanted ?? (above ? c.y - gap - height : c.y + gap)
                 y = min(max(y, top), bounds.w - height - 4 * s)
                 var right = bounds.z - 8 * s
@@ -165,7 +149,34 @@ extension Renderer {
                 return SIMD2(x, y)
             }
             func box(_ p: SIMD2<Float>) -> SIMD4<Float> { SIMD4(p.x - pad, p.y - pad, p.x + width + pad, p.y + height + pad) }
-            var origin = place(above: a.labelAbove, left: false)
+            // The point the label belongs to: the first candidate 10 points inside the viewport whose label keeps clear
+            // of the credit, else the label point.
+            var anchor = a.labelPoint
+            if !a.labelCandidates.isEmpty {
+                anchor = nil
+                let inset = 10 * s
+                let candidateTop = bounds.y + Float(titleStripPoints) * s, candidateBottom = bounds.w - 34 * s
+                for p in a.labelCandidates {
+                    let c = Self.annotationPixel(p, viewport)
+                    guard c.x >= bounds.x + inset, c.x <= bounds.z - inset, c.y >= candidateTop + inset, c.y <= candidateBottom,
+                          !hitsCredit(box(place(c, above: a.labelAbove, left: false))) else { continue }
+                    anchor = p
+                    break
+                }
+            }
+            guard let anchor else { continue }
+            let c = Self.annotationPixel(anchor, viewport)
+            // Only labels whose point is on the map (a clamped label would name something not shown).
+            guard c.x >= bounds.x, c.x <= bounds.z, c.y >= bounds.y, c.y <= bounds.w else { continue }
+            var origin = place(c, above: a.labelAbove, left: false)
+            if !a.labelPanel, Self.distance(c, to: box(origin)) > Self.labelLeader * s {
+                // Pushed off its point by the map's edges or the colour bar: another side, else no label (a label far
+                // from its marker names whatever it lands beside).
+                let options = [place(c, above: !a.labelAbove, left: false), place(c, above: a.labelAbove, left: true),
+                               place(c, above: !a.labelAbove, left: true)]
+                guard let near = options.first(where: { Self.distance(c, to: box($0)) <= Self.labelLeader * s }) else { continue }
+                origin = near
+            }
             if a.labelPanel, !a.labelAvoid.isEmpty {
                 // Beside the points to keep clear (a caliper's gate pair), not over them.
                 let points = a.labelAvoid.map { Self.annotationPixel($0, viewport) }
@@ -182,6 +193,7 @@ extension Renderer {
                     let bx = box(o)
                     return bx.x >= bounds.x + 2 * s && bx.z <= bounds.z - 2 * s && bx.y >= top - pad && bx.w <= bottom
                         && !(colorBar.map { Self.overlaps($0, bx) } ?? false) && !panels.contains { Self.overlaps($0, bx) }
+                        && !hitsCredit(bx)
                 }
                 if let free = options.first(where: fits) {
                     origin = free
@@ -197,27 +209,51 @@ extension Renderer {
                     origin = options.map(clamped).min { covered($0) < covered($1) } ?? origin
                 }
             } else if a.labelPanel, panels.contains(where: { Self.overlaps($0, box(origin)) }) {
-                let options = [place(above: !a.labelAbove, left: false), place(above: a.labelAbove, left: true),
-                               place(above: !a.labelAbove, left: true)]
+                let options = [place(c, above: !a.labelAbove, left: false), place(c, above: a.labelAbove, left: true),
+                               place(c, above: !a.labelAbove, left: true)]
                 if let free = options.first(where: { o in !panels.contains { Self.overlaps($0, box(o)) } }) {
                     origin = free
                 } else {
                     let below = panels.filter { Self.overlaps($0, box(origin)) }.map(\.w).max() ?? origin.y
-                    origin = place(above: false, left: false, y: below + 2 * pad)
+                    origin = place(c, above: false, left: false, y: below + 2 * pad)
                 }
             }
-            let x = origin.x, y = origin.y
-            if a.labelPanel {
-                panels.append(box(origin))
-                rects.append(RectInstance(rect: box(origin), color: RGBA8(hex: 0x101216, alpha: 215).floats))
-            }
-            for (i, run) in runs.enumerated() {
-                let baseline = (y + Float(i) * lineHeight + run.ascent).rounded()
-                appendRun(run, origin: SIMD2(x.rounded(), baseline), color: i == 0 ? a.color.withAlpha(255) : pass.theme.titleText,
+            if a.labelPanel { panels.append(box(origin)) }
+            placements.append(AnnotationLabelPlacement(annotation: index, runs: runs, lineHeight: lineHeight, origin: origin,
+                                                       box: box(origin), isPanel: a.labelPanel))
+        }
+        return placements
+    }
+
+    /// Farthest a plain label's box may be from its point (points): beside it, about 6 points off, with room for a
+    /// nudge at the map's edge.
+    static let labelLeader: Float = 24
+
+    /// Distance from `p` to the nearest point of `box` (0 inside).
+    static func distance(_ p: SIMD2<Float>, to box: SIMD4<Float>) -> Float {
+        let dx = max(box.x - p.x, 0, p.x - box.z), dy = max(box.y - p.y, 0, p.y - box.w)
+        return (dx * dx + dy * dy).squareRoot()
+    }
+
+    /// Label text (and readout panels) where `layout` puts them.
+    func encodeAnnotationLabels(_ viewport: Viewport, layout: [AnnotationLabelPlacement], pass: ViewportPass) {
+        guard !layout.isEmpty else { return }
+        var rects = InstanceWriter<RectInstance>(arena: pass.arena, capacity: layout.count + 1)
+        var labels = InstanceWriter<GlyphInstance>(arena: pass.arena,
+                                                   capacity: layout.reduce(0) { $0 + $1.runs.reduce(0) { $0 + $1.quads.count } } + 1)
+        for placement in layout {
+            let a = viewport.annotations[placement.annotation]
+            if placement.isPanel { rects.append(RectInstance(rect: placement.box, color: Self.readoutPanelColor.floats)) }
+            for (i, run) in placement.runs.enumerated() {
+                let baseline = (placement.origin.y + Float(i) * placement.lineHeight + run.ascent).rounded()
+                appendRun(run, origin: SIMD2(placement.origin.x.rounded(), baseline), color: i == 0 ? a.color.withAlpha(255) : pass.theme.titleText,
                           halo: a.labelPanel ? RGBA8(0, 0, 0, 0) : pass.theme.textHalo, to: &labels)
             }
         }
         drawRects(rects, encoder: pass.encoder, arena: pass.arena)
         drawGlyphs(labels, atlas: labelAtlas, encoder: pass.encoder, arena: pass.arena)
     }
+
+    /// The readout panels' background: the data shows faintly through it; place names are kept out from under it.
+    static let readoutPanelColor = RGBA8(hex: 0x101216, alpha: 215)
 }

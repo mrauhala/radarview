@@ -106,5 +106,7 @@ When a view shows VRADDH or SRV, the line of a `--render-png` image starts with 
 dimmed: "Low-confidence dealiased gates (VCONF < 50 %) dimmed in A, B", "… not dimmed", or "… not dimmed (no
 confidence for its gates)". The command prints the same line.
 
-Local files carry no data credit, because the app does not know where they came from. Add it yourself. The
-Fixtures images in this manual are FMI and NOAA data; see the credits in chapter 12.
+A local file gets a short credit from what the file says it is, such as "Data: Finnish Meteorological
+Institute, local file" or "Data: local file" when it names no known provider (chapter 12). It names no licence:
+check the provider's terms and add one yourself. The Fixtures images in this manual are FMI and NOAA data; see
+the credits in chapter 12.

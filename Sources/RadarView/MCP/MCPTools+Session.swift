@@ -51,6 +51,7 @@ extension MCPToolbox {
                  "Stops live mode and any load still running, and unloads every volume (frees memory). Downloads stay in the cache.",
                  input: Schema.object([:]), annotations: ToolAnnotations(readOnly: false, destructive: true, idempotent: true)) { box, _, _ in
                 await box.cancelLoad()
+                box.sessionEpoch += 1
                 box.host.stopLive()
                 box.model.removeAll()
                 box.cellRuns.removeAll()
@@ -87,6 +88,7 @@ extension MCPToolbox {
         // A load still running (wait: first) stops first: it would otherwise keep adding volumes.
         await cancelLoad()
         if args.bool("replace") ?? true {
+            sessionEpoch += 1
             host.stopLive()
             model.removeAll()
             cellRuns.removeAll()
@@ -123,6 +125,8 @@ extension MCPToolbox {
         loadCount += 1
         let job = MCPLoadJob(id: "load-\(loadCount)", start: start, end: end, sites: plans.map(\.target.site.id))
         job.total = plans.reduce(0) { $0 + ($1.listing?.references.count ?? 0) }
+        job.planned = plans.flatMap { p in (p.listing?.references ?? []).map { (site: $0.siteID, time: $0.nominalTime) } }
+        job.bytesBefore = model.volumes.reduce(0) { $0 + $1.gpu.byteCount }
         loadJob = job
         let place = targets.first?.place
         job.task = Task { [weak self] in
@@ -157,8 +161,12 @@ extension MCPToolbox {
                     + "the full report (scan types, failures, high-Nyquist sweeps). Tools that need the whole range (list_cells, "
                     + "find_couplets, column_history, render_animation) wait for it; single-volume tools use what is loaded."),
             ]
+            let memory = job.memoryEstimate.map {
+                String(format: " Plane memory for the whole load: about %.0f MB of the %d MB cap.", Double($0) / 1_048_576,
+                       Self.maximumSessionBytes >> 20)
+            } ?? ""
             return .data("Loading \(job.total) volume(s) of \(job.sites.joined(separator: ", ")) in the background (\(job.id)); "
-                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + thinning, result)
+                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + memory + thinning, result)
         }
         guard let report = job.report, job.state == .done else {
             throw ToolFailure(job.error ?? "Loading was cancelled.")
@@ -269,7 +277,14 @@ extension MCPToolbox {
                     }
                     model.add(volume, select: false)
                     loaded.append(volume)
+                    job.loadedBytes += gpu.byteCount
+                    job.baseBytes[volume.key] = gpu.byteCount
                     job.loaded += 1
+                    // What the analysis has added to this load's volumes so far (it runs behind the load).
+                    let analysed = model.volumes.filter { job.baseBytes[$0.key] != nil && model.analysis.analysis($0.key) != nil }
+                    let base = analysed.reduce(0) { $0 + (job.baseBytes[$1.key] ?? 0) }
+                    if base > 0 { job.analysisGrowth = max(1, Double(analysed.reduce(0) { $0 + $1.gpu.byteCount }) / Double(base)) }
+                    job.finish(site: reference.siteID, time: reference.nominalTime)
                     if firstKey == nil {
                         firstKey = volume.key
                         // Shown at once, so a caller that returned early (wait=first) sees data.
@@ -285,6 +300,7 @@ extension MCPToolbox {
                     }
                     failures.append(["time": Self.iso(reference.nominalTime), "error": .string(RadarErrorText.describe(error))])
                     job.failed += 1
+                    job.finish(site: reference.siteID, time: reference.nominalTime)
                 }
             }
             report["plan"] = .string(plan.resolution)

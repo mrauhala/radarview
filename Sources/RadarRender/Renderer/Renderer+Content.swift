@@ -67,6 +67,8 @@ extension Renderer {
             line1 = String(format: "Echo top · ≥ %.0f dBZ", p.threshold)
         case .vil:
             line1 = "VIL"
+        case .hail(let p):
+            line1 = p.product.title
         case .volume3D:
             line1 = "3D volume"
         }
@@ -257,17 +259,20 @@ extension Renderer {
                                       SIMD2(Double(plot.maxX), Double(plot.maxY)), SIMD2(Double(plot.minX), Double(plot.maxY)),
                                       SIMD2(Double(plot.minX), Double(plot.minY))]
         drawScreenPolylines([frame], style: lineStyle(color: pass.theme.rings, width: 0.9), pass: pass)
-        // The radar's id under its marker when the line passes near it.
-        if let volume = viewport.volumeLayers.first?.volume.volume, let marker = view.radarMarker(site: volume.site),
-           !volume.site.id.isEmpty {
-            let run = textCache.run(volume.shownSiteID, atlas: labelAtlas)
-            appendRun(run, origin: SIMD2(Float(marker.pixel.x) - run.width / 2, Float(marker.pixel.y) - 12 * s),
-                      color: pass.theme.ringLabel, halo: pass.theme.textHalo, to: &labels)
-        }
-
         // Localizers: CAPPI/MAX heights as horizontal lines, PPI sweeps as beam-centre cones. A cone's label moves up
         // past height labels it would cover.
         var placed: [CGRect] = []
+        // The radar's id above its marker when the line passes near it, inside the plot (a radar at the section's
+        // start would put it over the height labels left of the frame).
+        if let volume = viewport.volumeLayers.first?.volume.volume, let marker = view.radarMarker(site: volume.site),
+           !volume.site.id.isEmpty {
+            let run = textCache.run(volume.shownSiteID, atlas: labelAtlas)
+            let origin = Self.sectionSiteLabelOrigin(marker: SIMD2(Float(marker.pixel.x), Float(marker.pixel.y)), width: run.width,
+                                                     plot: plot, scale: s)
+            appendRun(run, origin: origin, color: pass.theme.ringLabel, halo: pass.theme.textHalo, to: &labels)
+            placed.append(CGRect(x: CGFloat(origin.x), y: CGFloat(origin.y - run.ascent), width: CGFloat(run.width),
+                                 height: CGFloat(run.ascent + run.descent)))
+        }
         func place(_ run: TextRun, x: Float, baseline: Float) -> Float {
             var b = baseline
             for _ in 0..<4 {
@@ -328,9 +333,18 @@ extension Renderer {
         drawGlyphs(labels, atlas: labelAtlas, encoder: pass.encoder, arena: pass.arena)
     }
 
+    /// Where the radar's id goes in a section (baseline origin, pixels): centred 12 points above its marker, moved
+    /// inside the plot's width so it never reaches the height labels left of the frame or past its right edge.
+    static func sectionSiteLabelOrigin(marker: SIMD2<Float>, width: Float, plot: CGRect, scale s: Float) -> SIMD2<Float> {
+        let low = Float(plot.minX) + 3 * s, high = Float(plot.maxX) - 3 * s - width
+        let x = min(max(marker.x - width / 2, low), max(low, high))
+        return SIMD2(x.rounded(), (marker.y - 12 * s).rounded())
+    }
+
     // MARK: Message, cursor and loupe
 
-    func encodeOverlayText(_ viewport: Viewport, index: Int, scene: Scene, pass: ViewportPass) {
+    /// `loupeObstacles`: what the gate loupe keeps clear of (a caliper's readout panel, an exported image's credit).
+    func encodeOverlayText(_ viewport: Viewport, index: Int, scene: Scene, pass: ViewportPass, loupeObstacles: [SIMD4<Float>] = []) {
         if let message = viewport.message {
             encodeCentredPanel([message], viewport: viewport, pass: pass, emphasised: true)
         } else if let hint = viewport.hint {
@@ -342,7 +356,7 @@ extension Renderer {
             }
         }
         if let loupe = viewport.loupe {
-            encodeLoupe(loupe, viewport: viewport, pass: pass)
+            encodeLoupe(loupe, viewport: viewport, pass: pass, avoiding: loupeObstacles)
         }
     }
 
@@ -384,27 +398,60 @@ extension Renderer {
         }
     }
 
-    /// The gate loupe: a grid of raw values next to the pointer, rays down, bins across.
-    func encodeLoupe(_ loupe: GateLoupe, viewport: Viewport, pass: ViewportPass) {
+    /// The loupe's header: the quantity and how the table reads. The cells are the sweep's own gates (not
+    /// resampled), of the quantity shown: "raw gates" read as unprocessed velocity over dealiased VRADDH.
+    static func loupeTitle(_ loupe: GateLoupe) -> String {
+        let dimNote = loupe.dim.map { String(format: " · 2nd line: %@ %%, < %.0f dimmed", $0.quantity.name, $0.below) } ?? ""
+        return "\(loupe.quantity.name) gate values · rows: rays, columns: bins" + dimNote
+    }
+
+    /// The loupe's box (pixels, x0 y0 x1 y1) of `size` beside the pointer at `anchor`: below right, else flipped left
+    /// and up to stay inside `clip` and left of `right` (the colour bar), below `top` (the title strip). Of those
+    /// corners, the first that keeps clear of `obstacles` (readout panels) is taken; when each covers one, the one
+    /// covering the least of them.
+    static func loupeFrame(anchor: SIMD2<Float>, size: SIMD2<Float>, offset: Float, clip: CGRect, right: Float, top: Float,
+                           obstacles: [SIMD4<Float>]) -> SIMD4<Float> {
+        let (w, h) = (size.x, size.y)
+        func frame(_ x0: Float, _ y0: Float) -> SIMD4<Float> {
+            let x = max(Float(clip.minX) + 2, x0).rounded(), y = max(top, y0).rounded()
+            return SIMD4(x, y, x + w, y + h)
+        }
+        // As before panels were considered: right unless that leaves the view, below unless that does.
+        var x0 = anchor.x + offset, y0 = anchor.y + offset
+        if x0 + w > right { x0 = anchor.x - offset - w }
+        if y0 + h > Float(clip.maxY) { y0 = anchor.y - offset - h }
+        let preferred = frame(x0, y0)
+        guard !obstacles.isEmpty else { return preferred }
+        func covered(_ f: SIMD4<Float>) -> Float {
+            obstacles.reduce(0) { sum, o in sum + max(0, min(f.z, o.z) - max(f.x, o.x)) * max(0, min(f.w, o.w) - max(f.y, o.y)) }
+        }
+        let fitting = [(anchor.x + offset, anchor.y + offset), (anchor.x - offset - w, anchor.y + offset),
+                       (anchor.x + offset, anchor.y - offset - h), (anchor.x - offset - w, anchor.y - offset - h)]
+            .filter { $0.0 >= Float(clip.minX) + 2 && $0.0 + w <= right && $0.1 >= top && $0.1 + h <= Float(clip.maxY) }
+            .map { frame($0.0, $0.1) }
+        let options = [preferred] + fitting
+        return options.first { covered($0) == 0 } ?? options.min { covered($0) < covered($1) } ?? preferred
+    }
+
+    /// The gate loupe: a grid of the gates' values next to the pointer, rays down, bins across; clear of `obstacles`
+    /// (readout panels) where a corner beside the pointer allows.
+    func encodeLoupe(_ loupe: GateLoupe, viewport: Viewport, pass: ViewportPass, avoiding obstacles: [SIMD4<Float>] = []) {
         let s = Float(pass.uiScale)
         let rows = loupe.rays.count, columns = loupe.bins.count
         guard rows > 0, columns > 0 else { return }
         let cellW = (50 * s).rounded(), cellH = (30 * s).rounded()
         let axisW = (54 * s).rounded(), headerH = (32 * s).rounded(), pad = (6 * s).rounded()
         // With dimming the second line of a value gate is its confidence (as the PPI: low ones dimmed).
-        let dimNote = loupe.dim.map { String(format: " · 2nd line: %@ %%, < %.0f dimmed", $0.quantity.name, $0.below) } ?? ""
-        let title = textCache.run("\(loupe.quantity.name) raw gates · rows: rays, columns: bins" + dimNote, atlas: labelAtlas)
+        let title = textCache.run(Self.loupeTitle(loupe), atlas: labelAtlas)
         let width = max(axisW + Float(columns) * cellW, title.width.rounded(.up)) + 2 * pad
         let height = headerH + Float(rows) * cellH + 2 * pad
         let clip = pass.clip
         let anchor = SIMD2(Float(loupe.anchor.x), Float(loupe.anchor.y))
-        var x0 = anchor.x + 24 * s, y0 = anchor.y + 24 * s
         // Keep clear of the colour bar on the right edge as well as the viewport edge.
         let right = colorBarPanel(viewport, clip: clip).map { $0.x - 4 * s } ?? Float(clip.maxX)
-        if x0 + width > right { x0 = anchor.x - 24 * s - width }
-        if y0 + height > Float(clip.maxY) { y0 = anchor.y - 24 * s - height }
-        x0 = max(Float(clip.minX) + 2, x0).rounded()
-        y0 = max(Float(clip.minY) + Float(titleStripPoints) * s + 2, y0).rounded()
+        let box = Self.loupeFrame(anchor: anchor, size: SIMD2(width, height), offset: 24 * s, clip: clip, right: right,
+                                  top: Float(clip.minY) + Float(titleStripPoints) * s + 2, obstacles: obstacles)
+        let x0 = box.x, y0 = box.y
 
         var rects = InstanceWriter<RectInstance>(arena: pass.arena, capacity: 8 + 2 * rows * columns)
         var glyphs = InstanceWriter<GlyphInstance>(arena: pass.arena, capacity: 24 * (rows * columns + rows + columns + 4))

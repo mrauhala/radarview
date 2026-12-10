@@ -245,6 +245,10 @@ public struct Scene {
     /// Map credit drawn in the first map view's lower-left corner (exported images; the window shows it in its
     /// status bar instead).
     public var credit: String?
+    /// The viewport the credit goes in when it is a map view with a basemap: the one its leading note is about (a
+    /// velocity view's dimming statement), so the note never sits on a view it does not describe. nil: the first map
+    /// view.
+    public var creditViewport: Int?
 
     public init(viewports: [Viewport] = [], theme: Theme = .dark, cursor: SceneCursor? = nil, dividers: [CGRect] = [],
                 motion: SceneMotion = .idle) {

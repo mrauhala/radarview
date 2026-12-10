@@ -20,6 +20,25 @@ struct ProbeReport {
     var lines: [ProbeLine]
     var sample: GateSample?
     var sampleLetter: String?
+    /// A hail map's column under the cursor, every number of it (`ViewerModel.hailColumnListing`), and its viewport.
+    var column: [String] = []
+    var columnLetter: String? = nil
+}
+
+extension ViewerModel {
+    /// The shorter forms of a view's title detail, longest first (the renderer takes the first that fits beside the
+    /// title and the pills): the data time with the velocity colour range and the low-confidence dimming (they say how
+    /// to read the colours), then with the dimming note alone (the colour bar still shows the range), then the time.
+    static func titleDetailForms(time t: Date, colourNote: String?, dimmed: Bool) -> [String] {
+        let dim = dimmed ? lowConfidenceNote : nil
+        var notes: [String] = []
+        for kept in [[colourNote, dim], [dim]] {
+            let text = kept.compactMap { $0 }.joined(separator: " · ")
+            if !text.isEmpty, !notes.contains(text) { notes.append(text) }
+        }
+        return notes.flatMap { [Presentation.utcStamp(t) + " · " + $0, Presentation.utcCompactStamp(t) + " · " + $0] }
+            + [Presentation.utcStamp(t), Presentation.utcCompactStamp(t)]
+    }
 }
 
 extension ViewerModel {
@@ -33,6 +52,7 @@ extension ViewerModel {
 
     /// Recomputes what every viewport shows (layer, scale, title, badge, message).
     func rebuildDerived(now: Date = Date()) {
+        scheduleHailMaps()
         derived = viewports.indices.map { makeDerived($0, now: now) }
         // 3D views whose data-driven defaults changed with the data (composites need their derived layer first).
         for i in refresh3DDefaults() { derived[i] = makeDerived(i, now: now) }
@@ -41,6 +61,7 @@ extension ViewerModel {
     /// Only viewport `i` (its content changed, e.g. while a section is dragged).
     func rebuildDerived(_ i: Int) {
         guard derived.indices.contains(i), viewports.indices.contains(i) else { return rebuildDerived() }
+        if viewports[i].content.kind == .hail { scheduleHailMaps() }
         derived[i] = makeDerived(i, now: Date())
         for j in refresh3DDefaults() { derived[j] = makeDerived(j, now: Date()) }
     }
@@ -92,6 +113,11 @@ extension ViewerModel {
         }
         d.scale = scale
         d.defaultScale = base
+        if case .hail(let p) = state.content {
+            d = makeHailDerived(i, d, loaded: loaded, product: p.product, prefix: prefix)
+            d.badge = Presentation.recentAgeBadge(from: volume.nominalTime, now: now)
+            return d
+        }
         if state.composite {
             return makeCompositeDerived(i, d, loaded: loaded, quantity: quantity, scale: scale, prefix: prefix, now: now)
         }
@@ -111,7 +137,9 @@ extension ViewerModel {
             let range = Presentation.velocityRangeNote(quantity, sweep: volume.sweeps[safe: s], scale: scale,
                                                        overridden: rangeOverrides[ScaleGroup(quantity)] != nil,
                                                        adaptive: analysis.settings.adaptiveVelocityRange, loop: loopLimit != nil)
-            d.title = prefix + text.title
+            // Shear: the kernel's size at the view centre's range, in the title (also the caption's and the results').
+            let kernel = Self.shearKernelNote(quantity, volume: volume, sweepIndex: s, at: state.camera?.centre)
+            d.title = prefix + text.title + (kernel.map { " · " + $0 } ?? "")
             d.colourNote = range
             d.detail = ([text.detail] + analysed.detail + [range].compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: " · ")
             d.tags = analysed.tags
@@ -278,17 +306,19 @@ extension ViewerModel {
         // Shorter forms of the detail for a narrow strip: the data time alone, then compact (the date of older data
         // stays; the renderer drops tags or shortens the title before it drops the last form).
         if let t = d.dataTime {
-            // The velocity colour range and the low-confidence dimming survive the shortening (they say how to read the
-            // colours), dropped only last.
-            let kept = [d.colourNote, d.lowConfidenceDimmed ? Self.lowConfidenceNote : nil].compactMap { $0 }.joined(separator: " · ")
-            let note = kept.isEmpty ? [] : [Presentation.utcStamp(t) + " · " + kept, Presentation.utcCompactStamp(t) + " · " + kept]
-            viewport.titleDetailAlternatives = (note + [Presentation.utcStamp(t), Presentation.utcCompactStamp(t)]).filter { $0 != d.detail }
+            // Short notes of a product view (the hail map's levels) come after the forms that keep the colour and
+            // dimming notes and before the bare time.
+            var forms = Self.titleDetailForms(time: t, colourNote: d.colourNote, dimmed: d.lowConfidenceDimmed)
+            let short = d.colourNoteShort.map { Presentation.utcCompactStamp(t) + " · " + $0 }
+            forms.insert(contentsOf: short, at: max(0, forms.count - 2))
+            viewport.titleDetailAlternatives = forms.filter { $0 != d.detail }
         }
         if let loupe, loupe.viewport == i { viewport.loupe = loupe.loupe }
         if state.content.kind == .volume3D, d.message == nil { viewport.hint = empty3DHint(i) }
         viewport.tags = d.tags
         viewport.annotations = analysisAnnotations(i)
         viewport.composite = d.composite
+        viewport.productGrids = d.productGrids
         if plan, compositeSettings.dualDoppler { viewport.annotations += dualDopplerAnnotations() }
         // MARK: MCP (M7) — the caller's annotations and the place-label switch (density itself is the renderer's).
         if plan {
@@ -361,10 +391,16 @@ extension ViewerModel {
         let several = viewports.count > 1
         var lines: [ProbeLine] = []
         var samples: [Int: GateSample] = [:]
+        var column: (letter: Int, lines: [String])?
         for i in viewports.indices {
             let letter = viewportLetter(i)
             let d = derived[safe: i] ?? ViewportDerived()
-            if d.composite != nil, let line = compositeProbe(i, cursor: cursor) {
+            if case .hail(let p) = viewports[i].content, !viewports[i].composite, let probe = hailProbe(i, cursor: cursor) {
+                lines.append(ProbeLine(letter: several ? letter : "", quantity: p.product.title, value: probe.line.value,
+                                       context: probe.line.context, isSource: i == source && several, hasValue: probe.line.hasValue))
+                // The column listing of the source view, else the first hail view.
+                if !probe.listing.isEmpty, column == nil || i == source { column = (i, probe.listing) }
+            } else if d.composite != nil, let line = compositeProbe(i, cursor: cursor) {
                 lines.append(ProbeLine(letter: several ? letter : "", quantity: d.composite?.quantity?.name ?? "",
                                        value: line.value, context: line.context, isSource: i == source && several,
                                        hasValue: line.hasValue))
@@ -396,7 +432,8 @@ extension ViewerModel {
         let order = [source, focused] + Array(viewports.indices)
         let chosen = order.first { samples[$0] != nil }
         return ProbeReport(cursor: cursor, pinned: pinned != nil, lines: lines, sample: chosen.flatMap { samples[$0] },
-                           sampleLetter: several ? chosen.map(viewportLetter) : nil)
+                           sampleLetter: several ? chosen.map(viewportLetter) : nil, column: column?.lines ?? [],
+                           columnLetter: several ? column.map { viewportLetter($0.letter) } : nil)
     }
 
     /// Sweeps of the focused viewport's volume for Data ▸ Elevation: PPI sweeps of its quantity and the

@@ -195,29 +195,37 @@ public final class Renderer {
             drawRects(rects, encoder: encoder, arena: arena)
         }
         if let credit {
+            // On a band like the title strip's, each line's own width (a dark halo round light text over light data
+            // looked blotchy), the text without a halo.
             let r = scene.viewports[credit.index].mapRect
             let s = Float(uiScale)
             var glyphs = InstanceWriter<GlyphInstance>(arena: arena, capacity: credit.lines.reduce(0) { $0 + $1.count } + 2 * credit.lines.count)
-            var y = Float(r.maxY) - 5 * s
-            for line in credit.lines.reversed() {
-                let run = textCache.run(line, atlas: labelAtlas)
-                appendRun(run, origin: SIMD2(credit.box.x + 6 * s, y - run.descent),
-                          color: scene.theme.placeholderText, halo: scene.theme.textHalo, to: &glyphs)
-                y -= run.ascent + run.descent + 2 * s
+            var band = InstanceWriter<RectInstance>(arena: arena, capacity: credit.lines.count)
+            for line in Self.creditLines(credit.lines, box: credit.box, bottom: Float(r.maxY), scale: s,
+                                         measure: { self.textCache.run($0, atlas: self.labelAtlas) }) {
+                band.append(RectInstance(rect: line.band, color: scene.theme.titleBand.floats))
+                appendRun(line.run, origin: line.origin, color: scene.theme.titleDetailText, halo: RGBA8(0, 0, 0, 0), to: &glyphs)
             }
+            drawRects(band, encoder: encoder, arena: arena)
             drawGlyphs(glyphs, atlas: labelAtlas, encoder: encoder, arena: arena)
         }
         encoder.endEncoding()
         return true
     }
 
-    /// The map credit's lines in the first map view with a basemap (its index), else in the first 3D view (whose
-    /// image draws the basemap's lines too: an image of the 3D view alone carries the credit), and the box they cover
-    /// (pixels), or nil without a credit.
+    /// The viewport the credit goes in: `scene.creditViewport` when it is a map view with a basemap, else the first
+    /// map view with a basemap, else the first 3D view (whose image draws the basemap's lines too: an image of the 3D
+    /// view alone carries the credit).
+    static func creditViewport(_ scene: Scene) -> Int? {
+        func isMap(_ v: Viewport) -> Bool { v.content.isPlanView && v.overlays.basemap }
+        if let preferred = scene.creditViewport, let v = scene.viewports[safe: preferred], isMap(v) { return preferred }
+        return scene.viewports.firstIndex(where: isMap) ?? scene.viewports.firstIndex { $0.content.kind == .volume3D }
+    }
+
+    /// The map credit's lines in `creditViewport` (its index), and the box they cover (pixels), or nil without a
+    /// credit.
     private func creditLayout(_ scene: Scene) -> (index: Int, lines: [String], box: SIMD4<Float>)? {
-        guard let credit = scene.credit, !credit.isEmpty,
-              let index = scene.viewports.firstIndex(where: { $0.content.isPlanView && $0.overlays.basemap })
-                ?? scene.viewports.firstIndex(where: { $0.content.kind == .volume3D }) else { return nil }
+        guard let credit = scene.credit, !credit.isEmpty, let index = Self.creditViewport(scene) else { return nil }
         let map = scene.viewports[index]
         let s = Float(uiScale)
         var r = map.mapRect
@@ -244,21 +252,59 @@ public final class Renderer {
         }
         let top = Float(r.maxY) - 5 * s - lines.map(lineHeight).reduce(0, +)
         let width = lines.map(measure).max() ?? 0
-        return (index, lines, SIMD4(Float(r.minX), top - s, Float(r.minX) + 6 * s + width + 2 * s, Float(r.maxY)))
+        // The box the credit's bands cover (`creditLines`): 6 points either side of the widest line.
+        return (index, lines, SIMD4(Float(r.minX), top - s, Float(r.minX) + 6 * s + width + 6 * s, Float(r.maxY)))
     }
 
-    /// `credit` in lines no wider than `width` (measured by `measure`), broken only at " · ".
+    /// Where the credit's lines are drawn, bottom line last: each line's text origin and its band (pixels, x0 y0 x1
+    /// y1), as wide as the line, the bands stacked without gaps from the top of `box` to `bottom` (the map's foot).
+    static func creditLines(_ lines: [String], box: SIMD4<Float>, bottom: Float, scale s: Float, measure: (String) -> TextRun)
+        -> [(run: TextRun, origin: SIMD2<Float>, band: SIMD4<Float>)] {
+        var result: [(run: TextRun, origin: SIMD2<Float>, band: SIMD4<Float>)] = []
+        var y = bottom - 5 * s
+        var below = bottom
+        for (n, line) in lines.enumerated().reversed() {
+            let run = measure(line)
+            let origin = SIMD2(box.x + 6 * s, y - run.descent)
+            let top = n == 0 ? box.y : y - run.ascent - run.descent - s
+            result.append((run, origin, SIMD4(box.x, top.rounded(), (origin.x + run.width + 6 * s).rounded(), below.rounded())))
+            below = top
+            y -= run.ascent + run.descent + 2 * s
+        }
+        return result.reversed()
+    }
+
+    /// `credit` in lines no wider than `width` (measured by `measure`), broken at " · " between credits; a credit
+    /// wider than a line of its own (an ERA5 licence sentence in a narrow view) is broken between its words. Only a
+    /// single word wider than `width` runs past it.
     static func wrapCredit(_ credit: String, width: Float, measure: (String) -> Float) -> [String] {
         guard measure(credit) > width else { return [credit] }
         var lines: [String] = []
         var line = ""
-        for part in credit.components(separatedBy: " · ") {
+        let parts = credit.components(separatedBy: " · ")
+        for (n, part) in parts.enumerated() {
+            let separator = n < parts.count - 1 ? " ·" : ""
             let candidate = line.isEmpty ? part : line + " · " + part
-            if line.isEmpty || measure(candidate) <= width {
+            if measure(candidate + separator) <= width {
                 line = candidate
-            } else {
-                lines.append(line + " ·")
+                continue
+            }
+            if !line.isEmpty { lines.append(line + " ·") }
+            line = ""
+            guard measure(part + separator) > width else {
                 line = part
+                continue
+            }
+            // The part alone is too wide: its words, as many to a line as fit (the last one with the separator).
+            let words = part.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+            for (k, word) in words.enumerated() {
+                let next = line.isEmpty ? word : line + " " + word
+                if line.isEmpty || measure(next + (k == words.count - 1 ? separator : "")) <= width {
+                    line = next
+                } else {
+                    lines.append(line)
+                    line = word
+                }
             }
         }
         if !line.isEmpty { lines.append(line) }
@@ -287,7 +333,9 @@ public final class Renderer {
         } else if let drawer = drawer(for: viewport) {
             drewContent = drawer.encodeContent(viewport, index: index, pass: pass)
         } else {
-            drewContent = false
+            // A hail map is its product grid (drawn below with the plan view's grids); while there is none, the
+            // viewport's message or hint says why.
+            drewContent = kind == .hail
         }
         if !drewContent, !kind.isPlanView { encodePlaceholderBackground(viewport, pass: pass) }
         if kind.isPlanView {
@@ -295,25 +343,32 @@ public final class Renderer {
                 encodeProductGrid(grid, viewport: viewport, clip: pass.clip, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
             }
         }
+        // Annotation labels and readout panels, laid out once: place names, the labels and the loupe agree on them.
+        var labelLayout: [AnnotationLabelPlacement] = []
         if kind.isPlanView {
             // A MAX view's map overlays stay in its plan, clear of the side panels.
             let map = viewport.mapRect.integral.intersection(pass.clip)
             let clipsMap = map != pass.clip && !map.isNull
             if clipsMap { setScissor(map, encoder: pass.encoder) }
+            let credit = creditReserve?.index == index ? creditReserve?.box : nil
+            labelLayout = annotationLabelLayout(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit)
             encodeGeoLines(viewport, index: index, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
             encodeGroundTracks(viewport, pass: pass)
-            encodeAnnotations(viewport, pass: pass, labels: false)
+            encodeAnnotations(viewport, pass: pass)
             encodeLightning(viewport, pass: pass)
             encodeMarkersAndLabels(viewport, clip: clipsMap ? map : pass.clip, theme: pass.theme, encoder: pass.encoder,
-                                   arena: pass.arena, avoiding: creditReserve?.index == index ? creditReserve?.box : nil)
-            encodeAnnotations(viewport, pass: pass, labels: true)
+                                   arena: pass.arena, avoiding: credit, labels: labelLayout)
+            encodeAnnotationLabels(viewport, layout: labelLayout, pass: pass)
             encodeLightningLegend(viewport, pass: pass)
             if clipsMap { setScissor(pass.clip, encoder: pass.encoder) }
         } else if kind == .verticalSection {
             encodeSectionFrame(viewport, pass: pass, drawsGrid: !drewContent)
         }
         if !drewContent { encodePlaceholderLabel(viewport, index: index, pass: pass) }
-        encodeOverlayText(viewport, index: index, scene: scene, pass: pass)
+        // The loupe keeps clear of the readout panels and of an exported image's credit where a corner allows.
+        let credit = creditReserve?.index == index ? creditReserve.map { [$0.box] } ?? [] : []
+        encodeOverlayText(viewport, index: index, scene: scene, pass: pass,
+                          loupeObstacles: labelLayout.filter(\.isPanel).map(\.box) + credit)
         encodeChrome(viewport, clip: pass.clip, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
         if showsFocus, viewport.isFocused { encodeFocusRing(pass: pass) }
     }

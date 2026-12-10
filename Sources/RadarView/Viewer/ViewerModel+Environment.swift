@@ -354,8 +354,13 @@ extension ViewerModel {
         case .notFetched: return "Environment not fetched (⌥⇧E)"
         case .fetching:
             if let p = c.progress {
-                return String(format: "Environment: %@ %@ %d/%d, %@", c.sourceLabel, p.phase, p.completed, p.total,
-                              EnvironmentCost.megabytes(p.bytes))
+                var text = String(format: "Environment: %@ %@ %d/%d, %@", c.sourceLabel, p.phase, p.completed, p.total,
+                                  EnvironmentCost.megabytes(p.bytes))
+                // A stalled or retried request: say how long nothing has changed.
+                if let at = c.progressAt, let started = c.startedAt, Date().timeIntervalSince(at) >= 10 {
+                    text += String(format: " (nothing new for %.0f s; %.0f s in)", Date().timeIntervalSince(at), Date().timeIntervalSince(started))
+                }
+                return text
             }
             return "Environment: fetching " + c.sourceLabel + "…"
         case .ready:

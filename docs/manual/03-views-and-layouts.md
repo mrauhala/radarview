@@ -131,10 +131,10 @@ follow (**M**).*
 
 ## Gate loupe
 
-Hold **⌥** over a PPI to open the gate loupe: a table of the raw gates around the pointer, rays as rows and
-bins as columns, with each gate's physical value and its stored code. Use it to check a single gate before you
-quote it. In VRADDH or SRV with low-confidence dimming on (**⌥⇧V**), the second line of each gate is its VCONF
-(`c 78`) instead of the code, and gates below 50 % are dimmed as on the map.
+Hold **⌥** over a PPI to open the gate loupe: a table of the sweep's own gates around the pointer (not resampled),
+rays as rows and bins as columns, with each gate's physical value and its stored code. Use it to check a single
+gate before you quote it. In VRADDH or SRV with low-confidence dimming on (**⌥⇧V**), the second line of each gate
+is its VCONF (`c 78`) instead of the code, and gates below 50 % are dimmed as on the map.
 
 ![Gate loupe](img/03-loupe.png)
 
@@ -144,7 +144,7 @@ dBZ, code 36247. The rows are 1° apart, the columns 500 m.*
 ![Gate loupe with dealiasing confidence](img/03-loupe-confidence.png)
 
 *Figure 3.6. The loupe on dealiased velocity with dimming on: KTLX 0.5°, 20:08 UTC, at the inbound extreme of the
-Moore couplet ([Figure 6.7](06-analysis-tools.md#couplet-caliper)). The header reads `VRADDH raw gates · rows:
+Moore couplet ([Figure 6.7](06-analysis-tools.md#couplet-caliper)). The header reads `VRADDH gate values · rows:
 rays, columns: bins · 2nd line: VCONF %, < 50 dimmed`. The centre gate (265.2°, 26.88 km, framed) reads
 −56.7 m/s at `c 45`; it and five neighbours at 45 % are dimmed, while the gates around them have 70–100 %. The
 map under the cursor is dimmed the same way. The rows are about 0.5° apart (super-resolution), the columns

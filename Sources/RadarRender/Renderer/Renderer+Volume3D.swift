@@ -565,12 +565,23 @@ final class Volume3DContentEncoder: ViewportContentEncoder {
             let base = corners[corner]
             let outward = simd_normalize(SIMD2(base.x - r.centre.x, base.y - r.centre.y)) * (0.025 * 2 * r.halfSize)
             let step = max(1_000, AxisFormat.niceStep((r.top - r.bottom) / 6))
-            for h in AxisFormat.ticks(r.bottom...r.top, step: step) {
+            let heights = AxisFormat.ticks(r.bottom...r.top, step: step)
+            var anchors: [(text: String, pixel: SIMD2<Double>)] = []
+            for h in heights {
                 let a = SIMD3(base.x, base.y, h), b = SIMD3(base.x + outward.x, base.y + outward.y, h)
                 box.segment(a, b)
-                if let px = g.pixel(of: b + SIMD3(outward.x, outward.y, 0) * 0.3) {
-                    label(AxisFormat.kilometres(h), at: px + origin, anchor: .right, color: pass.theme.ringLabel, labels: &labels, pass: pass)
-                }
+                if let px = g.pixel(of: b + SIMD3(outward.x, outward.y, 0) * 0.3) { anchors.append((AxisFormat.kilometres(h), px + origin)) }
+            }
+            // A short view (or a steep camera) squeezes the heights together: labels that would touch the one above are
+            // left out, their ticks stay.
+            let run = pass.renderer.textCache.run("0 km", atlas: pass.renderer.labelAtlas)
+            let gap = run.ascent + run.descent + 2 * Float(pass.uiScale)
+            for k in Renderer.spacedLabels(anchors.map { Float($0.pixel.y) }, minimumGap: gap) {
+                // Inside the view: a label cut at its left edge would read as another height ("5 km" for "15 km").
+                let width = Double(pass.renderer.textCache.run(anchors[k].text, atlas: pass.renderer.labelAtlas).width)
+                var at = anchors[k].pixel
+                at.x = max(at.x, Double(rect.minX) + 4 * pass.uiScale + width)
+                label(anchors[k].text, at: at, anchor: .right, color: pass.theme.ringLabel, labels: &labels, pass: pass)
             }
         }
         // The radars: a mast to the antenna and a ground cross each, when inside the region (composites: labelled).

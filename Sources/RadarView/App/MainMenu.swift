@@ -149,6 +149,9 @@ enum MainMenu {
         menu.addItem(submenu(content))
         menu.addItem(command(.echoTop, title: "Echo Top"))
         menu.addItem(command(.vil, title: "VIL"))
+        menu.addItem(command(.hailProduct(.poh), title: "POH Map"))
+        menu.addItem(command(.hailProduct(.mesh), title: "MESH Map"))
+        menu.addItem(command(.hailMap, title: "Next Hail Map (POH, MESH, Off)"))
         let sweeps = NSMenu(title: "Sweep Set")
         for selection in [SweepSelection.all, .coarseGates, .fineGates] {
             sweeps.addItem(command(.sweepSet(selection), title: selection == .all ? "All Sweeps"

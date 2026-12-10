@@ -6,3 +6,4 @@ Fixtures/**/*.h5
 .DS_Store
 .swiftpm/
 Fixtures/nexrad/*
+.claude/worktrees/

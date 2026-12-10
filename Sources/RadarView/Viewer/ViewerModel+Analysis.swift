@@ -176,6 +176,16 @@ extension ViewerModel {
 
     static func isDerived(_ moment: Moment?) -> Bool { moment?.sourceEncoding.dataType == "derived" }
 
+    /// "LLSD 2.4 × 1.5 km at 45 km": the ground the shear kernel covers at the view centre's range (after a 3×3 median),
+    /// so a weak ASHR over a couplet smaller than that reads as what it is.
+    nonisolated static func shearKernelNote(_ quantity: Quantity, volume: RadarVolume, sweepIndex: Int, at centre: GeoPoint?) -> String? {
+        guard quantity == .azimuthalShear || quantity == .radialShear, volume.sweeps.indices.contains(sweepIndex), let centre else { return nil }
+        let sweep = volume.sweeps[sweepIndex]
+        let range = max(5000, LatLon(volume.site).distanceAndAzimuth(to: LatLon(latitude: centre.latitude, longitude: centre.longitude)).distance)
+        let k = LLSDShear.kernel(range: range, rayWidth: 360 / Double(max(sweep.rayCount, 1)), rangeStep: sweep.rangeStep)
+        return String(format: "LLSD %.1f × %.1f km at %.0f km", k.across / 1000, k.along / 1000, range / 1000)
+    }
+
     /// Title-strip pills and detail text for `quantity` on `sweepIndex` of the volume `key`.
     func analysisTags(key: String, volume: RadarVolume, sweepIndex: Int?, quantity: Quantity) -> (tags: [TitleBadge], detail: [String]) {
         var tags: [TitleBadge] = []
@@ -335,6 +345,16 @@ extension ViewerModel {
         return lines
     }
 
+    /// The dealiasing panel (the window's and `--dealias-panel`'s): `dealiasDetails` of `key`, the freezing level for
+    /// POH and where POH's echo top comes from.
+    func dealiasPanelLines(_ key: String?) -> [PanelLine] {
+        PanelLine.dealias(dealiasDetails(key)) + [
+            PanelLine(""),
+            PanelLine("Freezing level for POH: " + freezingLevelTitle(key)),
+            PanelLine("POH and VILD from the " + ColumnProducts.hailEchoTopReferenceShort + "; ET45 is the beam top"),
+        ]
+    }
+
     // MARK: Dealiasing options
 
     /// The PPI dimming of low-confidence gates (VCONF < 50 %, the dealiaser's "unresolved"), when on and `quantity`
@@ -361,19 +381,37 @@ extension ViewerModel {
     }
 
     /// What an exported image says about the dimming (caption line, `--render-png` output, MCP results): dimmed or
-    /// not, and where. nil when no viewport shows a quantity it is for.
+    /// not, and where: with several viewports, the letters of those it is about (a layout of DBZH beside VRADDH says
+    /// "… not dimmed in B", not a bare "not dimmed" that reads as being about the reflectivity). nil when no viewport
+    /// shows a quantity it is for.
     func lowConfidenceSummary() -> String? {
         let candidates = lowConfidenceCandidates()
         guard !candidates.isEmpty else { return nil }
-        let what = "Low-confidence dealiased gates (VCONF < 50 %)"
-        guard analysis.settings.dimLowConfidence else { return what + " not dimmed" }
         let dimmed = candidates.filter { derived[safe: $0]?.lowConfidenceDimmed == true }
-        let other = candidates.filter { !dimmed.contains($0) }
-        func letters(_ s: [Int]) -> String { s.map { viewportLetter($0) }.joined(separator: ", ") }
-        if other.isEmpty { return what + " dimmed" + (viewports.count == 1 ? "" : " in " + letters(dimmed)) }
+        return Self.lowConfidenceStatement(views: candidates.map { viewportLetter($0) }, dimmed: dimmed.map { viewportLetter($0) },
+                                           dimming: analysis.settings.dimLowConfidence, oneView: viewports.count == 1)
+    }
+
+    /// The dimming statement for the velocity views `views` (their letters), `dimmed` those that dim: with more than
+    /// one view on screen it names the views it is about, so it never reads as being about a view of another quantity.
+    static func lowConfidenceStatement(views: [String], dimmed: [String], dimming: Bool, oneView: Bool) -> String {
+        let what = "Low-confidence dealiased gates (VCONF < 50 %)"
+        func letters(_ s: [String]) -> String { s.joined(separator: ", ") }
+        let place = oneView ? "" : " in " + letters(views)
+        guard dimming else { return what + " not dimmed" + place }
+        let other = views.filter { !dimmed.contains($0) }
+        if other.isEmpty { return what + " dimmed" + place }
         let missing = "no confidence for its gates"
-        if dimmed.isEmpty { return what + " not dimmed (" + missing + ")" }
+        if dimmed.isEmpty { return what + " not dimmed" + place + " (" + missing + ")" }
         return what + " dimmed in " + letters(dimmed) + "; not in " + letters(other) + " (" + missing + ")"
+    }
+
+    /// The viewport an exported image's credit goes in when it leads with the dimming statement: the first map view
+    /// that statement is about, so it is never drawn on a view showing another quantity. nil: the renderer's default
+    /// (the first map view).
+    func lowConfidenceCreditViewport() -> Int? {
+        guard lowConfidenceSummary() != nil else { return nil }
+        return lowConfidenceCandidates().first { viewports[$0].content.kind.isPlanView }
     }
 
     /// Whether a view of `quantity` in `volume` (one sweep, or any sweep carrying it) dims anything: dimming on, a
@@ -484,6 +522,24 @@ extension ViewerModel {
         case .notFound:
             return "none: " + e.reason + "; POH undefined" + fetch
         }
+    }
+
+    /// The heights the cell panel's hail columns use, for its title (window and `--cell-panel`): the freezing level
+    /// for POH and HHI (with FMI's caveat at such a height for a Finnish radar) and the −20 °C height for MESH.
+    func cellPanelLevels() -> String {
+        let key = current?.key
+        var text = "Freezing level for POH: " + freezingLevelTitle(key)
+        if let v = current?.volume, FMIHailIndex.applies(siteID: v.site.id), let h0 = analysis.freezingLevel(key),
+           FMIHailIndex.freezingLevelCaveat(h0) != nil {
+            let offset = FMIHailIndex.thiOffset(freezingLevel: h0)
+            text += (h0 >= FMIHailIndex.warmFreezingLevel ? " · warm: POH/HHI overestimated hail at such 0 °C in Finland"
+                : " · cold: POH/HHI underestimated hail at such 0 °C in Finland")
+                + (offset == 0 ? "" : String(format: " (THI = HHI %+.0f)", offset))
+        }
+        if let m20 = analysis.minus20(key) {
+            text += String(format: " · −20 °C for MESH %.2f km MSL", m20.candidate.height / 1000) + (m20.field != nil ? " (per column)" : "")
+        }
+        return text
     }
 
     /// The freezing level for viewport `i`'s volume (user, else confident estimate), m MSL.

@@ -419,6 +419,8 @@ extension ViewerWindowController {
         case .sweepSet(let selection): model.setSweepSet(selection, viewport: f)
         case .echoTop: model.toggleProduct(.echoTop)
         case .vil: model.toggleProduct(.vil)
+        case .hailMap: model.cycleHailMap()
+        case .hailProduct(let product): model.toggleHailMap(product)
         case .showContent(let kind): model.showContent(kind, viewport: f)
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()
         case .toggleSidePanels: model.toggleSidePanels()
@@ -731,6 +733,12 @@ extension ViewerWindowController: NSMenuItemValidation {
             return model.viewports.contains { $0.content.kind == .cappi }
         case .echoTop, .vil:
             item.state = model.viewports[safe: model.focused]?.content.kind == (command == .echoTop ? .echoTop : .vil) ? .on : .off
+            return hasData
+        case .hailMap:
+            item.state = model.viewports[safe: model.focused]?.content.kind == .hail ? .on : .off
+            return hasData
+        case .hailProduct(let product):
+            if case .hail(let p) = model.viewports[safe: model.focused]?.content, p.product == product { item.state = .on } else { item.state = .off }
             return hasData
         case .derived(let name):
             item.state = model.viewports[safe: model.focused]?.quantity?.name == name ? .on : .off

@@ -31,6 +31,9 @@ public enum ViewerCommand: Hashable, Sendable {
     case cycleSweepSet
     case sweepSet(SweepSelection)
     case echoTop, vil
+    /// A hail map in the focused plan view: POH → MESH → back (`hailMap`), or one product (again: back).
+    case hailMap
+    case hailProduct(HailProduct)
     case showContent(ViewportContentKind)
     case sectionsFollowCursor
     case toggleSidePanels
@@ -304,6 +307,9 @@ public enum KeyBindings {
         b.append(KeyBinding(.cycleSweepSet, [.char("g")], "Sweep set: all → low-PRF → Doppler", .volume))
         b.append(KeyBinding(.echoTop, [.char("e")], "Echo top in a plan view (again: back)", .volume))
         b.append(KeyBinding(.vil, [.char("l")], "VIL in a plan view (again: back)", .volume))
+        b.append(KeyBinding(.hailMap, [.char("h", [.option, .shift])], "Hail map in a plan view: POH → MESH → back", .volume))
+        b.append(KeyBinding(.hailProduct(.poh), [], "POH map in a plan view (again: back)", .volume))
+        b.append(KeyBinding(.hailProduct(.mesh), [], "MESH map in a plan view (again: back)", .volume))
         b.append(KeyBinding(.sectionsFollowCursor, [.char("m")], "Sections follow the cursor (MPR)", .volume))
         b.append(KeyBinding(.toggleSidePanels, [], "MAX side panels", .volume))
         for (i, layer) in MAXParameters.layerPresets.enumerated() {

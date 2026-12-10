@@ -304,7 +304,7 @@ RadarView --render-png docs/manual/img/06-isotherms-section.png --size 1600x1000
 
 `--hail-maps` writes the maps of the last volume into `hail-maps/`; the MESH map is copied unchanged.
 `hail-main.png` and the other maps are by-products and are not used. `--environment` fetches ERA5 unless it is
-cached.
+cached. The MESH map is drawn as the hail map view draws it (on the basemap, 1100 px square for this `--size`).
 
 ```sh
 RadarView --render-png hail-main.png --size 1600x1100 --environment --cells 35 --hail-maps hail-maps \
@@ -316,7 +316,7 @@ cp hail-maps/ktlx_201305202008_mesh.png docs/manual/img/06-mesh.png
 
 `--hail-maps` writes the maps of the last volume (14:55) into `hail-maps/`; the POH map, dimmed where its
 reliability is below 0.5, is copied unchanged. `hail-main.png` and the other maps are by-products and are not
-used. `--environment` fetches ERA5 and the nearest soundings unless they are cached.
+used. `--environment` fetches ERA5 and the nearest soundings unless they are cached. The POH map is drawn as the hail map view draws it.
 
 ```sh
 RadarView --render-png hail-main.png --size 1600x1100 --environment --cells 35 --hail-maps hail-maps \

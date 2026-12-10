@@ -170,8 +170,8 @@ cached one); the others are listed as "left out: its IGRA archive is not cached"
 
 - **Ask Once per Case** (default). Cached data and cheap sources (MEPS, Open-Meteo, FMI soundings) are fetched
   at once. A costly fetch (uncached ERA5 hours, an IGRA archive) is offered in a bar at the bottom of the map
-  with its cost, for example "Fetch environment for Kuopio: ERA5, about 55 MB, ~25 s (1 hour of ERA5 0.25° not
-  cached) + soundings: 31 MB IGRA archive of Jyvaskyla Airport". **Fetch** (or **⌥⇧E**) fetches it; **Not
+  with its cost, for example "Fetch environment for Kuopio: ERA5, about 55 MB, ~13–45 s (1 hour of ERA5 0.25°
+  not cached) + soundings: 31 MB IGRA archive of Jyvaskyla Airport". **Fetch** (or **⌥⇧E**) fetches it; **Not
   Now** dismisses it. A case is one radar and one UTC day: you are asked once. When the model is cheap and only
   the sounding is costly, the model is fetched and the sounding is offered.
 - **Always**: everything is fetched without asking.

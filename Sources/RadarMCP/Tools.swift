@@ -109,12 +109,32 @@ public struct ToolContext: Sendable {
     public let requestID: RequestID
     let progressSink: @Sendable (Double, Double?, String?) async -> Void
     let logSink: @Sendable (LogLevel, String) async -> Void
+    /// A serial call's hand-back of the server's gate (release, take again); nil for concurrent calls and tests.
+    let gate: (release: @Sendable () async -> Void, take: @Sendable () async -> Void)?
 
     public init(requestID: RequestID, progress: @escaping @Sendable (Double, Double?, String?) async -> Void,
-                log: @escaping @Sendable (LogLevel, String) async -> Void) {
+                log: @escaping @Sendable (LogLevel, String) async -> Void,
+                gate: (release: @Sendable () async -> Void, take: @Sendable () async -> Void)? = nil) {
         self.requestID = requestID
         progressSink = progress
         logSink = log
+        self.gate = gate
+    }
+
+    /// Runs `body` with the server's one-at-a-time gate handed back, so other calls run meanwhile: for waits on
+    /// something else (a background load, a download) that do not rely on the viewer state staying as it was. The
+    /// gate is taken again (behind the calls queued meanwhile) before this returns, also when `body` throws.
+    public func whileGateReleased<T>(isolation: isolated (any Actor)? = #isolation, _ body: () async throws -> T) async throws -> T {
+        guard let gate else { return try await body() }
+        await gate.release()
+        do {
+            let value = try await body()
+            await gate.take()
+            return value
+        } catch {
+            await gate.take()
+            throw error
+        }
     }
 
     /// Reports progress (`completed` of `total`, increasing) when the client asked for it; otherwise nothing.
@@ -245,25 +265,99 @@ public struct MCPPrompt: Sendable {
 }
 
 /// A FIFO lock for async code: tool calls run one at a time (they share one viewer state), from every session.
+/// It knows which call holds it and what that call last reported, so a call that cannot get it in time can say what
+/// it is queued behind; a holder may hand it back while it waits on something else (`ToolContext.whileGateReleased`).
 public actor SerialGate {
+    /// A call known to the gate: its tool, when it started and its last progress.
+    public struct Call: Sendable, Hashable {
+        public var name: String
+        public var started: Date
+        public var message: String?
+        public var fraction: Double?
+
+        /// Rough seconds left from the share done so far (nil before 5 %).
+        public func eta(now: Date = Date()) -> Double? {
+            guard let f = fraction, f >= 0.05, f < 1 else { return nil }
+            return now.timeIntervalSince(started) * (1 - f) / f
+        }
+
+        /// "render_animation (running 75 s: Rendering frame 12 of 36; about 90 s left)".
+        public func text(now: Date = Date()) -> String {
+            var s = String(format: "%@ (running %.0f s", name, now.timeIntervalSince(started))
+            if let message, !message.isEmpty { s += ": " + message }
+            if let eta = eta(now: now), !(message ?? "").contains("left") { s += String(format: "; about %.0f s left", eta) }
+            return s + ")"
+        }
+    }
+
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var holder: UInt64?
+    private var waiters: [(id: UInt64, call: UInt64?, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var calls: [UInt64: Call] = [:]
+    private var nextID: UInt64 = 0
 
     public init() {}
 
+    /// Registers a call (for `holderCall` and progress); returns its token.
+    public func register(_ name: String) -> UInt64 {
+        nextID += 1
+        calls[nextID] = Call(name: name, started: Date())
+        return nextID
+    }
+
+    public func unregister(_ token: UInt64) { calls[token] = nil }
+
+    /// The progress of a registered call (shown to calls queued behind it).
+    public func report(_ token: UInt64, message: String?, fraction: Double?) {
+        guard calls[token] != nil else { return }
+        if let message { calls[token]?.message = message }
+        calls[token]?.fraction = fraction
+    }
+
+    /// The registered call holding the gate now, if any.
+    public var holderCall: Call? { holder.flatMap { calls[$0] } }
+
     public func acquire() async {
+        _ = await acquire(token: nil, timeout: nil)
+    }
+
+    /// Takes the gate for `token`'s call; false when `timeout` passed (or, when `cancellable`, the task was cancelled)
+    /// first. A call taking the gate back after handing it over is not cancellable: it is released at its end, so it
+    /// must hold it then.
+    public func acquire(token: UInt64?, timeout: Duration?, cancellable: Bool = true) async -> Bool {
         if !busy {
             busy = true
-            return
+            holder = token
+            return true
         }
-        await withCheckedContinuation { waiters.append($0) }
+        nextID += 1
+        let id = nextID
+        if let timeout {
+            Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                await self?.expire(id)
+            }
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiters.append((id, token, $0)) }
+        } onCancel: {
+            if cancellable { Task { await self.expire(id) } }
+        }
+    }
+
+    private func expire(_ id: UInt64) {
+        guard let i = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: i).continuation.resume(returning: false)
     }
 
     public func release() {
         if waiters.isEmpty {
             busy = false
+            holder = nil
         } else {
-            waiters.removeFirst().resume()
+            let next = waiters.removeFirst()
+            holder = next.call
+            next.continuation.resume(returning: true)
         }
     }
 

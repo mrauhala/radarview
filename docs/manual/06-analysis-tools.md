@@ -73,8 +73,7 @@ at 0.3°, 0.5°, 0.7° and 1.5° were refined against a coincident high-NI sweep
 under it says so. Lines such as `278 gates unfolded by ≥ 3 left out: the other elevations within 0.5° disagree`
 count the gates the cross-check of large folds (step 6) took out of VRADDH. 3.0°, 5.0° and 9.0° have no
 coincident high-NI sweep and are FAIR, with the previous volume used. The lower block reports the LLSD confidence
-mask per sweep. The last
-two lines give the freezing level in use (here the bright-band estimate, 3.42 km at 50 % confidence) and the echo
+mask per sweep. The last two lines give the freezing level in use (here the bright-band estimate, 3.42 km at 50 % confidence) and the echo
 top that POH and VIL density are computed from.*
 
 ![VCONF](img/06-vconf.png)
@@ -176,8 +175,10 @@ Oulu and Oulunsalo: inbound (blue) south of Oulu next to outbound (red) to its n
 the VAD panel and in the messages ("storm motion from 229° at 19.0 m/s (entered)").
 
 **Failure modes.** A wrong storm motion adds a uniform bias along each radial. It does not create or remove a
-couplet's ΔV, which is invariant to the motion, but it changes how a pattern looks. Vrot from the caliper does
-not depend on the motion.
+couplet: the motion's radial component differs little between two nearby gates, so ΔV hardly changes, but it
+changes how a pattern looks. Vrot from the caliper hardly depends on the motion, though the shifted values can
+make the caliper pick other extreme gates: on the Moore couplet of Figure 6.7 it gives Vrot 40.1 m/s over 0.97 km
+on VRADDH and 39.9 m/s over 0.84 km on SRV (the VAD mean motion, from 218° at 19.7 m/s).
 
 ## Azimuthal shear and divergence (LLSD)
 
@@ -343,8 +344,9 @@ there is no −20 °C height, and MESH and POSH are not computed.
 ![QVP panel](img/06-qvp-panel.png)
 
 *Figure 6.9. QVP of the 9.0° sweep, Paula 14:12 UTC. The melting layer shows near 3 km AGL: a ZDR peak, an
-RHOHV dip and a small reflectivity peak. The app's estimate for this period is 3.42 km with 50 % confidence,
-just enough to be used.*
+RHOHV dip and a small reflectivity peak. The app's estimate from this sweep is 3.36 km with 53 % confidence. The
+volumes before give 3.42 km with 50 % at 14:05, just enough to be used, and 3.46 km with 44 % at 14:00, too
+uncertain (POH undefined).*
 
 **Reading its reliability.** The freezing level in use is stated with its source: "2.8 km (yours)", "3.42 km:
 bright band, confidence 50 %", or "none (no RHOHV): POH undefined".
@@ -616,12 +618,13 @@ both ends far out.
 
 ![POH dimmed where its reliability is below 0.5](img/06-poh-reliability.png)
 
-*Figure 6.16. POH for Kuopio at 14:55 UTC from `--hail-maps` (below): a 1 km grid, north up, the radar in the
-centre, rings every 50 km, no basemap. POH is drawn at a third of its colour where its reliability is below 0.5.
-The storm 54 km north of the radar (cell 0) is bright: POH 90–100 % in its core, reliability 0.58 at its
-highest-POH column. Beyond about 150 km almost everything is dimmed to brown, whatever its POH: 64 of the 76
-points of 50 % or more at 150–200 km and all 131 beyond 200 km, where the beams leave the 45 dBZ crossing open
-over most of the POH scale. The header gives the 0 °C surface used, 2.49–3.13 km MSL.*
+*Figure 6.16. POH for Kuopio at 14:55 UTC as `--hail-maps` and the hail map view draw it: on the basemap, north
+up, the radar in the centre, rings every 50 km out to the radar's reach, POH dimmed where its reliability is below
+0.5. The storm 54 km north of the radar (cell 0, south of Iisalmi) is bright: POH 90–100 % in its core, reliability
+0.58 at its highest-POH column. Beyond about 150 km almost everything is dimmed to brown, whatever its POH: 64 of
+the 76 points of 50 % or more at 150–200 km and all 131 beyond 200 km, where the beams leave the 45 dBZ crossing
+open over most of the POH scale. The title gives the 0 °C level at the radar, 2.98 km, and the credit line its
+source (ERA5, per column).*
 
 Tuovinen et al. (2020) list why radar hail detection misses, from FMI's verification: attenuation through cells
 and hail shafts, beam broadening smoothing small intense cores, a wet radome (up to 12 dB), the lowest beam
@@ -645,8 +648,10 @@ are in `thi_persistence`). It was a
 criterion for asking about hail, not a hail forecast; hail can still fall 5–10 min after the last high value and up
 to 7 km from it.
 
-In Kuopio's storm the top cell had HHI 8.9–11.6 from 14:30 to 14:55: at least 8 for 25 min and at least 10 for
-15 min (14:40–14:55). At KTLX on 20 May 2013 the large storms reach 13–15 (capped).
+In Kuopio's storm the top cell had HHI 8.9–11.6 from 14:30 to 14:55. With the volumes from 14:00 to 15:40 loaded
+(ERA5 freezing level) it held HHI 10 or more in six consecutive volumes, 14:40–15:05 (11.3, 11.6, 11.2, 11.0, 10.6,
+10.2), and 8 or more from 14:20 to 15:25. A run can be no longer than the volumes loaded: 14:30–14:55 alone ends
+both runs at 14:55. At KTLX on 20 May 2013 the large storms reach 13–15 (capped).
 
 **POH and HHI in warm and cold weather (Finland).** FMI's verification found POH overestimating hail when the
 melting level was well above its summer mean of about 3 km (in July 2010 every HHI of 10 or less came back as
@@ -729,12 +734,14 @@ stone nor a calibrated size, and at Bigheart it is half the softball report. Nea
 
 ![MESH at KTLX, 20:08 UTC](img/06-mesh.png)
 
-*Figure 6.17. MESH for KTLX at 20:08 UTC on 20 May 2013 from `--hail-maps` (1 km grid, north up, the radar in the
-centre, rings every 50 km). The storms lie in a line from south-west to north-east. The largest value on the map,
-57 mm (the beams allow 42–65 mm), is in the storm about 200 km north-north-east, near the Bigheart report in the
-table above; the storms 90 and 170 km to the south-south-west reach 30–60 mm (yellow to orange). The Moore storm,
-20–30 km west of the radar, is drawn dimmed: hail flux reaches its highest beam, so the beams allow more than a
-factor of two and its MESH is a lower bound. The header names the 0 °C and −20 °C surfaces used.*
+*Figure 6.17. MESH for KTLX at 20:08 UTC on 20 May 2013 as `--hail-maps` and the hail map view draw it (on the
+basemap, north up, the radar in the centre, rings every 50 km). The storms lie in a line from south-west to
+north-east. The largest value on the map, 57 mm (the beams allow 42–65 mm), is in the storm about 200 km
+north-north-east, near the Bigheart report in the table above; the storms near Lawton and Wichita Falls, 90 and
+170 km to the south-south-west, reach 30–60 mm (orange to yellow). The Moore storm, 20–30 km west of the radar by
+Oklahoma City, is drawn dimmed: hail flux reaches its highest beam, so the beams allow more than a factor of two
+and its MESH is a lower bound. The title carries "US S-band calibration"; the credit line names the 0 °C and
+−20 °C levels used (4.28 and 7.08 km, ERA5).*
 
 **Failure modes.** The relations come from US S-band radars and US hail reports; POSH over-forecast outside the
 southern Plains in Witt's own tests, and neither is calibrated for C band or for Europe. Witt's algorithm
@@ -746,14 +753,58 @@ The −10 °C height is shown (the environment panel, the isotherm overlay, Clau
 `column_history`) but no product uses it: no established hail definition with it could be verified. The
 hail-growth layer (−10 to −30 °C) needs a −30 °C height the environment does not give.
 
-**On the command line**, `--hail-maps DIR` (with `--environment` and `--cells`) writes POH (dimmed where its
-reliability is below 0.5), the POH reliability, the POH change from the sloping surface, POH with FMI's open-top
-extrapolation (only where the 45 dBZ top is open), MESH (dimmed where the beams allow more than a factor of two),
-POSH, the reflectivity at −20 °C (dimmed where that level lies between two tilts) and the 50 dBZ top above
-−20 °C as maps on a 1 km grid, for the last volume given. The files are named after the radar and the volume time,
-for example `fikuo_200906281455_poh.png` and `ktlx_201305202008_mesh.png` (Figures 6.16 and 6.17). The maps
-cover the radar's whole reach (±250 km) without a basemap; the counts behind them (points of POH ≥ 50 %, their
-reliability by range, the largest MESH, each cell's values) are printed.
+**Hail maps (POH, MESH).** **View ▸ POH Map** and **View ▸ MESH Map** show the column values as a map in the
+focused plan view (again: back); **⌥⇧H** (**View ▸ Next Hail Map**) steps through POH → MESH → back to what the
+view showed, and **View ▸ Viewport Content ▸ Hail map (POH, MESH)** shows POH. The map is the 1 km column grid over the radar's reach (at most ±250 km) that the cells and
+`--hail-probe` use, with the same freezing level, −20 °C level and reflectivity (DBZH), so a map value under a cell
+is that cell's value at that column. It is drawn on the map like the other plan views: basemap, rings and place
+names, zoom and pan, the linked cursor, time stepping, loops and exported images. One radar at a time: in a
+composite viewport the map says so.
+
+- **Dimming.** Points whose reliability is below 0.5 are dimmed, and the colour bar says so ("reliability < 0.5
+  dimmed"). For POH it is the POH reliability above; for MESH it is the lowest over the highest MESH the beams
+  allow (below 0.5: they allow more than a factor of two; 0 when hail flux reaches the highest beam and MESH is a
+  lower bound). The dimming is always on: **⌥⇧V** dims low-confidence *velocity* gates and does not apply here.
+- **Labels.** The title strip names the levels and where they came from: "0 °C 2.98 km (ERA5 0.25° 14:55Z, per
+  column)", "0 °C 2.80 km (yours)", "0 °C 2.60 km (bright band 14:55)", or a sounding; MESH adds the −20 °C level
+  and "US S-band calibration" ("0/−20 °C 2.98/6.06 km (ERA5 0.25° 14:55Z, per column) · US S-band calibration").
+  The level is the one at the radar; "per column" means each column takes the model's surface. A narrow strip keeps
+  the levels without their sources, then (MESH) "US S-band calibration" alone, before the time alone. The credit
+  line of the window and of exported images always carries it in full ("MESH: …"), with the ERA5 licence notice
+  when ERA5 gave the levels.
+- **When there is no map.** Without a freezing level POH and MESH say what is missing ("POH needs a freezing
+  level: none — …; fetch an environment (⌥⇧E) or enter one (⌥⇧Z)"); while the volume's bright-band estimate is
+  still being computed they say that. MESH also needs the −20 °C height, which only an environment gives: a
+  freezing level you entered or from the bright band has no −20 °C partner, and the view reads "MESH needs the
+  −20 °C level — fetch an environment (⌥⇧E) …; POH (⌥⇧H) needs only the 0 °C level" instead of an empty map.
+- **The probe.** The probe line reads "POH 100 % · 58–100 % · reliability 0.58 · H45 8.83 km · H0 2.93 km" or
+  "MESH 57 mm · 42–65 mm · reliability 0.63 · POSH 100 %", and the probe panel lists the whole column under the
+  cursor: POH with the range the beams allow and its reliability, H45 with its bracket (and FMI's extrapolated top
+  where the top is open), H0 and its source, MESH with its range and reliability, POSH and SHI, the −20 °C height
+  with the reflectivity there and the 50 dBZ top above it, and the sampling flags. The gate loupe (**⌥**) reads PPI
+  gates only; in a hail map the probe panel is its equivalent.
+- **Computation.** The maps are computed off the main thread, one volume at a time: the shown volume first, then
+  the radar's other volumes outward in time (up to 24), so stepping and loops find them ready. Each is kept for
+  its volume and levels (a new environment or freezing level recomputes it), up to 384 MB. A volume takes about
+  25 ms for Kuopio 2009 (six elevations) and 35 ms for KTLX (14 elevations) in a release build on an M-series Mac,
+  about 4–5 s in a debug build.
+
+The map agrees with the cells and `--hail-probe` at their columns. Kuopio 14:55 with ERA5: the top cell's
+highest-POH column reads POH 100 % (58–100, reliability 0.58), H45 8.83 km, H0 2.93 km, and the map's largest
+MESH is 29 mm, 55 km from the radar, as in the cell table. KTLX 20:08: the largest MESH is 57 mm (42–65 mm),
+202 km from the radar, as `--hail-probe` reports near Bigheart.
+
+**On the command line**, `--plan poh` or `--plan mesh` renders a hail map in the focused viewport (with
+`--environment`, `--analysis freezing-level=…` or the bright band; MESH needs `--environment`), and `--cursor`
+prints the column there. `--hail-maps DIR` (with `--environment` and `--cells`) writes POH and MESH as the hail map
+views draw them (on the map over the radar's reach, dimmed where their reliability is below 0.5, the levels in the
+title strip and the credit), and on the plain 1 km grid the POH reliability, the POH change from the sloping
+surface, POH with FMI's open-top extrapolation (only where the 45 dBZ top is open), POSH, the reflectivity at
+−20 °C (dimmed where that level lies between two tilts) and the 50 dBZ top above −20 °C, for the last volume
+given. The files are named after the radar and the volume time, for example `fikuo_200906281455_poh.png` and
+`ktlx_201305202008_mesh.png`; the map images are as big as the shorter side of `--size`. The counts behind them
+(points of POH ≥ 50 %, their reliability by range, the largest MESH, each cell's values) are printed. For Claude,
+the view document's `content` takes `poh` and `mesh`, and `run_command` takes `hail_map` (chapter 12).
 
 *Sources.* Witt, A., M. D. Eilts, G. J. Stumpf, J. T. Johnson, E. D. Mitchell and K. W. Thomas, 1998: An enhanced
 hail detection algorithm for the WSR-88D. *Wea. Forecasting*, 13, 286–303 (Eqs. 1–6). Stumpf, G. J., T. M. Smith

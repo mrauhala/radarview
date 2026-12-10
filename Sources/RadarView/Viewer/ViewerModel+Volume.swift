@@ -107,14 +107,16 @@ extension ViewerModel {
             let centre = viewports[i].camera?.centre ?? GeoPoint(latitude: 60, longitude: 25)
             content = .verticalSection(.eastWest(through: centre, length: 200_000))
         case .volume3D: content = .volume3D(Volume3DParameters())
+        case .hail: content = .hail(HailParameters())
         }
         if kind.isVolumeView { content.sweepSelection = selection }
         viewports[i].savedContent = nil
         setContent(content, viewport: i)
     }
 
-    /// E / L: echo top or VIL in the focused plan view; again: back to what it showed.
-    func toggleProduct(_ kind: ViewportContentKind) {
+    /// E / L: echo top or VIL in the focused plan view; again: back to what it showed. `content`: the product's
+    /// parameters (a hail map's product), else the default.
+    func toggleProduct(_ kind: ViewportContentKind, content product: ViewportContent? = nil) {
         let i = focused
         guard viewports.indices.contains(i) else { return }
         if viewports[i].content.kind == kind {
@@ -136,7 +138,7 @@ extension ViewerModel {
             viewports[i].savedContent = (viewports[i].content, viewports[i].quantities)
         }
         let selection = viewports[i].content.sweepSelection
-        setContent(kind == .echoTop ? .echoTop(EchoTopParameters(selection: selection)) : .vil(VILParameters(selection: selection)),
+        setContent(product ?? (kind == .echoTop ? .echoTop(EchoTopParameters(selection: selection)) : .vil(VILParameters(selection: selection))),
                    viewport: i)
     }
 
@@ -646,7 +648,7 @@ extension ViewerModel {
                 if (z ?? -.infinity) < threshold { context.append(String(format: "hidden: %@ below %.0f dBZ", m.quantity.name, threshold)) }
             }
             return (text(s.state, s.value), join(context), s.state == .value)
-        case .ppi:
+        case .ppi, .hail:
             return nil
         }
     }

@@ -62,9 +62,9 @@ private final class Harness: @unchecked Sendable {
     private var iterator: AsyncStream<Data>.AsyncIterator
     let runTask: Task<Void, Never>
 
-    init(tools: [MCPTool], prompts: [MCPPrompt] = []) {
+    init(tools: [MCPTool], prompts: [MCPPrompt] = [], queueLimit: Duration = .seconds(60)) {
         server = MCPServer(info: ServerInfo(name: "test", title: "Test", version: "0"), instructions: "Use the tools.",
-                           tools: tools, prompts: prompts)
+                           tools: tools, prompts: prompts, queueLimit: queueLimit)
         iterator = transport.outgoing.makeAsyncIterator()
         let server = self.server, transport = self.transport
         runTask = Task { await server.run(transport) }
@@ -162,6 +162,34 @@ private final class Stubborn: Sendable {
                 cancelled.withLock { $0 += 1 }
                 throw error
             }
+        }
+    }
+}
+
+/// Reports "step 1 of 4" and then works until cancelled, holding the gate.
+private let busy = MCPTool(
+    name: "busy", title: "Busy", description: "Works.", inputSchema: Schema.object([:]), annotations: .reading
+) { _, context in
+    await context.progress(1, of: 4, "step 1 of 4")
+    while true {
+        try context.checkCancellation()
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+/// Waits (the gate handed back) until `open` is set, then answers.
+private final class Latch: Sendable {
+    let open = Mutex(false)
+    var tool: MCPTool {
+        MCPTool(name: "waiter", title: "Waiter", description: "Waits for something else.", inputSchema: Schema.object([:]),
+                annotations: .reading) { [self] _, context in
+            try await context.whileGateReleased {
+                while !open.withLock({ $0 }) {
+                    try context.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            return .data("Waited.", ["ok": true])
         }
     }
 }
@@ -323,6 +351,48 @@ struct SessionTests {
         h.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 1, "reason": "test"]])
         let (echoed, _) = try await h.response(to: 2)
         #expect(echoed["result"]?["structuredContent"]?["word"] == "queued")
+        try await h.finish()
+    }
+
+    /// A serial call queued behind another longer than the queue limit returns (not run) saying what it waits for and
+    /// what that call last reported, instead of waiting without end (the waterspout case: calls blocked for minutes).
+    @Test func queuedCallSaysWhatItWaitsFor() async throws {
+        let h = Harness(tools: [busy, echo], queueLimit: .milliseconds(500))
+        _ = try await h.initialize()
+        h.call(1, "busy", [:])
+        let server = h.server
+        try await bounded(5, "busy to start") { while await server.callsInFlight < 1 { try await Task.sleep(for: .milliseconds(5)) } }
+        try await Task.sleep(for: .milliseconds(100))
+        let started = ContinuousClock.now
+        h.call(2, "echo", ["word": "queued"])
+        let (answer, _) = try await h.response(to: 2)
+        #expect(started.duration(to: .now) < .seconds(3))
+        #expect(answer["result"]?["isError"] == true)
+        let text = answer["result"]?["content"]?[0]?["text"]?.stringValue ?? ""
+        #expect(text.contains("queued") && text.contains("busy") && text.contains("step 1 of 4"), "\(text)")
+        #expect(answer["result"]?["structuredContent"]?["queued_behind"] == "busy")
+        h.send(["jsonrpc": "2.0", "method": "notifications/cancelled", "params": ["requestId": 1, "reason": "test"]])
+        // The gate is free again: the next call runs.
+        h.call(3, "echo", ["word": "after"])
+        let (after, _) = try await h.response(to: 3)
+        #expect(after["result"]?["structuredContent"]?["word"] == "after")
+        try await h.finish()
+    }
+
+    /// A call that hands the gate back while it waits on something else lets other calls run meanwhile, then takes
+    /// the gate again and finishes.
+    @Test func handedBackGateLetsOtherCallsRun() async throws {
+        let latch = Latch()
+        let h = Harness(tools: [latch.tool, echo], queueLimit: .seconds(2))
+        _ = try await h.initialize()
+        h.call(1, "waiter", [:])
+        h.call(2, "echo", ["word": "meanwhile"])
+        let (echoed, notes) = try await h.response(to: 2)
+        #expect(echoed["result"]?["structuredContent"]?["word"] == "meanwhile")
+        #expect(!notes.contains { $0["id"] == 1 }, "the waiter is still waiting")
+        latch.open.withLock { $0 = true }
+        let (waited, _) = try await h.response(to: 1)
+        #expect(waited["result"]?["structuredContent"]?["ok"] == true)
         try await h.finish()
     }
 

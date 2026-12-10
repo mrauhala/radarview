@@ -100,7 +100,7 @@ extension MCPToolbox {
         let missing = candidates.filter { v in wanted.contains { !v.volume.quantities.contains($0) } && model.analysis.analysis(v.key) == nil }
         guard !missing.isEmpty else { return }
         await context.progress(0.05, of: 1, "Waiting for the analysis (dealiasing) of \(missing.count) volume(s)")
-        try await waitForAnalysis(missing.map(\.key), context: context, timeout: 600)
+        try await waitForAnalysis(missing.map(\.key), context: context, releasingGate: true)
     }
 
     func applyViewArgument(_ args: MCPArguments) throws -> [String] {
@@ -126,6 +126,7 @@ extension MCPToolbox {
     /// map extents are swapped in for this frame only and restored before returning.
     func renderScene(width: Int, height: Int) async throws -> CGImage {
         await host.prepareRender()
+        await settleHailMaps()
         let m = model
         let oldSize = m.drawableSize
         let oldRects = m.viewportRects
@@ -150,6 +151,16 @@ extension MCPToolbox {
         scene.credit = nil
         host.renderer.loadBasemapDetail(for: scene)
         return try host.renderer.renderImage(scene, width: width, height: height)
+    }
+
+    /// Waits (at most 2 min) for the hail maps on screen, computed in the background (`ViewerModel.hailMapsSettled`).
+    func settleHailMaps() async {
+        let deadline = Date().addingTimeInterval(120)
+        model.scheduleHailMaps()
+        while !model.hailMapsSettled, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            model.scheduleHailMaps()
+        }
     }
 
     func attribution() -> String? {
@@ -177,6 +188,8 @@ extension MCPToolbox {
 
     /// The caption's lines before wrapping.
     func captionLines() -> [(text: String, bold: Bool)] {
+        // Titles that depend on the camera (the shear kernel at the view centre's range) as the image is drawn.
+        model.refreshTitles()
         var head = "RadarView"
         if let v = model.current {
             let names = Set(model.viewports.indices.compactMap { model.loaded($0)?.volume.site }).map { "\($0.name) (\($0.id))" }.sorted()
@@ -229,6 +242,7 @@ extension MCPToolbox {
 
     /// The view at `width × height` (caption included).
     func renderCaptioned(width: Int, height: Int) async throws -> CGImage {
+        await settleHailMaps()   // the caption describes the maps drawn
         let scale = MCPImaging.captionScale(width: width)
         let lines = captionLines(width: width)
         let band = MCPImaging.bandHeight(lines: lines.count, scale: scale)
@@ -265,7 +279,7 @@ extension MCPToolbox {
         try await waitForViewAnalysis(args["view"], context: context)
         var notes = try applyViewArgument(args)
         try requireData()
-        if args.bool("wait_for_analysis") ?? true { try await waitForAnalysis(shownKeys, context: context, timeout: 600) }
+        if args.bool("wait_for_analysis") ?? true { try await waitForAnalysis(shownKeys, context: context) }
         notes += await settleLightning(context)
         let width = args.int("width") ?? 1600, height = args.int("height") ?? 1200
         let format = args.string("format") ?? "png"
@@ -328,12 +342,17 @@ extension MCPToolbox {
     }
 
     func renderAnimation(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
-        try await waitForLoad(.all, context: context)
-        try await waitForViewAnalysis(args["view"], context: context)
-        var notes = try applyViewArgument(args)
-        let radar = try radar(args.string("radar"))
         let start = try parseTime(args.string("start"), name: "start")
         let end = try parseTime(args.string("end"), name: "end", relativeTo: start)
+        try await waitForLoad(.range(start, end), context: context)
+        try await waitForViewAnalysis(args["view"], context: context)
+        if args.bool("wait_for_analysis") ?? true {
+            // Every frame's volume, and the other radars' volumes shown with them, need their analysis (waited for
+            // before the view changes, so other calls may run meanwhile).
+            try await waitForAnalysis(model.volumes.map(\.key), context: context, releasingGate: true)
+        }
+        var notes = try applyViewArgument(args)
+        let radar = try radar(args.string("radar"))
         var frames = volumes(of: radar).filter { v in (start.map { v.time >= $0.addingTimeInterval(-60) } ?? true)
             && (end.map { v.time <= $0.addingTimeInterval(60) } ?? true) }
         guard frames.count >= 2 else {
@@ -381,8 +400,8 @@ extension MCPToolbox {
                                 stem: defaultStem().split(separator: "Z-", maxSplits: 1).first.map(String.init).map { $0 + "Z-loop" } ?? "radarview-loop",
                                 extension: format, allowed: [format])
         if args.bool("wait_for_analysis") ?? true {
-            // Every frame's volume, and the other radars' volumes shown with them, need their analysis.
-            try await waitForAnalysis(model.volumes.map(\.key), context: context, timeout: 900)
+            // Volumes whose analysis the view change restarted (a new storm motion, mask or chaining setting).
+            try await waitForAnalysis(model.volumes.map(\.key), context: context)
         }
         // One velocity colour range for the whole loop: the adaptive range follows each frame's field, so a colour
         // would mean another speed from frame to frame. Unless colour_range is set, every frame uses the robust

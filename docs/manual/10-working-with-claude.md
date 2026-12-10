@@ -91,7 +91,16 @@ Things to know:
 - **Measurements come from tools**, not from reading colours off an image. Thresholds are reported as values,
   not verdicts.
 - **Loading takes time.** An event can take a minute or more, depending on the network and the cache.
-  `session_status` answers within a second during a load.
+  `open_event` estimates the memory of the whole load against the 4 GiB cap before it goes far.
+  `session_status` answers within a second during a load, and calls that need only loaded volumes run as
+  usual. A call that needs volumes still loading waits at most about 90 s, then returns saying what it waits
+  for and when to call again; Claude can work with what is loaded meanwhile.
+- **Panels as images.** `vad_profile` and `environment` (without a place) take `image: true` and return the
+  VAD panel (hodograph and time–height winds) or the environment panel (skew-T and hodograph), as drawn in
+  the window.
+- **Couplets are checked gate by gate.** `find_couplets` gives each extreme gate's own reflectivity, RHOHV,
+  fold and confidence; a couplet built on a noise gate is rated low and supports no other, and on a low-Nyquist
+  sweep it is compared with the volume's high-Nyquist sweep (`high_nyquist_check`).
 - **Images count against the client's tool-output limit.** `render_image` returns a copy at most 1280 px on its
   longer side by default (`inline_max_px`, up to 2000); the full-size file is in the output folder.
 - **No web access.** The server only downloads radar, lightning and station data from the supported providers.

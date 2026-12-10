@@ -87,6 +87,27 @@ public enum LLSDShear {
         public var repairedGates: Int = 0
     }
 
+    /// The kernel at `range` (m) on a sweep of `rayWidth`-degree rays and `rangeStep`-metre gates: rays and bins (odd),
+    /// and the ground it covers across and along the beam (m). Beyond about 48 km (1° rays) the 3-ray minimum makes it
+    /// wider than `azimuthalLength`; with 500 m gates the 3-bin minimum makes it 1.5 km long. A feature smaller than
+    /// the kernel (a 1–2 gate couplet) reads as a fraction of its ΔV / separation, the 3×3 median removes most of it.
+    public struct Kernel: Sendable, Hashable {
+        public var rays: Int
+        public var bins: Int
+        public var across: Double
+        public var along: Double
+    }
+
+    public static func kernel(range: Double, rayWidth: Double, rangeStep: Double, options: Options = Options()) -> Kernel {
+        let halfBins = max(1, Int(((options.radialLength / max(rangeStep, 1) - 1) / 2).rounded()))
+        let width = max(rayWidth, 1e-3) * .pi / 180
+        let r = max(range, 1)
+        let h = Int(((options.azimuthalLength / (r * width) - 1) / 2).rounded())
+        let halfRays = min(max(h, options.minimumRays / 2, 1), max(1, (options.maximumRays - 1) / 2))
+        return Kernel(rays: 2 * halfRays + 1, bins: 2 * halfBins + 1, across: Double(2 * halfRays + 1) * r * width,
+                      along: Double(2 * halfBins + 1) * rangeStep)
+    }
+
     public static func compute(sweep: Sweep, options: Options = Options()) throws -> Result {
         let q = options.velocityQuantity ?? VelocityInput.choose(sweep)?.quantity ?? .vradh
         guard let moment = sweep.moments[q] else { throw ProductError.missingQuantity(q, sweep: sweep.sourceIndex) }
@@ -123,14 +144,11 @@ public enum LLSDShear {
         if options.medianPrefilter { velocity = median3x3(velocity, geometry: geometry) }
 
         // Kernel sizes.
-        let halfBins = max(1, Int(((options.radialLength / geometry.rangeStep - 1) / 2).rounded()))
+        let halfBins = (kernel(range: 1, rayWidth: geometry.typicalRayWidth, rangeStep: geometry.rangeStep, options: options).bins - 1) / 2
         var halfRays = [Int](repeating: 1, count: bins)
-        let rayWidth = geometry.typicalRayWidth * .pi / 180
         for b in 0..<bins {
-            let r = max(geometry.rangeCenter(bin: b), 1)
-            let n = options.azimuthalLength / (r * rayWidth)
-            let h = Int(((n - 1) / 2).rounded())
-            halfRays[b] = min(max(h, options.minimumRays / 2, 1), max(1, (options.maximumRays - 1) / 2))
+            halfRays[b] = (kernel(range: geometry.rangeCenter(bin: b), rayWidth: geometry.typicalRayWidth, rangeStep: geometry.rangeStep,
+                                  options: options).rays - 1) / 2
         }
         var cosA = [Double](repeating: 0, count: rays), sinA = cosA
         for i in 0..<rays {

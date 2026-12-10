@@ -78,6 +78,21 @@ private func areaRequests(_ log: RequestLog) -> [URLRequest] {
                                   values: [.windGust: [2, 3], .temperature: [nil, 15]]))
         #expect(a.times.count == 3 && a.values[.windGust] == [1, 2, 3] && a.values[.temperature] == [nil, nil, 15])
     }
+
+    /// The window's total from 10-min mean intensities (mm/h): the steps ending inside it, each × 1/6 h; a missing
+    /// step is counted as missing, not as dry.
+    @Test func precipitationTotalOverTheWindow() throws {
+        let station = SurfaceObsStation(id: "100968", name: "Helsinki-Vantaa", latitude: 60.33, longitude: 24.96)
+        let t = utcDate(2023, 8, 24, 13)
+        // 13:00 … 14:00; 13:00 ends before the window (12:50–13:00), 13:30 is missing.
+        let times = (0...6).map { t.addingTimeInterval(Double($0) * 600) }
+        let series = SurfaceObsSeries(station: station, times: times, values: [.precipitationIntensity: [60, 6, 12, nil, 30, 0, 18]])
+        let total = try #require(series.precipitationTotal(during: DateInterval(start: t, end: t.addingTimeInterval(3600))))
+        #expect(abs(total.millimetres - (6 + 12 + 30 + 0 + 18) / 6.0) < 1e-9)
+        #expect(total.steps == 6 && total.missing == 1)
+        #expect(SurfaceObsSeries(station: station, times: times, values: [.windGust: Array(repeating: 1, count: 7)])
+            .precipitationTotal(during: DateInterval(start: t, end: t.addingTimeInterval(3600))) == nil)
+    }
 }
 
 @Suite struct FMISurfaceObsSourceTests {

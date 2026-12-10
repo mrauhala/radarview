@@ -93,6 +93,7 @@ import Testing
                      .radarsPanel, .toggleRadarInComposite, .layoutPreset(9)]
         commands += CompositeMethod.allCases.map { .compositeMethod($0) } + (0...4).map { .compositeDiagnostic($0) }
         commands += [.cyclePlaceLabels, .observerAtCursor, .clearAnnotations, .toggleLightning, .lightningWindow, .lightningAgeColours]
+        commands += [.hailMap] + HailProduct.allCases.map { .hailProduct($0) }
         for command in commands { #expect(KeyBindings.binding(for: command) != nil, "\(command) has no binding") }
     }
 
@@ -111,6 +112,8 @@ import Testing
         #expect(KeyBindings.command(for: .char("i")) == .cycleSamplingMode)
         #expect(KeyBindings.command(for: .char("e")) == .echoTop)
         #expect(KeyBindings.command(for: .char("l")) == .vil)
+        #expect(KeyBindings.command(for: .char("h", [.option, .shift])) == .hailMap)
+        #expect(KeyBindings.command(for: .char("h")) != .hailMap)
         #expect(KeyBindings.command(for: .char("l", .command)) == .loadLatest)
         #expect(KeyBindings.command(for: .char("y")) == .cycle3DMode)
         #expect(KeyBindings.command(for: .char("j")) == .toggleClipPlane)

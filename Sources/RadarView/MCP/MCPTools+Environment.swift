@@ -28,6 +28,7 @@ extension MCPToolbox {
                     "source": Schema.string("Model", enum: ["auto", "era5-arco", "open-meteo", "fmi-meps"], default: "auto"),
                     "soundings": Schema.boolean("Nearest soundings (IGRA: 30–80 MB once)", default: true),
                     "fetch": Schema.boolean("false: plan and cost only", default: true),
+                    "image": Schema.boolean("Also the panel image (skew-T, hodograph), without lat/lon", default: false),
                  ]), annotations: ToolAnnotations(readOnly: false, idempotent: true, openWorld: true)) { box, args, ctx in
                 try await box.environmentTool(args, ctx)
             },
@@ -35,7 +36,6 @@ extension MCPToolbox {
     }
 
     func environmentTool(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
-        try await waitForLoad(.all, context: context)
         let source = args.string("source").flatMap { $0 == "auto" ? nil : $0 }
         let soundings = args.bool("soundings") ?? true
         let fetch = args.bool("fetch") ?? true
@@ -47,6 +47,11 @@ extension MCPToolbox {
         if point == nil, !model.volumes.isEmpty {
             let radar = try radar(args.string("radar"))
             guard var r = model.environmentRequest(site: radar) else { throw ToolFailure("No volume of \(radar) is loaded.") }
+            // A load still running: the span it plans for this radar (no wait for its volumes).
+            if let job = loadJob, job.isRunning {
+                let planned = job.planned.filter { SiteSearch.fold($0.site) == SiteSearch.fold(radar) }.map(\.time)
+                r.times = Array(Set(r.times + planned)).sorted()
+            }
             if let time, let first = r.times.first, let last = r.times.last,
                time < first.addingTimeInterval(-3600) || time > last.addingTimeInterval(3600) {
                 // Outside the loaded span: the radar's place at that time, not applied to the viewer.
@@ -72,33 +77,85 @@ extension MCPToolbox {
         await context.progress(0, of: nil, "Choosing the environment source")
         let planner = model.environment.planner, fetcher = model.environment.fetcher
         let planned = request
-        let plan = await Task.detached(priority: .userInitiated) { await planner(planned) }.value
-        try Task.checkCancellation()
-        var data: EnvironmentData?
-        if fetch && (plan.sourceID != nil || !(plan.soundings?.stations.isEmpty ?? true)) {
-            await context.progress(0, of: nil, "Fetching " + plan.costText)
-            let progress: EnvironmentProgressHandler = { p in
-                Task { await context.progress(Double(p.completed), of: Double(max(p.total, 1)),
-                                              "\(p.phase) \(p.completed)/\(p.total), " + EnvironmentCost.megabytes(p.bytes)) }
+        let epoch = sessionEpoch
+        // Planning and fetching touch no viewer state: other calls run meanwhile (the gate is handed back).
+        let (plan, outcome) = try await context.whileGateReleased {
+            let plan = await Task.detached(priority: .userInitiated) { await planner(planned) }.value
+            try Task.checkCancellation()
+            guard fetch && (plan.sourceID != nil || !(plan.soundings?.stations.isEmpty ?? true)) else {
+                return (plan, Result<EnvironmentData?, any Error>.success(nil))
             }
-            let task = Task.detached(priority: .userInitiated) { try await fetcher(plan, soundings, progress) }
             do {
-                data = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+                return (plan, .success(try await Self.fetchEnvironment(plan, soundings: soundings, fetcher: fetcher, context: context)))
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if session { model.environment.adopt(plan, data: nil) }
-                throw ToolFailure("The environment could not be fetched: " + EnvironmentStore.describe(error)
-                                  + ". A freezing level you give (set_view_state analysis.freezing_level_km) still works.")
+                return (plan, .failure(error))
             }
         }
+        try checkSession(epoch)
+        var data: EnvironmentData?
+        switch outcome {
+        case .success(let d):
+            data = d
+        case .failure(let error):
+            if session { model.environment.adopt(plan, data: nil) }
+            throw ToolFailure("The environment could not be fetched: " + EnvironmentStore.describe(error)
+                              + ". A freezing level you give (set_view_state analysis.freezing_level_km) still works.")
+        }
         if session, fetch { model.environment.adopt(plan, data: data) }
-        return environmentResult(plan: plan, data: data, session: session, fetched: fetch)
+        // The environment panel (skew-T, hodograph with the VAD and model winds, storm motions) of the viewer's case.
+        var panel: (path: String, content: [ContentBlock])?
+        if args.bool("image") ?? false, session, data != nil {
+            let key = model.volumes.first { AnalysisStore.siteID($0.volume) == request.site && $0.time == request.focus }?.key
+            panel = try panelImage(stem: "\(request.site)-\(Self.fileTime(request.focus))Z-environment") { url in
+                try RenderPNGCommand.writeEnvironmentPanel(model, key: key, to: url)
+            }
+        }
+        var result = environmentResult(plan: plan, data: data, session: session, fetched: fetch, image: panel?.path,
+                                       imageNote: (args.bool("image") ?? false) && panel == nil
+                                           ? "No image: the panel shows the loaded radar's case (call without lat/lon, fetch true)." : nil)
+        result.content += panel?.content ?? []
+        return result
+    }
+
+    /// Runs the fetch with progress; while no new progress arrives (a slow server, a retry) the text still changes
+    /// every 10 s: what it waits on, for how long, and the estimate it is running over.
+    nonisolated static func fetchEnvironment(_ plan: EnvironmentPlan, soundings: Bool,
+                                             fetcher: @escaping @Sendable (EnvironmentPlan, Bool, EnvironmentProgressHandler?) async throws -> EnvironmentData,
+                                             context: ToolContext) async throws -> EnvironmentData {
+        let started = Date()
+        let last = MCPProgressNote(started)
+        await context.progress(0, of: nil, "Fetching " + plan.costText)
+        let progress: EnvironmentProgressHandler = { p in
+            let text = "\(p.phase) \(p.completed)/\(p.total), " + EnvironmentCost.megabytes(p.bytes)
+            last.set(text, completed: Double(p.completed), total: Double(max(p.total, 1)))
+            Task { await context.progress(Double(p.completed), of: Double(max(p.total, 1)), text) }
+        }
+        let task = Task.detached(priority: .userInitiated) { try await fetcher(plan, soundings, progress) }
+        let estimate = (plan.modelCost?.seconds ?? 0) + (soundings ? plan.soundings?.cost.seconds ?? 0 : 0)
+        let heartbeat = Task.detached {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { return }
+                let now = Date(), state = last.value
+                let quiet = now.timeIntervalSince(state.at)
+                guard quiet >= 9 else { continue }
+                var text = String(format: "%@ — nothing new for %.0f s (slow server, or a request being retried); %.0f s in", state.text, quiet,
+                                  now.timeIntervalSince(started))
+                // The cost text's range goes to 45 s per ERA5 hour (1.8 × the 25 s the estimate is made of).
+                if estimate > 0, now.timeIntervalSince(started) > estimate * 1.8 { text += ", longer than estimated" }
+                await context.progress(state.completed, of: state.total, text)
+            }
+        }
+        defer { heartbeat.cancel() }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
     // MARK: Result
 
-    private func environmentResult(plan: EnvironmentPlan, data: EnvironmentData?, session: Bool, fetched: Bool) -> ToolResult {
+    private func environmentResult(plan: EnvironmentPlan, data: EnvironmentData?, session: Bool, fetched: Bool, image: String? = nil,
+                                   imageNote: String? = nil) -> ToolResult {
         let request = plan.request
         var result: [String: JSONValue] = [
             "source": ["id": plan.sourceID.map { .string($0) } ?? .null, "name": .string(plan.sourceName), "reason": .string(plan.reason),
@@ -167,6 +224,11 @@ extension MCPToolbox {
         if let data {
             text += String(format: " Fetched %@ in %.0f s.", EnvironmentCost.megabytes(data.report.bytes), data.seconds)
         }
+        if !session, data != nil {
+            text += " Not applied to the viewer (isotherms, POH, storm motions): environment without lat/lon applies the loaded radar's case."
+        }
+        if let image { result["image"] = .string(image) }
+        if let imageNote { result["image_note"] = .string(imageNote) }
         result["reliability_note"] = "Model values describe a grid box (31 km for ERA5), not a storm's inflow; CAPE/CIN are fragile; wet-bulb zero is low reliability."
         return .data(text.trimmingCharacters(in: .whitespaces), .object(result))
     }
@@ -293,7 +355,8 @@ extension MCPToolbox {
         } else {
             o["minus10_km_msl"] = .null
             o["minus20_km_msl"] = .null
-            o["isotherm_source"] = "no environment loaded (environment tool); POH uses the 0 °C level only"
+            o["isotherm_source"] = .string("no environment applied to the viewer: environment without lat/lon fetches and applies the "
+                + "loaded radar's case (a lat/lon fetch is not applied); POH uses the 0 °C level only")
         }
         return .object(o)
     }
@@ -309,6 +372,11 @@ extension MCPToolbox {
             "isotherms_shown": .bool(model.environment.preferences.isotherms),
             "freezing_level_used": .string(model.freezingLevelLines().first ?? model.freezingLevelTitle()),
         ]
+        // An agent driving the app: the prompt bar waits for a click, and how to load it without one.
+        if c.status == .awaitingConsent || c.status == .notFetched {
+            o["not_loaded"] = .string((c.status == .awaitingConsent ? "awaiting consent at the prompt bar" : "not fetched")
+                                      + ": call environment without lat/lon to fetch and apply it")
+        }
         if let d = c.data {
             o["label"] = .string(d.label)
             o["soundings"] = .array(d.soundings.map { .string(ViewerModel.soundingLabel($0)) })

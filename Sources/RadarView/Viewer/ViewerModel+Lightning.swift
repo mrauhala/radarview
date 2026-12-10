@@ -140,7 +140,7 @@ extension ViewerModel {
 
     /// The credits of what the map overlays show (exported images add them to their credit line).
     var overlayCredits: [String] {
-        lightningCredits + environmentCredits
+        lightningCredits + environmentCredits + hailCredits
     }
 
     /// The lightning overlay's credit while it is shown with data.
@@ -318,9 +318,24 @@ extension ViewerModel {
         }
         let counts = lightningCountsInView(layer, viewport: i)
         var partial = false
-        if case .partial = data.coverage { partial = true }
+        if case .partial = lightningCoverageInView(i, data: data) { partial = true }
         layer.legend = LightningPlanner.legend(minutes: minutes, ground: counts.ground, cloud: counts.cloud, partial: partial)
         return layer
+    }
+
+    /// The provider's coverage of what viewport `i` shows: the test `lightning_summary` makes for its area, here for
+    /// the visible map rather than the whole area fetched (a radar's reach, up to 300 km, leaves FMI's core network
+    /// while a view of Helsinki does not). The fetch's verdict where the viewport has no map.
+    func lightningCoverageInView(_ i: Int, data: LightningData) -> ObservationCoverage {
+        guard let camera = viewports[safe: i]?.camera,
+              let source = lightning.source ?? LightningSources.source(id: data.sourceID) else { return data.coverage }
+        let r = rect(i)
+        let halfW = Double(r.width) / 2 * camera.metresPerPixel, halfH = Double(r.height) / 2 * camera.metresPerPixel
+        let lat = camera.centre.latitude, lon = camera.centre.longitude
+        let dLat = halfH / LatLon.earthRadius * 180 / .pi
+        let dLon = min(180, halfW / (LatLon.earthRadius * max(cos(lat * .pi / 180), 1e-6)) * 180 / .pi)
+        let box = LatLonBox(south: max(-90, lat - dLat), west: max(-180, lon - dLon), north: min(90, lat + dLat), east: min(180, lon + dLon))
+        return source.coverage(of: box)
     }
 
     /// Ground and cloud strokes of `layer` inside viewport `i`'s map.

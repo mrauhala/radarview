@@ -58,8 +58,8 @@ extension RenderPNGCommand {
     }
 
     /// The environment panel as an image (the window's SwiftUI view, laid out at full height).
-    static func writeEnvironmentPanel(_ model: ViewerModel, to url: URL) throws {
-        let view = EnvironmentPanelView(content: model.environmentPanelContent(), scrollable: false)
+    static func writeEnvironmentPanel(_ model: ViewerModel, key: String? = nil, to url: URL) throws {
+        let view = EnvironmentPanelView(content: model.environmentPanelContent(key: key), scrollable: false)
             .frame(width: AnalysisPanelStack.width)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2

@@ -33,6 +33,8 @@ import Testing
         var v = Viewport(rect: CGRect(x: 0, y: 0, width: width, height: height), camera: Camera(centre: site, metresPerPixel: 300))
         v.overlays = OverlayOptions()
         v.overlays.titleStrip = false
+        v.overlays.rangeRings = false   // drawn around the grid's site; this suite reads the grid's own pixels
+        v.overlays.siteMarker = false
         v.overlays.colorBar = colourBar
         v.productGrids = layer.map { [$0] } ?? []
         let image = try renderer.renderImage(Scene(viewports: [v], theme: .dark), width: width, height: height)
@@ -107,5 +109,34 @@ import Testing
         for y in 0..<400 { for x in 300..<400 where on[x, y] != off[x, y] { differ += 1 } }
         #expect(differ > 50)
         #expect(ProductGrid(site: Self.site, spacing: 1000, nx: 2, ny: 2, originX: 0, originY: 0, values: [1, 2, 3]) == nil)
+    }
+
+    /// A view showing only a product grid (a hail map) has range rings and the radar marker around the grid's site, and
+    /// the colour bar's panel reaches over the legend note (the credit line and map labels keep clear of both).
+    @Test func ringsAndSiteMarkerFollowTheGrid() throws {
+        let context = try #require(PPIRenderTests.context)
+        let renderer = try Renderer(context: context, uiScale: 1)
+        let rated = try #require(Self.grid(reliability: true))
+        var v = Viewport(rect: CGRect(x: 0, y: 0, width: 400, height: 400), camera: Camera(centre: Self.site, metresPerPixel: 300))
+        v.overlays = OverlayOptions()
+        v.overlays.titleStrip = false
+        v.overlays.colorBar = false
+        v.productGrids = [ProductGridLayer(grid: rated, scale: Self.scale)]
+        let geometry = try #require(renderer.rangeRings(for: v))
+        #expect(geometry.key.latitude == Self.site.latitude && geometry.key.longitude == Self.site.longitude)
+        #expect(geometry.key.maxRange == 60_500 && !geometry.key.showsHeight)
+        let with = try ImagePixels(renderer.renderImage(Scene(viewports: [v], theme: .dark), width: 400, height: 400))
+        #expect(Int(with[200, 200].r) > 240 && Int(with[200, 200].g) > 240 && Int(with[200, 200].b) > 240, "white marker at the site")
+        v.overlays.rangeRings = false
+        v.overlays.siteMarker = false
+        let without = try ImagePixels(renderer.renderImage(Scene(viewports: [v], theme: .dark), width: 400, height: 400))
+        var differ = 0
+        for y in stride(from: 0, to: 400, by: 2) { for x in stride(from: 0, to: 400, by: 2) where with[x, y] != without[x, y] { differ += 1 } }
+        #expect(differ > 200, "\(differ) pixels changed by the rings and the marker")
+        v.overlays.colorBar = true
+        let bar = try #require(renderer.colorBarPanel(v, clip: v.rect))
+        v.productGrids = [ProductGridLayer(grid: try #require(Self.grid(reliability: false)), scale: Self.scale)]
+        let barWithoutNote = try #require(renderer.colorBarPanel(v, clip: v.rect))
+        #expect(bar.w > barWithoutNote.w + 10 && bar.x <= barWithoutNote.x)
     }
 }

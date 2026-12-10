@@ -37,14 +37,22 @@ public struct EnvironmentCost: Sendable, Hashable {
     public static func duration(_ seconds: Double) -> String {
         seconds < 90 ? String(format: "~%.0f s", max(1, seconds)) : String(format: "~%.0f min", seconds / 60)
     }
+
+    /// "~26–90 s", "~2–8 min".
+    public static func duration(_ low: Double, _ high: Double) -> String {
+        high < 90 ? String(format: "~%.0f–%.0f s", max(1, low), high)
+            : String(format: "~%.0f–%.0f min", max(1, (low / 60).rounded(.down)), (high / 60).rounded(.up))
+    }
 }
 
 public enum EnvironmentPlanner {
     /// ERA5 bytes per uncached hour of a radar's area (measured 35–70 MB for a point-hour, 48–63 MB for the Kuopio,
     /// Kankaanpää and Moore cases; a 500 km box costs about the same: a Blosc block holds ~91 whole rows of the globe).
     public static let era5BytesPerHour: Int64 = 55_000_000
-    /// ERA5 seconds per uncached hour (measured 13–45 s).
+    /// ERA5 seconds per uncached hour (measured 13–45 s; 18 s for an hour at Vihti, 10 Dec 2026), and the spread the
+    /// cost text gives (a fetch that is not the only one on the link is slower).
     public static let era5SecondsPerHour = 25.0
+    public static let era5SecondsPerHourRange: ClosedRange<Double> = 13...45
     /// Hours one ERA5 pass may fetch (`ERA5Source.prepare` refuses more than 72).
     public static let maximumERA5Hours = 48
 
@@ -79,7 +87,9 @@ public enum EnvironmentPlanner {
             let bytes = Int64(missingHours) * era5BytesPerHour
             let seconds = Double(missingHours) * era5SecondsPerHour
             return EnvironmentCost(bytes: bytes, seconds: seconds, cached: false, cheap: false,
-                                   text: "about " + EnvironmentCost.megabytes(bytes) + ", " + EnvironmentCost.duration(seconds)
+                                   text: "about " + EnvironmentCost.megabytes(bytes) + ", "
+                                       + EnvironmentCost.duration(Double(missingHours) * era5SecondsPerHourRange.lowerBound,
+                                                                  Double(missingHours) * era5SecondsPerHourRange.upperBound)
                                        + " (\(missingHours) hour\(missingHours == 1 ? "" : "s") of ERA5 0.25° not cached)")
         }
         let days = max(1, Int((interval.end.timeIntervalSince(interval.start) / 86_400).rounded(.up)) + 1)

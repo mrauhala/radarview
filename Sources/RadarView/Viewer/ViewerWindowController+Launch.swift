@@ -87,9 +87,10 @@ extension ViewerWindowController {
         (!waitsForData || model.current != nil) && !loader.isBusy && metalView.framesPresented > 0 && renderer.canEncodeFrame
     }
 
-    /// No volume analysis, cell segmentation or environment fetch in progress.
+    /// No volume analysis, cell segmentation or environment fetch in progress; the hail maps on screen computed.
     private var launchWorkIdle: Bool {
         model.analysis.isIdle && !model.environment.cases.values.contains { $0.status == .planning || $0.status == .fetching }
+            && model.hailMapsSettled
     }
 
     /// What the window shows: the map (the renderer's current scene at the drawable size) with the window's own views

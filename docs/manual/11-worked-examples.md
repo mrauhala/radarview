@@ -70,7 +70,8 @@ read them as features. To see which gates are in doubt, turn on dimming (**⌥�
 
 The VAD at 14:00 reaches well above 4 km AGL, so its mean wind over the levels up to 6 km AGL (from 229° at
 22 m/s) is the default storm motion for SRV ([Figure 6.8](06-analysis-tools.md#vad-wind-profile) shows the profile). The QVP shows a melting
-layer near 3 km; the app's estimate is 3.42 km with 50 % confidence, just enough to be used for POH
+layer near 3 km. At 14:00 the app's estimate, 3.46 km, has only 44 % confidence, too little to be used, so POH is
+undefined; at 14:05 it is 3.42 km with 50 %, just enough, and at 14:10 3.36 km with 53 %
 ([Figure 6.9](06-analysis-tools.md#quasi-vertical-profile-qvp-and-the-freezing-level)).
 
 ### A two-radar composite
@@ -321,7 +322,9 @@ confidence 50 %), inbound −7.2 m/s (fold 0, confidence 71 %). Dealiasing FAIR.
 
 The outbound extreme sits exactly at the 50 % confidence limit, and it was unfolded once: with NI 7.6 m/s, the
 alternative fold would make it about −7 m/s and remove the convergence. Check it in the raw field and in the
-volumes before and after.
+volumes before and after. (The figure loads only 13:35 and 13:40. With the whole event loaded, as in the steps
+above, the longer chain of previous volumes gives the inbound gate 76 % confidence; the rest of the readout is the
+same.)
 
 The couplet search (`find_couplets`, chapter 10) for 13:00–14:30 within 25 km of the area, Vrot at least 5 m/s,
 lists in the key period:
@@ -455,7 +458,8 @@ The couplet search gives a consistent series: Vrot 40.0 m/s at 20:03 (reliabilit
 20:08 (moderate, flagged under-sampled) and 35.6 m/s at 2.4° (higher); 40.0 m/s at 20:12 (higher). Azimuthal shear
 at the hook exceeds +10 m/s/km ([Figure 6.6](06-analysis-tools.md#azimuthal-shear-and-divergence-llsd)).
 
-The VAD has 57 levels and its 0–6 km mean (from 218° at 19.5 m/s) is the default storm motion.
+The VAD has 57 levels. Its mean over the 30 of them from 0.1 to 5.9 km AGL (`VAD mean 0.1–5.9 km AGL (30 levels):
+from 218° at 19.7 m/s`) is the default storm motion.
 
 ### Range folding
 

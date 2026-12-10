@@ -38,7 +38,8 @@ struct CommandLineOptions {
           --section lat,lon:lat,lon | --section-azimuth deg[,km]   --section-top km   --auto-height   --no-beam-lines
           --slab km[,max|mean|min]   --cappi km   --max-layer bottom-top (km)   --max-operator max|mean|min   --no-panels
           --volume-quantity TH   --mode beam|interpolated|nearest   --sweeps all|coarse|fine
-          --plan ppi|cappi|max|echotop|vil|3d (the focused viewport)
+          --plan ppi|cappi|max|echotop|vil|3d|poh|mesh (the focused viewport; poh and mesh: the hail maps, which need a
+          freezing level, from --environment, --analysis freezing-level=… or the bright band; MESH also the −20 °C level)
 
         3D views (every 3D viewport):
           --3d-camera az,el[,km] | top|south|east|north|west|oblique   --3d-mode dvr|mip|iso   --3d-preset ID
@@ -134,6 +135,8 @@ struct CommandLineOptions {
     var mode: VolumeSamplingMode?
     var sweeps: SweepSelection?
     var plan: ViewportContentKind?
+    /// `--plan poh|mesh`: the hail map's product.
+    var planHail: HailProduct?
     // Analysis
     var rawVelocity = false
     /// `--analysis` settings: no-chain, dim, fixed-velocity, shear-mask=…, freezing-level=…
@@ -354,7 +357,10 @@ struct CommandLineOptions {
                 case "echotop", "echo-top": options.plan = .echoTop
                 case "vil": options.plan = .vil
                 case "3d": options.plan = .volume3D
-                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d")
+                case let w? where HailProduct(rawValue: w) != nil:
+                    options.plan = .hail
+                    options.planHail = HailProduct(rawValue: w)
+                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d|poh|mesh")
                 }
             case "--centre", "--center":
                 let parts = value()?.split(separator: ",").compactMap { Double($0) } ?? []

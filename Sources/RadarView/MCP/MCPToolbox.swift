@@ -26,6 +26,11 @@ final class MCPToolbox {
     /// The newest `open_event` load (running or finished), and the number of loads so far (job ids).
     var loadJob: MCPLoadJob?
     var loadCount = 0
+    /// Bumped when the session is replaced or closed: a call that waited with the gate handed back checks it.
+    var sessionEpoch = 0
+    /// Longest a tool waits for a background load or analysis before it returns saying what it waits for and about
+    /// how long that takes (s): below the ~2 min after which clients move a call to the background.
+    var waitLimit: TimeInterval = 90
 
     init(host: any MCPViewerHost, output: OutputDirectory) {
         self.host = host
@@ -148,25 +153,48 @@ final class MCPToolbox {
         return value
     }
 
-    /// Waits (with progress) until the analysis (dealiased velocity, VAD, SRV, shear) of `keys` exists.
-    func waitForAnalysis(_ keys: [String], context: ToolContext, timeout: TimeInterval = 900) async throws {
+    /// Waits (with progress) until the analysis (dealiased velocity, VAD, SRV, shear) of `keys` exists; after
+    /// `waitLimit` it fails saying how many are left and about how long they take. `releasingGate`: the call has
+    /// changed nothing yet, so other calls may run meanwhile (the gate is handed back while it waits).
+    func waitForAnalysis(_ keys: [String], context: ToolContext, releasingGate: Bool = false) async throws {
+        func missing() -> Int { model.analysis.pendingCount == 0 ? 0 : keys.count { model.analysis.analysis($0) == nil } }
+        // Keys the store no longer holds (volume removed meanwhile) cannot finish: pendingCount 0 ends the wait.
+        guard missing() > 0 else { return }
         let start = Date()
-        var lastDone = -1
-        while true {
-            let done = keys.count { model.analysis.analysis($0) != nil }
-            if done == keys.count { return }
-            // Keys the store no longer holds (volume removed meanwhile) cannot finish.
-            if model.analysis.pendingCount == 0 { return }
-            if done != lastDone {
-                await context.progress(Double(done), of: Double(keys.count),
-                                       "Analysing volumes (dealiasing, VAD, SRV, shear): \(done) of \(keys.count) done")
-                lastDone = done
+        let first = missing()
+        let epoch = sessionEpoch
+        let wait = {
+            var lastDone = -1
+            while true {
+                let left = missing()
+                if left == 0 { return }
+                let done = keys.count - left
+                if done != lastDone {
+                    await context.progress(Double(done), of: Double(keys.count),
+                                           "Analysing volumes (dealiasing, VAD, SRV, shear): \(done) of \(keys.count) done")
+                    lastDone = done
+                }
+                let elapsed = Date().timeIntervalSince(start)
+                if elapsed >= self.waitLimit {
+                    // The rate so far (per volume of this call), else of the whole queue.
+                    let finished = first - left
+                    let eta = finished > 0 ? elapsed / Double(finished) * Double(left) : nil
+                    let text = "Not finished: the analysis (dealiasing) of \(left) of \(keys.count) volume(s) this call needs is still "
+                        + "running after \(Int(elapsed)) s (\(self.model.analysis.pendingCount) queued in all). Call again "
+                        + (eta.map { String(format: "in about %.0f s", $0) } ?? "in a minute or two") + "."
+                    throw ToolFailure(text, data: ["queued_behind": "analysis", "volumes_left": .int(left),
+                                                   "queued_in_all": .int(self.model.analysis.pendingCount),
+                                                   "eta_s": eta.map { .rounded($0, 0) } ?? .null])
+                }
+                try context.checkCancellation()
+                try await Task.sleep(for: .milliseconds(250))
             }
-            guard Date().timeIntervalSince(start) < timeout else {
-                throw ToolFailure("The analysis of \(keys.count - done) volume(s) did not finish within \(Int(timeout)) s.")
-            }
-            try context.checkCancellation()
-            try await Task.sleep(for: .milliseconds(250))
+        }
+        if releasingGate {
+            try await context.whileGateReleased { try await wait() }
+            try checkSession(epoch)
+        } else {
+            try await wait()
         }
     }
 

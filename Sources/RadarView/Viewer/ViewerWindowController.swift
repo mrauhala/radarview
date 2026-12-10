@@ -18,6 +18,10 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
     /// Cells (table, trends), wind profile and QVP panels at the right of the map.
     let analysisPanels = AnalysisPanelStack()
     private var analysisPanelWidth: NSLayoutConstraint?
+    /// The map's foot: on the timeline, or on the environment prompt's strip while it is shown (the prompt never
+    /// covers the bottom of the lower viewports: a section's distance axis, the 3D compass).
+    var mapOnTimeline: NSLayoutConstraint?
+    var mapOnPrompt: NSLayoutConstraint?
     private(set) lazy var browserModel: SourceBrowserModel = makeBrowserModel()
     private var browser: SourceBrowserPanelController?
     /// The status bar's map credit (`ViewerModel.mapCredit`), refreshed as the views move.
@@ -101,7 +105,6 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             analysisPanels.topAnchor.constraint(equalTo: content.topAnchor),
             analysisPanels.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             analysisPanels.bottomAnchor.constraint(equalTo: timeline.topAnchor),
-            metalView.bottomAnchor.constraint(equalTo: timeline.topAnchor),
             timeline.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             timeline.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             timeline.bottomAnchor.constraint(equalTo: statusBar.topAnchor),
@@ -117,6 +120,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
             debugHUD.bottomAnchor.constraint(equalTo: metalView.bottomAnchor, constant: -10),
             debugHUD.leadingAnchor.constraint(equalTo: metalView.leadingAnchor, constant: 10),
         ] + Self.probePanelConstraints(probePanel, over: metalView, titleStrip: titleStripPoints))
+        let foot = metalView.bottomAnchor.constraint(equalTo: timeline.topAnchor)
+        foot.isActive = true
+        mapOnTimeline = foot
         let width = analysisPanels.widthAnchor.constraint(equalToConstant: 0)
         width.isActive = true
         analysisPanelWidth = width

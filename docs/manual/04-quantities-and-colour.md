@@ -109,4 +109,5 @@ Velocity ranges:
 - **While a loop plays**, all frames share one velocity range (a robust maximum of their adaptive ranges), so
   a colour means the same speed in every frame. A range you set yourself always wins.
 
-There is no command-line option to set a colour range; offscreen renders use the defaults.
+On the command line, `--colour-range QUANTITY=min,max` sets a range as ⌥W does (chapter 12); without it,
+offscreen renders use the defaults.

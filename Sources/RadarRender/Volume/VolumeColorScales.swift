@@ -37,5 +37,15 @@ public enum VolumeColorScales {
         below: RGBA8(hex: 0x3c3f4a), above: RGBA8(hex: 0xffffff), units: "%", allowsSmoothing: false,
         ticks: stride(from: 0.0, through: 100, by: 20).map { $0 })
 
-    public static let all = [echoTop, echoTopUncertainty, vil, probabilityOfHail]
+    /// Maximum expected hail size (MESH, Witt et al. 1998), mm: the POH colours (hail maps share one family), ticks
+    /// every 15 mm; 75 mm (3 in) and above white.
+    public static let mesh = ColorScale(
+        name: "Crameri lajolla (reversed, dark end cropped 20 %), MESH", lutKey: "volume.mesh.lajolla20",
+        lut: PublishedColorMaps.lajolla.reversed.cropped(0.20, 1.0, name: "lajolla reversed cropped 20")
+            .resampled(ColorScale.continuousLUTCount),
+        interpolation: .continuous, range: 0...75,
+        below: RGBA8(hex: 0x3c3f4a), above: RGBA8(hex: 0xffffff), units: "mm", allowsSmoothing: false,
+        ticks: stride(from: 0.0, through: 75, by: 15).map { $0 })
+
+    public static let all = [echoTop, echoTopUncertainty, vil, probabilityOfHail, mesh]
 }

@@ -101,7 +101,7 @@ colour bar flag values beyond the range.
 Move the pointer over the view. The probe panel follows the pointer: the value of every quantity at the gate
 under it, and its geometry (azimuth, ray, slant and ground range, bin, beam-centre height and the half-power
 beam's bottom and top, all above mean sea level). Click to pin the cursor; **Esc** releases it. Hold **⌥** to
-open a gate loupe: a table of the raw gates around the pointer (chapter 3). (No screenshot of the probe panel:
+open a gate loupe: a table of the gate values around the pointer (chapter 3). (No screenshot of the probe panel:
 it is a window panel that the offscreen renderer does not draw.)
 
 ## Step through time

@@ -104,6 +104,9 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `G` | Sweep set: all → low-PRF → Doppler |
 | `E` | Echo top in a plan view (again: back) |
 | `L` | VIL in a plan view (again: back) |
+| `⌥⇧H` | Hail map in a plan view: POH → MESH → back |
+| menu | POH map in a plan view (again: back) |
+| menu | MESH map in a plan view (again: back) |
 | `M` | Sections follow the cursor (MPR) |
 | menu | MAX side panels |
 | menu | MAX layer 0–12 km |
@@ -126,6 +129,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | menu | Echo top |
 | menu | VIL |
 | menu | 3D |
+| menu | Hail map (POH, MESH) |
 
 ### 3D view
 
@@ -343,10 +347,10 @@ afterwards. The cursor readout follows the pointer: a snapshot shows it when the
 | `--colour-range`, `--color-range` | QUANTITY=min,max | Your colour range for that quantity's group, as ⌥W: for example `VRADDH=-30,30` (`velocity` and `reflectivity` stand for VRADH and DBZH). Repeatable. |
 | `--cursor` | lat,lon | Pins the 4D cursor there (drawn in every viewport). |
 | `--loupe` | | Shows the gate loupe at the cursor in the focused viewport. |
-| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d` | Content of the focused viewport. |
+| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d`, `poh`, `mesh` | Content of the focused viewport. `poh` and `mesh` are the hail maps (chapter 6): they need a freezing level (`--environment`, `--analysis freezing-level=…` or the bright band), MESH also the −20 °C level of `--environment`. With `--cursor` the probe prints the column under it. |
 | `--smooth` | | Display smoothing (never for velocity). |
 | `--conventional` | | Conventional palettes. |
-| `--spokes` | | Azimuth spokes every 30° (command line only). |
+| `--spokes` | | Azimuth spokes every 30°, as View ▸ Azimuth Spokes. |
 | `--coarse-basemap` | | The Natural Earth map alone, without the detailed Nordic layers. |
 | `--labels` | `dense`, `normal`, `off` | Place-name density. |
 | `--measure` | | Prints the GPU time per frame. |
@@ -402,7 +406,7 @@ These apply to every 3D viewport (⌘7, ⌘8).
 | `--no-soundings` | | No soundings with `--environment`. |
 | `--isotherms` | | Isotherms 0/−10/−20 °C in sections and 3D, with the credit. |
 | `--environment-panel` | out.png | Writes the environment panel as an image. |
-| `--hail-maps` | DIR | With `--environment` and `--cells`: prints POH (sloping 0 °C surface against one value), its per-point reliability, how often the 45 dBZ top is open (with FMI's extrapolated POH), MESH/POSH and the −20 °C diagnostics, and per cell HHI and THI, and writes them as maps on a 1 km grid (chapter 6). |
+| `--hail-maps` | DIR | With `--environment` and `--cells`: prints POH (sloping 0 °C surface against one value), its per-point reliability, how often the 45 dBZ top is open (with FMI's extrapolated POH), MESH/POSH and the −20 °C diagnostics, and per cell HHI and THI, and writes them as maps on a 1 km grid (chapter 6): POH and MESH as the hail map views draw them (basemap, rings, place names, the radar's reach, as big as the shorter side of `--size`), the diagnostics on the plain grid. |
 | `--hail-probe` | lat,lon[;lat,lon…] | With `--environment` and `--cells`: the largest POH, MESH, POSH and −20 °C diagnostics within 10 km of each point (a hail report). |
 | `--cells` | [35\|40\|45] | Cell outlines and tracks at that threshold (default 35). |
 | `--no-like-with-like` | | Cell trends over all sweeps, not only the common ones. |
@@ -451,6 +455,14 @@ RadarView --render-png convergence.png --size 1600x1100 --zoom 30 --centre 61.36
 ```
 
 The commands for every image of this manual are in [img/COMMANDS.md](img/COMMANDS.md).
+
+### Claude (MCP)
+
+The `content` of a viewport in the view document (`get_view_state`, `set_view_state`, and the `view` argument of
+`render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`
+and `mesh`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
+`run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**) and `show_content` with `poh` or
+`mesh`. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
 
 ## File formats
 
@@ -504,6 +516,7 @@ Units:
 | An event is refused | The source does not keep that range (for example SMHI 24 h, DWD 48 h, DMI 180 days; chapter 2). The message says why. |
 | SRV shows nothing | No storm motion is set. The VAD mean is the default only when its levels reach 4 km AGL. Set one with **⌥M** or **⇧M** (chapter 6). |
 | POH is blank | No freezing level: fetch the environment (**⌥⇧E**) or enter one with **⌥⇧Z**; the bright-band estimate was missing or not confident (below 50 %). Single-polarisation data has no bright-band estimate. |
+| The MESH map says "MESH needs the −20 °C level" | The −20 °C height comes only from an environment (**⌥⇧E**): a freezing level you entered or from the bright band has none. POH needs only the 0 °C level. |
 | No environment | The panel (**⇧E**) says why: the offer "Fetch environment for …" is waiting for your answer (the bar at the bottom of the map, or **⌥⇧E**); "Environment not fetched (⌥⇧E)" (you said Not Now, or the policy is Only When Asked); "No model environment: …" (no source covers the time: MEPS keeps only the current run, Open-Meteo has no pressure levels before 23 March 2021, ERA5 lags about 6 days); or "Environment fetch failed: offline or unreachable". Your freezing level and storm motion still work offline. |
 | The environment's freezing level differs from the bright band or a sounding | Expected within a few hundred metres: the model describes a 31 km grid box (ERA5) and a sounding another place and time. The cross-checks list each difference. Near storms trust neither blindly. |
 | Velocity looks noisy or patchy | Read the dealias pill and **⌥⇧D**. Low NI with no coincident high-NI sweep and no previous volume gives FAIR or POOR. Show VCONF (**⇧O**) and dim low-confidence gates (**⌥⇧V**). On FMI 125 m dual-PRF sweeps, use the 500 m sweeps for measurements. |
@@ -512,6 +525,8 @@ Units:
 | No lightning | Coverage is about 50–72° N, 5° W–42° E, from July 1998. There is no lightning outside it, for example in the United States. |
 | Range rings show no heights | On CAPPI, MAX and terrain-following sweeps, by design. |
 | A section looks blocky | **I** cycles beam, interpolated and nearest sampling. Beam sampling shows what was measured, gaps included. |
+| A Claude call returns "Not run: waited 90 s for open_event …" or "queued … behind" | The call needs volumes (or analysis) still loading, or another call is running. Nothing was changed; it says what it waits for and about how long. Claude calls it again later or works with what is loaded. |
+| ASHR is weak where `find_couplets` reports a couplet | The shear kernel (title: "LLSD 2.3 × 1.5 km at 45 km") is larger than a couplet of a few gates, and its 3×3 median removes a 1–2 gate peak. Measure such couplets with the caliper or `find_couplets`. |
 | Claude cannot attach to the window | Turn on **RadarView ▸ Allow Claude to Control This Window**, or run `--mcp --headless`. |
 | The cache is large | It is capped at 20 GiB and least recently used files go first. You can delete `~/Library/Caches/RadarView/volumes/` when the app is not running. |
 

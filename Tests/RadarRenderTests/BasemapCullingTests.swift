@@ -181,7 +181,9 @@ import Testing
         #expect(Renderer.wrapCredit(credit, width: 1000, measure: measure) == [credit])
         let lines = Renderer.wrapCredit(credit, width: 360, measure: measure)
         #expect(lines == ["© OpenStreetMap contributors, Overture Maps Foundation ·", "Natural Earth · GeoNames (CC BY 4.0)"])
-        // A part wider than the line keeps a line of its own.
-        #expect(Renderer.wrapCredit(credit, width: 60, measure: measure).count == 3)
+        // A part wider than the line is broken between its words; only a single word wider than the line runs past it.
+        let narrow = Renderer.wrapCredit(credit, width: 60, measure: measure)
+        #expect(narrow.allSatisfy { measure($0) <= 60 || !$0.replacingOccurrences(of: " ·", with: "").contains(" ") }, "\(narrow)")
+        #expect(narrow.joined(separator: " ").split(separator: " ") == credit.split(separator: " "))
     }
 }

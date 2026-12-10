@@ -22,15 +22,19 @@ enum AnalysisCharts {
 
     // MARK: Text
 
-    static func label(_ ctx: CGContext, _ string: String, at p: CGPoint, size: CGFloat = 10, color: CGColor = text,
-                      align: CGFloat = 0, bold: Bool = false) {
+    private static func line(_ string: String, size: CGFloat, color: CGColor = text, bold: Bool) -> CTLine {
         let font = CTFontCreateUIFontForLanguage(bold ? .emphasizedSystem : .system, size, nil)
             ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
         let attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
         ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
+        return CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
+    }
+
+    static func label(_ ctx: CGContext, _ string: String, at p: CGPoint, size: CGFloat = 10, color: CGColor = text,
+                      align: CGFloat = 0, bold: Bool = false) {
+        let line = line(string, size: size, color: color, bold: bold)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         ctx.saveGState()
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
@@ -39,12 +43,63 @@ enum AnalysisCharts {
         ctx.restoreGState()
     }
 
-    /// Text lines from the top left on the panel background (the dealiasing panel as an image).
-    static func drawTextLines(_ ctx: CGContext, rect: CGRect, lines: [String]) {
+    /// The width of `string` as `label` draws it, points.
+    static func textWidth(_ string: String, size: CGFloat = 10, bold: Bool = false) -> CGFloat {
+        CGFloat(CTLineGetTypographicBounds(line(string, size: size, bold: bold), nil, nil, nil))
+    }
+
+    /// `string` in lines no wider than `width` (as `label` draws it at `size`): broken at " · " between items, an item
+    /// wider than a line between its words (only a single word wider than `width` runs past it). `continuation`
+    /// starts every line after the first.
+    static func wrap(_ string: String, width: CGFloat, size: CGFloat, bold: Bool = false, continuation: String = "") -> [String] {
+        func fits(_ s: String) -> Bool { textWidth(s, size: size, bold: bold) <= width }
+        guard !fits(string) else { return [string] }
+        var lines: [String] = []
+        var current = ""
+        func push(_ word: String, joiner: String) {
+            let candidate = current.isEmpty ? (lines.isEmpty ? word : continuation + word) : current + joiner + word
+            if current.isEmpty || fits(candidate) {
+                current = candidate
+            } else {
+                lines.append(current)
+                current = continuation + word
+            }
+        }
+        let items = string.components(separatedBy: " · ")
+        for (n, item) in items.enumerated() {
+            let piece = item + (n < items.count - 1 ? " ·" : "")
+            let candidate = current.isEmpty ? (lines.isEmpty ? piece : continuation + piece) : current + " " + piece
+            if fits(candidate) {
+                current = candidate
+                continue
+            }
+            // The item does not fit beside what is already on the line: its words, the first on a new line when the
+            // item fits a line of its own.
+            if !current.isEmpty, fits(continuation + piece) {
+                lines.append(current)
+                current = continuation + piece
+                continue
+            }
+            for word in piece.split(separator: " ").map(String.init) { push(word, joiner: " ") }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
+
+    /// `lines` wrapped to `width` at the text panel's size (10.5 pt), continuation lines indented.
+    static func wrappedPanelLines(_ lines: [PanelLine], width: CGFloat) -> [PanelLine] {
+        lines.flatMap { l in
+            wrap(l.text, width: width, size: 10.5, bold: l.style.isBold, continuation: "        ").map { PanelLine($0, style: l.style) }
+        }
+    }
+
+    /// Text lines from the top left on the panel background (the dealiasing panel as an image), already wrapped to
+    /// the width (`wrappedPanelLines`): the title and headings bold, details dim.
+    static func drawPanelLines(_ ctx: CGContext, rect: CGRect, lines: [PanelLine]) {
         fill(ctx, rect, background)
         for (i, line) in lines.enumerated() {
-            label(ctx, line, at: CGPoint(x: rect.minX + 10, y: rect.minY + 17 + 15 * CGFloat(i)), size: 10.5,
-                  color: line.hasPrefix(" ") ? dim : text, bold: i == 0)
+            label(ctx, line.text, at: CGPoint(x: rect.minX + 10, y: rect.minY + 17 + 15 * CGFloat(i)), size: 10.5,
+                  color: line.style == .detail ? dim : text, bold: line.style.isBold)
         }
     }
 
@@ -91,9 +146,15 @@ enum AnalysisCharts {
 
     // MARK: Cell table (offscreen image; the window uses an NSTableView)
 
-    static func drawCellTable(_ ctx: CGContext, rect: CGRect, rows: [CellRow], selected: Int?) {
+    /// `levels`: the lines under the title (`ViewerModel.cellPanelLevels`, wrapped by `cellTableLevels`).
+    static func drawCellTable(_ ctx: CGContext, rect: CGRect, rows: [CellRow], selected: Int?, levels: [String] = []) {
         fill(ctx, rect, background)
         label(ctx, "Cells by VIL, " + CellSegmentation.rankingTieBreaks + " (\(rows.count))", at: CGPoint(x: rect.minX + 8, y: rect.minY + 10), size: 11, bold: true)
+        for (k, line) in levels.enumerated() {
+            label(ctx, line, at: CGPoint(x: rect.minX + 8, y: rect.minY + 25 + cellTableLevelHeight * CGFloat(k)), size: 9.5, color: dim)
+        }
+        let rect = CGRect(x: rect.minX, y: rect.minY + cellTableLevelHeight * CGFloat(levels.count), width: rect.width,
+                          height: rect.height - cellTableLevelHeight * CGFloat(levels.count))
         var x = rect.minX + 6
         var positions: [CGFloat] = []
         for c in CellPanel.columns {
@@ -115,6 +176,14 @@ enum AnalysisCharts {
                       align: c.id == "motion" ? 0 : 1)
             }
         }
+    }
+
+    /// The height of a line of the cell table's levels.
+    static let cellTableLevelHeight: CGFloat = 13
+
+    /// `levels` in lines for the cell table of `width` points.
+    static func cellTableLevels(_ levels: String, width: CGFloat) -> [String] {
+        wrap(levels, width: width - 16, size: 9.5, continuation: "  ")
     }
 
     // MARK: Cell trend
@@ -150,7 +219,12 @@ enum AnalysisCharts {
                 Series(name: "VILD", values: pts.map { $0.vilDensity }, color: series[1]),
             ]),
         ]
-        let top = rect.minY + 22, footer: CGFloat = 40
+        // The footer: which sweeps the trends use, wrapped to the panel's width.
+        let sweeps = trend.likeWithLike && !trend.commonElevations.isEmpty
+            ? "Like with like: \(trend.commonElevations.count) common sweeps " + trend.commonElevations.map { Presentation.elevation($0) }.joined(separator: " ")
+            : "Not like with like: each volume's own sweeps (numbers: sweeps used)"
+        let footerLines = wrap(sweeps + " · hollow = open top", width: rect.width - 16, size: 9)
+        let top = rect.minY + 22, footer: CGFloat = 40 + 12 * CGFloat(footerLines.count - 1)
         let h = (rect.maxY - footer - top) / CGFloat(charts.count)
         for (k, chart) in charts.enumerated() {
             let box = CGRect(x: left, y: top + CGFloat(k) * h + 14, width: right - left, height: h - 22)
@@ -212,11 +286,10 @@ enum AnalysisCharts {
         for p in pts {
             label(ctx, "\(p.scanElevations.count)", at: CGPoint(x: x(p.time), y: axisY + 12), size: 8, color: dim, align: 0.5)
         }
-        let sweeps = trend.likeWithLike && !trend.commonElevations.isEmpty
-            ? "Like with like: \(trend.commonElevations.count) common sweeps " + trend.commonElevations.map { Presentation.elevation($0) }.joined(separator: " ")
-            : "Not like with like: each volume's own sweeps (numbers: sweeps used)"
-        label(ctx, sweeps + " · hollow = open top", at: CGPoint(x: rect.minX + 8, y: rect.maxY - 8), size: 9,
-              color: trend.likeWithLike ? dim : accent)
+        for (k, line) in footerLines.enumerated() {
+            label(ctx, line, at: CGPoint(x: rect.minX + 8, y: rect.maxY - 8 - 12 * CGFloat(footerLines.count - 1 - k)), size: 9,
+                  color: trend.likeWithLike ? dim : accent)
+        }
     }
 
     // MARK: Wind profile (VAD)
@@ -238,9 +311,11 @@ enum AnalysisCharts {
             let f = max(0, min(1, h / 12_000))
             return CGColor(srgbRed: 0.35 + 0.65 * f, green: 0.85 - 0.45 * f, blue: 1.0 - 0.75 * f, alpha: 1)
         }
-        // Hodograph.
-        let size = min(rect.width * 0.45, rect.height - 60)
-        let box = CGRect(x: rect.minX + 10, y: rect.minY + 26, width: size, height: size)
+        // Hodograph, with its captions wrapped under it (they stop short of the time–height plot's height labels);
+        // as large as the panel allows with them.
+        let layout = vadLayout(rect, motionTitle: motionTitle)
+        let size = layout.hodograph.width
+        let box = layout.hodograph
         let maxSpeed = max(20, (profile.levels.map(\.wind.speed).max() ?? 20) * 1.1)
         let scale = (size / 2) / CGFloat(maxSpeed)
         let c = CGPoint(x: box.midX, y: box.midY)
@@ -275,11 +350,13 @@ enum AnalysisCharts {
             stroke(ctx, [CGPoint(x: p.x - 5, y: p.y - 5), CGPoint(x: p.x + 5, y: p.y + 5)], accent, width: 2)
             stroke(ctx, [CGPoint(x: p.x - 5, y: p.y + 5), CGPoint(x: p.x + 5, y: p.y - 5)], accent, width: 2)
         }
-        label(ctx, "hodograph m/s · dots: 1 3 6 9 km AGL · × storm motion", at: CGPoint(x: box.minX, y: box.maxY + 12), size: 9, color: dim)
-        label(ctx, motionTitle, at: CGPoint(x: box.minX, y: box.maxY + 25), size: 9, color: accent)
+        for (k, line) in layout.captions.enumerated() {
+            label(ctx, line.text, at: CGPoint(x: box.minX, y: box.maxY + 12 + vadCaptionLine * CGFloat(k)), size: 9,
+                  color: line.motion ? accent : dim)
+        }
 
         // Time–height barbs.
-        let th = CGRect(x: box.maxX + 46, y: box.minY, width: rect.maxX - box.maxX - 56, height: rect.height - 70)
+        let th = layout.timeHeight
         guard th.width > 40 else { return }
         ctx.setStrokeColor(frame)
         ctx.stroke(th)
@@ -323,11 +400,40 @@ enum AnalysisCharts {
             label(ctx, hhmm.string(from: entry.time), at: CGPoint(x: th.minX + dx * (CGFloat(k) + 0.5), y: th.maxY + 10), size: 8.5,
                   color: dim, align: 0.5)
         }
-        label(ctx, "time–height (barbs: knots, pennant 50, barb 10)", at: CGPoint(x: th.minX, y: th.maxY + 24), size: 9, color: dim)
+        for (k, line) in layout.timeHeightCaption.enumerated() {
+            label(ctx, line, at: CGPoint(x: th.minX, y: th.maxY + 24 + vadCaptionLine * CGFloat(k)), size: 9, color: dim)
+        }
         // The key to the dashes, above the plot's right end (the line below is full).
         if shown.contains(where: { ($0.profile.scanTop ?? .infinity) - siteHeight < top }) {
             label(ctx, "┄ top of the scan", at: CGPoint(x: th.maxX, y: th.minY - 8), size: 8.5, color: dim, align: 1)
         }
+    }
+
+    /// The line spacing of the VAD panel's captions.
+    static let vadCaptionLine: CGFloat = 13
+
+    /// Where the VAD panel's parts go in `rect`: the hodograph (square) with its captions wrapped to its column (they
+    /// stop 20 points short of the time–height plot, whose height labels are there), and the time–height plot with its
+    /// caption wrapped to its width under the time labels. The plot starts below the panel's title, so its "km AGL"
+    /// never meets the title's end in a narrow panel.
+    static func vadLayout(_ rect: CGRect, motionTitle: String)
+        -> (hodograph: CGRect, captions: [(text: String, motion: Bool)], timeHeight: CGRect, timeHeightCaption: [String]) {
+        var size = max(40, min(rect.width * 0.45, rect.height - 60))
+        var captions: [(text: String, motion: Bool)] = []
+        for _ in 0..<3 {
+            let width = size + 26
+            captions = wrap("hodograph m/s · dots: 1 3 6 9 km AGL · × storm motion", width: width, size: 9).map { ($0, false) }
+                + (motionTitle.isEmpty ? [] : wrap(motionTitle, width: width, size: 9, continuation: "  ").map { ($0, true) })
+            let room = rect.height - 26 - 6 - (12 + vadCaptionLine * CGFloat(max(0, captions.count - 1)) + 4)
+            guard size > room, room >= 40 else { break }
+            size = room
+        }
+        let hodograph = CGRect(x: rect.minX + 10, y: rect.minY + 26, width: size, height: size)
+        let x = hodograph.maxX + 46, width = rect.maxX - hodograph.maxX - 56
+        let caption = wrap("time–height (barbs: knots, pennant 50, barb 10)", width: max(40, width + 6), size: 9)
+        let top = rect.minY + 36
+        let bottom = rect.maxY - (24 + vadCaptionLine * CGFloat(caption.count - 1) + 20)
+        return (hodograph, captions, CGRect(x: x, y: top, width: width, height: max(0, bottom - top)), caption)
     }
 
     /// The hodograph quadrant for the ring labels, as signs of (u, v): the one with the fewest trace points, never the

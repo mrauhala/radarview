@@ -55,6 +55,8 @@ public actor MCPServer {
     private let prompts: [String: MCPPrompt]
     private let promptOrder: [String]
     private let gate: SerialGate
+    /// How long a serial call waits behind another before it returns "queued behind …" instead of running.
+    private let queueLimit: Duration
     private let logger: @Sendable (String) -> Void
 
     private var transport: (any MCPTransport)?
@@ -70,7 +72,8 @@ public actor MCPServer {
     static let listTTL = 3_600_000
 
     public init(info: ServerInfo, instructions: String, tools: [MCPTool], prompts: [MCPPrompt] = [],
-                gate: SerialGate = SerialGate(), logger: @escaping @Sendable (String) -> Void = { _ in }) {
+                gate: SerialGate = SerialGate(), queueLimit: Duration = .seconds(60),
+                logger: @escaping @Sendable (String) -> Void = { _ in }) {
         precondition(tools.allSatisfy { MCPTool.isValidName($0.name) }, "invalid tool name")
         self.info = info
         self.instructions = instructions
@@ -79,6 +82,7 @@ public actor MCPServer {
         self.prompts = Dictionary(prompts.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         promptOrder = prompts.map(\.name)
         self.gate = gate
+        self.queueLimit = queueLimit
         self.logger = logger
     }
 
@@ -305,12 +309,16 @@ public actor MCPServer {
         let token = params?["_meta"]?["progressToken"]
         let gate = self.gate
         let logger = self.logger
+        let queueLimit = self.queueLimit
+        let serial = tool.scheduling == .serial
+        let call = serial ? await gate.register(name) : nil
         let context = ToolContext(requestID: id, progress: { [weak self] completed, total, message in
+            if let call { await gate.report(call, message: message, fraction: total.map { $0 > 0 ? completed / $0 : 0 }) }
             guard let token, let self else { return }
             await self.progress(token: token, id: id, completed: completed, total: total, message: message)
         }, log: { [weak self] level, message in
             await self?.log(level, message, dialect)
-        })
+        }, gate: serial ? (release: { await gate.release() }, take: { _ = await gate.acquire(token: call, timeout: nil, cancellable: false) }) : nil)
         let task = Task {
             let started = ContinuousClock.now
             let problems = SchemaValidator.validate(arguments, against: tool.inputSchema)
@@ -318,12 +326,24 @@ public actor MCPServer {
             if !problems.isEmpty {
                 result = .failure("Invalid arguments for \(name): " + problems.joined(separator: "; ") + ".")
             } else {
-                // Concurrent tools (read-only status) do not wait for the gate: they answer during a long call.
-                let serial = tool.scheduling == .serial
-                if serial { await gate.acquire() }
+                // Concurrent tools (read-only status) do not wait for the gate: they answer during a long call. A
+                // serial call waits at most `queueLimit` behind another, then says what it was queued behind.
+                let busy = serial ? await gate.holderCall : nil
+                let acquired = serial ? await gate.acquire(token: call, timeout: queueLimit) : true
                 if Task.isCancelled {
-                    if serial { await gate.release() }
+                    if serial, acquired { await gate.release() }
                     result = .failure("Cancelled before it started.")
+                } else if !acquired {
+                    let holder = await gate.holderCall ?? busy
+                    let what = holder?.text() ?? "another call"
+                    let eta = holder?.eta()
+                    result = .failure("Not run: queued \(Int(queueLimit.components.seconds)) s behind \(what). Nothing was changed; "
+                                      + "call \(name) again " + (eta.map { String(format: "in about %.0f s", $0) } ?? "when it is done")
+                                      + " (session_status shows progress).",
+                                      data: ["queued_behind": .string(holder?.name ?? "another call"),
+                                             "running_s": holder.map { .number(Date().timeIntervalSince($0.started).rounded()) } ?? .null,
+                                             "status": holder?.message.map { .string($0) } ?? .null,
+                                             "eta_s": eta.map { .number($0.rounded()) } ?? .null])
                 } else {
                     do {
                         result = try await tool.handler(arguments, context)
@@ -337,6 +357,7 @@ public actor MCPServer {
                     if serial { await gate.release() }
                 }
             }
+            if let call { await gate.unregister(call) }
             let elapsed = started.duration(to: .now)
             let ms = elapsed.components.seconds * 1000 + elapsed.components.attoseconds / 1_000_000_000_000_000
             logger("\(name) \(result.isError ? "failed" : "ok") in \(ms) ms")

@@ -29,7 +29,7 @@ final class ProbePanel: NSVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ report: ProbeReport?) {
-        guard let report, report.sample != nil || !report.lines.isEmpty else {
+        guard let report, report.sample != nil || !report.lines.isEmpty || !report.column.isEmpty else {
             isHidden = true
             return
         }
@@ -60,6 +60,18 @@ final class ProbePanel: NSVisualEffectView {
                 let value = l.value.padding(toLength: max(10, l.value.count), withPad: " ", startingAt: 0)
                 line("\(l.letter)  \(name)  \(value)  \(l.context)", font: l.isSource ? monoBold : mono,
                      color: l.hasValue ? .labelColor : .secondaryLabelColor)
+            }
+            line(" ", font: small)
+        }
+        if !report.column.isEmpty {
+            // A hail map's column: POH with its range, reliability, H45 and H0; MESH with its range.
+            if let letter = report.columnLetter { line("Hail column in \(letter)", font: small, color: .secondaryLabelColor) }
+            for (i, text) in report.column.enumerated() {
+                line(text, font: i == 0 ? small : (i == 1 ? monoBold : mono), color: i == 0 ? .secondaryLabelColor : .labelColor)
+            }
+            if report.sample == nil {
+                line(coordinates(report.cursor.point), color: .secondaryLabelColor)
+                return out
             }
             line(" ", font: small)
         }

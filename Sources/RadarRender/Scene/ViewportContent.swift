@@ -4,7 +4,8 @@ import simd
 
 /// What a viewport shows. `.ppi` is drawn by the built-in PPI path; the volume views (sections, CAPPI,
 /// MAX, echo top, VIL, 3D) are drawn by a `ViewportContentEncoder` registered on the `Renderer` for their
-/// kind, or by a labelled placeholder when none is registered.
+/// kind, or by a labelled placeholder when none is registered. A hail map is a product grid
+/// (`Viewport.productGrids`) the app computes on the CPU; the renderer draws it over the map's background.
 public enum ViewportContent: Hashable, Sendable {
     case ppi
     case verticalSection(VerticalSectionParameters)
@@ -13,6 +14,7 @@ public enum ViewportContent: Hashable, Sendable {
     case echoTop(EchoTopParameters)
     case vil(VILParameters)
     case volume3D(Volume3DParameters)
+    case hail(HailParameters)
 
     public var kind: ViewportContentKind {
         switch self {
@@ -23,6 +25,7 @@ public enum ViewportContent: Hashable, Sendable {
         case .echoTop: .echoTop
         case .vil: .vil
         case .volume3D: .volume3D
+        case .hail: .hail
         }
     }
 
@@ -33,7 +36,7 @@ public enum ViewportContent: Hashable, Sendable {
     public var sweepSelection: SweepSelection {
         get {
             switch self {
-            case .ppi, .volume3D: .all
+            case .ppi, .volume3D, .hail: .all
             case .verticalSection(let p): p.selection
             case .cappi(let p): p.selection
             case .max(let p): p.selection
@@ -43,7 +46,7 @@ public enum ViewportContent: Hashable, Sendable {
         }
         set {
             switch self {
-            case .ppi, .volume3D: break
+            case .ppi, .volume3D, .hail: break
             case .verticalSection(var p): p.selection = newValue; self = .verticalSection(p)
             case .cappi(var p): p.selection = newValue; self = .cappi(p)
             case .max(var p): p.selection = newValue; self = .max(p)
@@ -76,20 +79,21 @@ public enum ViewportContent: Hashable, Sendable {
 }
 
 public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
-    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D
+    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D, hail
 
     public var isPlanView: Bool {
         switch self {
-        case .ppi, .cappi, .max, .echoTop, .vil: true
+        case .ppi, .cappi, .max, .echoTop, .vil, .hail: true
         case .verticalSection, .volume3D: false
         }
     }
 
-    /// Content cut from the whole volume (drawn from `Viewport.volumeLayers`).
-    public var isVolumeView: Bool { self != .ppi }
+    /// Content cut from the whole volume (drawn from `Viewport.volumeLayers`). A hail map is computed from the
+    /// whole volume too, but on the CPU and drawn as a product grid: no sweep set, no volume layer.
+    public var isVolumeView: Bool { self != .ppi && self != .hail }
 
     /// Column products computed from reflectivity whatever the viewport's quantity.
-    public var needsReflectivity: Bool { self == .echoTop || self == .vil }
+    public var needsReflectivity: Bool { self == .echoTop || self == .vil || self == .hail }
 
     public var title: String {
         switch self {
@@ -100,6 +104,7 @@ public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
         case .echoTop: "Echo top"
         case .vil: "VIL"
         case .volume3D: "3D"
+        case .hail: "Hail map (POH, MESH)"
         }
     }
 }
@@ -373,6 +378,33 @@ public struct VILParameters: Hashable, Sendable {
     public init(cap: Double = 56, selection: SweepSelection = .all) {
         self.cap = cap
         self.selection = selection
+    }
+}
+
+/// A hail product of the column products, mapped on a 1 km ground grid.
+public enum HailProduct: String, Hashable, Sendable, CaseIterable {
+    /// Probability of hail, % (Waldvogel et al. 1979; Holleman 2001): needs a freezing level.
+    case poh
+    /// Maximum expected hail size, mm (Witt et al. 1998): needs the 0 and −20 °C heights.
+    case mesh
+
+    public var title: String {
+        switch self {
+        case .poh: "POH"
+        case .mesh: "MESH"
+        }
+    }
+
+    /// POH → MESH → nil (back to what the view showed).
+    public var next: HailProduct? { self == .poh ? .mesh : nil }
+}
+
+/// A hail map: POH or MESH per 1 km column, dimmed where the beams leave the value open (its reliability < 0.5).
+public struct HailParameters: Hashable, Sendable {
+    public var product: HailProduct
+
+    public init(product: HailProduct = .poh) {
+        self.product = product
     }
 }
 

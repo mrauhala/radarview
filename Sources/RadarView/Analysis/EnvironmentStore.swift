@@ -272,6 +272,11 @@ struct EnvironmentCase {
     var generation = 0
     /// Parts fetched without asking under "ask": the cheap model source and FMI soundings; a costly part waits.
     var startedAt: Date?
+    /// When the last progress arrived (a stalled or retried request shows as no news for a while).
+    var progressAt: Date?
+    /// The span grew while this fetch ran (more volumes loaded): fetched when it ends. Restarting the fetch on every
+    /// volume of a load kept it at its first step ("metadata 0/1") until the load ended.
+    var grownTo: EnvironmentRequest?
 
     /// "ERA5 0.25°" or the planned source.
     var sourceLabel: String { data?.label ?? plan?.sourceName ?? "—" }
@@ -321,6 +326,12 @@ final class EnvironmentStore {
                 cases[request.site]?.request = request
                 return
             }
+            // A fetch of the same case is running: it finishes (what it downloads stays in the cache), then the
+            // grown span is fetched, which reads only the hours not cached yet.
+            if existing.status == .fetching, Self.sameSettings(existing.request, request) {
+                cases[request.site]?.grownTo = request
+                return
+            }
         }
         cases[request.site]?.task?.cancel()
         var c = EnvironmentCase(request: request)
@@ -361,6 +372,7 @@ final class EnvironmentStore {
     func cancel(site: String) {
         cases[site]?.task?.cancel()
         cases[site]?.task = nil
+        cases[site]?.grownTo = nil
         if cases[site]?.status == .fetching || cases[site]?.status == .planning {
             let hasData = cases[site]?.data != nil
             cases[site]?.status = hasData ? .ready : .notFetched
@@ -392,7 +404,12 @@ final class EnvironmentStore {
     }
 
     nonisolated static func sameCase(_ a: EnvironmentRequest, _ b: EnvironmentRequest) -> Bool {
-        a.site == b.site && a.times == b.times && a.sourceID == b.sourceID && a.preferences.sources == b.preferences.sources
+        a.times == b.times && sameSettings(a, b)
+    }
+
+    /// The same radar, sources and sounding settings (the span may differ).
+    nonisolated static func sameSettings(_ a: EnvironmentRequest, _ b: EnvironmentRequest) -> Bool {
+        a.site == b.site && a.sourceID == b.sourceID && a.preferences.sources == b.preferences.sources
             && a.preferences.soundings == b.preferences.soundings && a.preferences.soundingRadiusKm == b.preferences.soundingRadiusKm
             && a.preferences.soundingWindowHours == b.preferences.soundingWindowHours
     }
@@ -466,6 +483,7 @@ final class EnvironmentStore {
         cases[site]?.status = .fetching
         cases[site]?.progress = nil
         cases[site]?.startedAt = Date()
+        cases[site]?.progressAt = nil
         fetchCount += 1
         let fetcher = fetcher
         let request = plan.request
@@ -476,6 +494,7 @@ final class EnvironmentStore {
             Task { @MainActor in
                 guard let self, self.cases[site]?.request == request, self.cases[site]?.status == .fetching else { return }
                 self.cases[site]?.progress = p
+                self.cases[site]?.progressAt = Date()
                 self.onChange?(site, false)
             }
         }
@@ -521,10 +540,15 @@ final class EnvironmentStore {
             cases[site]?.status = .awaitingConsent
         }
         onChange?(site, true)
+        if let grown = cases[site]?.grownTo {
+            cases[site]?.grownTo = nil
+            refresh(grown)
+        }
     }
 
     private func failed(_ site: String, _ error: any Error, request: EnvironmentRequest) {
         cases[site]?.task = nil
+        cases[site]?.grownTo = nil
         cases[site]?.progress = nil
         cases[site]?.status = .failed(Self.describe(error))
         onChange?(site, false)

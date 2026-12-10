@@ -114,6 +114,11 @@ extension Renderer {
                                         antennaHeight: volume.site.height, elevation: 0,
                                         maxRange: volume.sweeps.map(\.maxRange).max() ?? 250_000,
                                         spacing: RangeRingGeometry.spacing(forViewExtent: extent), showsHeight: false)
+        } else if let grid = viewport.productGrids.last?.grid {
+            // A product map (hail): ground range from the radar, out to the grid's edge.
+            key = RangeRingGeometry.Key(latitude: grid.site.latitude, longitude: grid.site.longitude, antennaHeight: 0, elevation: 0,
+                                        maxRange: Double(max(grid.nx, grid.ny)) * grid.spacing / 2,
+                                        spacing: RangeRingGeometry.spacing(forViewExtent: extent), showsHeight: false)
         } else {
             return nil
         }
@@ -172,10 +177,11 @@ extension Renderer {
     }
 
     /// Place names keep clear of everything else drawn on the map: the title strip, the colour bar, the lightning
-    /// legend, range-ring labels, annotation markers and labels, and `avoiding` (pixels): the credit lines of an
-    /// exported image.
+    /// legend, range-ring labels, annotation markers, the annotation labels and readout panels of `labels` (where
+    /// `annotationLabelLayout` puts them: a name under a readout panel would read through it), and `avoiding`
+    /// (pixels): the credit lines of an exported image.
     func encodeMarkersAndLabels(_ viewport: Viewport, clip: CGRect, theme: Theme, encoder: MTLRenderCommandEncoder,
-                                arena: FrameArena, avoiding credit: SIMD4<Float>? = nil) {
+                                arena: FrameArena, avoiding credit: SIMD4<Float>? = nil, labels: [AnnotationLabelPlacement] = []) {
         let camera = viewport.camera
         let centre = viewport.centrePixel
         let frame = LocalFrame(origin: camera.centre)
@@ -214,7 +220,8 @@ extension Renderer {
         }
 
         // The map's own marks first (an observer point and its label, cell and caliper labels): place names give way.
-        reserveAnnotationLabels(viewport, scale: s, clip: clip)
+        reserveAnnotationMarkers(viewport, scale: s)
+        for placement in labels { placeScratch.append(placement.box) }
 
         // Place names: most important first, skip any that would overlap an accepted label or the colour bar.
         if viewport.overlays.placeLabels, let basemap {
@@ -258,6 +265,17 @@ extension Renderer {
             var volumes = viewport.layers.map(\.volume.volume) + viewport.volumeLayers.map(\.volume.volume)
             if let composite = viewport.composite { volumes += composite.members.map(\.volume.volume) }
             var labelled = Set<String>()
+            // A product map (hail) carries its radar's position, not its volume.
+            let gridSites = volumes.isEmpty ? viewport.productGrids.map(\.grid.site) : []
+            for site in gridSites {
+                guard let p = pixel(Sphere.unitVector(site)) else { continue }
+                let c = SIMD2(p.x.rounded(), p.y.rounded())
+                let outer = (4 * s).rounded(), inner = (2.5 * s).rounded()
+                rects.append(RectInstance(rect: SIMD4(c.x - outer, c.y - outer, c.x + outer, c.y + outer),
+                                          color: RGBA8(0, 0, 0, 220).floats))
+                rects.append(RectInstance(rect: SIMD4(c.x - inner, c.y - inner, c.x + inner, c.y + inner),
+                                          color: RGBA8(255, 255, 255).floats))
+            }
             for volume in volumes {
                 let site = volume.site
                 guard let p = pixel(Sphere.unitVector(GeoPoint(latitude: site.latitude, longitude: site.longitude))) else { continue }
@@ -280,62 +298,16 @@ extension Renderer {
         drawGlyphs(glyphs, atlas: labelAtlas, encoder: encoder, arena: arena)
     }
 
-    /// Adds to `placeScratch` the boxes where the viewport's annotation markers, labels and readout panels will be
-    /// drawn, so place names keep clear of them. The labels go where `encodeAnnotationLabels` puts them (beside their
-    /// point, kept inside the map and left of the colour bar; plain labels first, then each readout panel clear of the
-    /// earlier ones): the same steps, repeated here because names are placed before the labels are drawn over them.
-    /// Long marker lists (cell tracks) are left out: they are paths, not points to name.
-    private func reserveAnnotationLabels(_ viewport: Viewport, scale s: Float, clip: CGRect) {
+    /// Adds to `placeScratch` the boxes of the viewport's annotation markers, so place names keep clear of them. Long
+    /// marker lists (cell tracks) are left out: they are paths, not points to name.
+    private func reserveAnnotationMarkers(_ viewport: Viewport, scale s: Float) {
         let camera = viewport.camera, centre = viewport.centrePixel
-        func pixel(_ p: GeoPoint) -> SIMD2<Float> {
-            let q = camera.pixel(for: p, centrePixel: centre)
-            return SIMD2(Float(q.x).rounded(), Float(q.y).rounded())
-        }
         for a in viewport.annotations where a.markers.count <= 2 {
             for m in a.markers {
-                let c = pixel(m), h = Float(a.markerSize) * s + 2 * s
+                let q = camera.pixel(for: m, centrePixel: centre)
+                let c = SIMD2(Float(q.x).rounded(), Float(q.y).rounded()), h = Float(a.markerSize) * s + 2 * s
                 placeScratch.append(SIMD4(c.x - h, c.y - h, c.x + h, c.y + h))
             }
-        }
-        let labelled = viewport.annotations.filter { !$0.label.isEmpty && ($0.labelPoint != nil || !$0.labelCandidates.isEmpty) }
-        let bounds = SIMD4(Float(viewport.rect.minX), Float(viewport.rect.minY), Float(viewport.rect.maxX), Float(viewport.rect.maxY))
-        let colorBar = colorBarPanel(viewport, clip: clip)
-        var panels: [SIMD4<Float>] = []
-        for a in labelled.filter({ !$0.labelPanel }) + labelled.filter(\.labelPanel) {
-            guard let at = Self.labelAnchor(a, viewport, scale: s) else { continue }
-            let runs = a.label.map { textCache.run($0, atlas: labelAtlas) }
-            let lineHeight = ((runs.first.map { $0.ascent + $0.descent } ?? 10) + 3 * s).rounded()
-            let width = runs.map(\.width).max() ?? 0
-            let height = Float(runs.count) * lineHeight
-            let c = pixel(at)
-            guard c.x >= bounds.x, c.x <= bounds.z, c.y >= bounds.y, c.y <= bounds.w else { continue }
-            let gap = (a.labelPanel ? 14 : 8) * s
-            let pad = (4 * s).rounded()
-            let top = bounds.y + Float(titleStripPoints) * s + 4 * s
-            func place(above: Bool, left: Bool, y wanted: Float? = nil) -> SIMD2<Float> {
-                var y = wanted ?? (above ? c.y - gap - height : c.y + gap)
-                y = min(max(y, top), bounds.w - height - 4 * s)
-                var right = bounds.z - 8 * s
-                if let bar = colorBar, y < bar.w, y + height > bar.y { right = min(right, bar.x - 8 * s) }
-                var x = left ? c.x - 8 * s - width : c.x + 8 * s
-                if !left, x + width > right { x = c.x - 8 * s - width }
-                x = min(max(x, bounds.x + 4 * s), right - width)
-                return SIMD2(x, y)
-            }
-            func box(_ p: SIMD2<Float>) -> SIMD4<Float> { SIMD4(p.x - pad, p.y - pad, p.x + width + pad, p.y + height + pad) }
-            var origin = place(above: a.labelAbove, left: false)
-            if a.labelPanel, panels.contains(where: { Self.overlaps($0, box(origin)) }) {
-                let options = [place(above: !a.labelAbove, left: false), place(above: a.labelAbove, left: true),
-                               place(above: !a.labelAbove, left: true)]
-                if let free = options.first(where: { o in !panels.contains { Self.overlaps($0, box(o)) } }) {
-                    origin = free
-                } else {
-                    let below = panels.filter { Self.overlaps($0, box(origin)) }.map(\.w).max() ?? origin.y
-                    origin = place(above: false, left: false, y: below + 2 * pad)
-                }
-            }
-            if a.labelPanel { panels.append(box(origin)) }
-            placeScratch.append(box(origin))
         }
     }
 

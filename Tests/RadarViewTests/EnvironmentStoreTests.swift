@@ -137,6 +137,47 @@ struct EnvironmentStoreTests {
         #expect(a.cases["fikuo"]?.status == .ready && always.fetches.withLock { $0 }.count == 1)
     }
 
+    final class Gate: Sendable {
+        let open = Mutex(false)
+        let started = Mutex(0)
+        let finished = Mutex(0)
+    }
+
+    /// More volumes loaded while the environment is fetched (an open_event load) do not restart the fetch: it
+    /// finishes, then the grown span is checked (covered here, so no second fetch). Before, every loaded volume
+    /// cancelled and restarted it, and it sat at its first step ("metadata 0/1") for the whole load.
+    @Test func aGrowingSpanDoesNotRestartARunningFetch() async throws {
+        let gate = Gate()
+        var p = EnvironmentPreferences()
+        p.policy = .always
+        let store = EnvironmentStore(preferences: p)
+        store.planner = { Self.plan($0, cheap: true) }
+        store.fetcher = { plan, soundings, progress in
+            gate.started.withLock { $0 += 1 }
+            while !gate.open.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+            gate.finished.withLock { $0 += 1 }
+            var d = Self.data(plan, soundings: soundings)
+            d.hourly = [Self.profile(at: Self.t0), Self.profile(at: Self.t0.addingTimeInterval(3600))].compactMap { $0 }
+            return d
+        }
+        // Generous: beside the full parallel suite the main actor can be busy for many seconds.
+        func until(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(90)
+            while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        }
+        store.refresh(Self.request(policy: .always))
+        try await until { gate.started.withLock { $0 } == 1 && store.cases["fikuo"]?.status == .fetching }
+        try #require(store.cases["fikuo"]?.status == .fetching)
+        for k in 1...5 {
+            store.refresh(Self.request(times: (0...k).map { Self.t0.addingTimeInterval(Double($0) * 300) }, policy: .always))
+        }
+        #expect(store.cases["fikuo"]?.status == .fetching)
+        gate.open.withLock { $0 = true }
+        try await until { store.cases["fikuo"]?.status == .ready }
+        #expect(gate.started.withLock { $0 } == 1 && gate.finished.withLock { $0 } == 1, "one fetch, not restarted")
+        #expect(store.cases["fikuo"]?.request.times.count == 6, "the grown span, covered by the data")
+    }
+
     @Test func aFailedFetchSaysOfflineAndKeepsTheUsersValue() {
         let store = EnvironmentStore(preferences: EnvironmentPreferences())
         store.synchronous = true

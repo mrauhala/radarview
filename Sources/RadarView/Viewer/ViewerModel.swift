@@ -52,11 +52,15 @@ struct ViewportDerived {
     var dataTime: Date?
     /// The velocity colour range in effect ("colours ±16 m/s (adaptive)"), kept in the shorter title forms too.
     var colourNote: String?
+    /// Shorter forms of `colourNote` for narrower strips, longest first (a hail map's levels without their sources).
+    var colourNoteShort: [String] = []
     /// Low-confidence gates are dimmed in this view (dimming on, a velocity-family quantity, its VCONF present):
     /// the legend note "conf < 50 % dimmed", kept in the shorter title forms and reported with exported images.
     var lowConfidenceDimmed = false
     /// The composite drawn (multi-radar viewports).
     var composite: CompositeLayer?
+    /// A hail map's grid (`HailMapStore`), drawn over the map.
+    var productGrids: [ProductGridLayer] = []
 }
 
 /// The state of one viewer window: loaded volumes, the viewports and what each shows, links, the shared
@@ -167,6 +171,8 @@ final class ViewerModel {
     /// Model profiles and soundings per radar (see ViewerModel+Environment). Without persisted settings (offscreen
     /// renders, tests, headless MCP) nothing is fetched until asked.
     let environment: EnvironmentStore
+    /// The POH and MESH maps of the loaded volumes (see ViewerModel+Hail).
+    let hailMaps = HailMapStore()
 
     init(context: RenderContext, persists: Bool = true) {
         self.context = context
@@ -184,6 +190,7 @@ final class ViewerModel {
         }
         analysis.onVolume = { [weak self] key, gpu in self?.installAnalysed(key, gpu: gpu) }
         analysis.onCells = { [weak self] in self?.cellsChanged() }
+        hailMaps.onFrame = { [weak self] key in self?.hailMapArrived(key) }
         analysis.preferSoundingFreezingLevel = environment.preferences.preferSounding
         environment.onChange = { [weak self] site, changed in self?.environmentChanged(site: site, dataChanged: changed) }
         // The age badges count in 10 s steps under 5 minutes.

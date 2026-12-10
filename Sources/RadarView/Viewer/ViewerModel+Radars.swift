@@ -384,6 +384,8 @@ extension ViewerModel {
             guard let h = cursor.height else { return ("—", "3D composite · no height at the cursor", false) }
             result = reference.point(at: cursor.point, altitude: h, mode: p.sampling)
             what = "3D " + Presentation.altitude(h)
+        case .hail:
+            return ("—", "a hail map shows one radar", false)
         }
         let quantity = layer.quantity ?? Quantity("DBZH")
         func valueText(_ state: VolumeSampleState, _ v: Double?) -> String {

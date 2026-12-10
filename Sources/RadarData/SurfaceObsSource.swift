@@ -83,6 +83,27 @@ public struct SurfaceObsSeries: Sendable, Hashable, Codable {
         return zip(times, column).compactMap { time, value in value.map { (time, $0) } }
     }
 
+    /// Precipitation over `interval` (mm) from the 10-minute mean intensities (mm/h) at whole 10 minutes: each covers
+    /// the 10 minutes ending at its time, so those with `start ≤ t − 10 min` and `t ≤ end` add intensity / 6. `missing`
+    /// counts the 10-minute steps of that span without a value (the total is then a lower bound). Nil without the
+    /// parameter or without a whole 10-minute step in the interval.
+    public func precipitationTotal(during interval: DateInterval) -> (millimetres: Double, steps: Int, missing: Int)? {
+        guard let column = values[.precipitationIntensity] else { return nil }
+        let step = 600.0
+        let first = ((interval.start.timeIntervalSince1970 + step) / step).rounded(.up) * step
+        let last = (interval.end.timeIntervalSince1970 / step).rounded(.down) * step
+        guard last >= first else { return nil }
+        let expected = Int(((last - first) / step).rounded()) + 1
+        var total = 0.0, found = 0
+        for (t, v) in zip(times, column) {
+            let x = t.timeIntervalSince1970
+            guard x >= first, x <= last, x.truncatingRemainder(dividingBy: step) == 0, let v else { continue }
+            total += max(0, v) / 6
+            found += 1
+        }
+        return (total, expected, max(0, expected - found))
+    }
+
     /// The largest value and the **first** time it occurs; nil when there is no value.
     public func maximum(_ parameter: SurfaceObsParameter) -> (time: Date, value: Double)? {
         var best: (time: Date, value: Double)?

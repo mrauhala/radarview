@@ -55,8 +55,9 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         layer?.backgroundColor = AnalysisCharts.background
         header.font = .systemFont(ofSize: 11, weight: .semibold)
         header.textColor = .labelColor
-        // The title runs to the freezing level and the −20 °C height: two lines rather than clipped at the panel's edge.
-        header.maximumNumberOfLines = 2
+        // The title, then the freezing level and the −20 °C height on lines of their own, wrapped rather than clipped
+        // at the panel's edge.
+        header.maximumNumberOfLines = 6
         header.lineBreakMode = .byWordWrapping
         header.cell?.truncatesLastVisibleLine = true
         header.preferredMaxLayoutWidth = AnalysisPanelStack.width - 16
@@ -116,9 +117,15 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     static let headerFont = NSFont.systemFont(ofSize: 9)
     static let cellFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
 
-    func update(rows newRows: [CellRow], selected: Int?, trend: CellTrend?, title: String) {
-        header.stringValue = title
-        header.toolTip = title
+    /// `title`: what the table lists (bold); `levels`: the freezing level POH and HHI use and the −20 °C height MESH
+    /// uses, on the lines under it.
+    func update(rows newRows: [CellRow], selected: Int?, trend: CellTrend?, title: String, levels: String) {
+        let text = NSMutableAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                                                                         .foregroundColor: NSColor.labelColor])
+        text.append(NSAttributedString(string: "\n" + levels, attributes: [.font: NSFont.systemFont(ofSize: 10.5),
+                                                                           .foregroundColor: NSColor.secondaryLabelColor]))
+        if header.attributedStringValue != text { header.attributedStringValue = text }
+        header.toolTip = title + "\n" + levels
         if newRows != rows {
             rows = newRows
             table.reloadData()
@@ -214,6 +221,7 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 final class TextPanel: NSView {
     private let scroll = NSScrollView()
     private let text = NSTextView()
+    private var shown: [PanelLine] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -243,9 +251,23 @@ final class TextPanel: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(_ lines: [String]) {
-        let value = lines.joined(separator: "\n")
-        if text.string != value { text.string = value }
+    /// Shows `lines` (wrapped by the text view): the title and headings bold, details dim.
+    func update(_ lines: [PanelLine]) {
+        guard lines != shown else { return }
+        shown = lines
+        let regular = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let bold = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .semibold)
+        // A wrapped line's continuation is indented, so the rows stay apart.
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.headIndent = 24
+        let value = NSMutableAttributedString()
+        for (n, line) in lines.enumerated() {
+            let color: NSColor = line.style == .detail ? .secondaryLabelColor : .labelColor
+            let font = line.style.isBold ? bold : regular
+            value.append(NSAttributedString(string: line.text + (n < lines.count - 1 ? "\n" : ""),
+                                            attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]))
+        }
+        text.textStorage?.setAttributedString(value)
     }
 }
 
@@ -269,6 +291,12 @@ final class AnalysisPanelStack: NSStackView {
         for v in [cells, vad, qvp, dealias, environment] as [NSView] {
             v.isHidden = true
             addArrangedSubview(v)
+            // Each panel as wide as the stack: a vertical stack centres its views at their own widths, so a panel
+            // whose header wraps short of the edge was narrower, off centre, and the cell table's Motion column went
+            // under its scroll bar. Below required: the stack is 0 wide while every panel is hidden.
+            let width = v.widthAnchor.constraint(equalTo: widthAnchor)
+            width.priority = NSLayoutConstraint.Priority(999)
+            width.isActive = true
         }
     }
 
@@ -289,9 +317,7 @@ final class AnalysisPanelStack: NSStackView {
         dealias.isHidden = !s.dealiasPanel
         if s.dealiasPanel {
             let key = model.viewports[safe: model.focused]?.volumeKey ?? model.current?.key
-            dealias.update(model.dealiasDetails(key) + ["", "Freezing level for POH: " + model.freezingLevelTitle(key),
-                                                        "POH and VILD from the " + ColumnProducts.hailEchoTopReferenceShort
-                                                        + "; ET45 is the beam top"])
+            dealias.update(model.dealiasPanelLines(key))
         }
         if s.cellPanel {
             let rows = model.cellRows()
@@ -304,18 +330,8 @@ final class AnalysisPanelStack: NSStackView {
                 title += " · segmenting…"
             }
             if s.followCell { title += " · following" }
-            title += " · 0 °C " + model.freezingLevelTitle()
-            if let v = model.current?.volume, FMIHailIndex.applies(siteID: v.site.id), let h0 = model.analysis.freezingLevel(model.current?.key),
-               FMIHailIndex.freezingLevelCaveat(h0) != nil {
-                let offset = FMIHailIndex.thiOffset(freezingLevel: h0)
-                title += (h0 >= FMIHailIndex.warmFreezingLevel ? " · warm: POH/HHI overestimated hail at such 0 °C in Finland"
-                    : " · cold: POH/HHI underestimated hail at such 0 °C in Finland")
-                    + (offset == 0 ? "" : String(format: " (THI = HHI %+.0f)", offset))
-            }
-            if let m20 = model.analysis.minus20(model.current?.key) {
-                title += String(format: " · −20 °C for MESH %.2f km MSL", m20.candidate.height / 1000) + (m20.field != nil ? " (per column)" : "")
-            }
-            cells.update(rows: rows, selected: s.selectedTrack, trend: model.selectedTrend(), title: title)
+            cells.update(rows: rows, selected: s.selectedTrack, trend: model.selectedTrend(), title: title,
+                         levels: model.cellPanelLevels())
         }
         if s.vadPanel {
             let series = model.vadSeries()

@@ -88,4 +88,5 @@ against single gates.
 - The **4D cursor**: a small square where it is pinned.
 - **Localizer lines**: section lines and 3D regions from other viewports.
 - **Cell outlines and tracks** (⇧C) and **calipers** (⇧R): chapter 6.
-- **Spokes** every 30° from the radar: command line only (`--spokes`).
+- **Spokes** every 30° from the radar, on plan views: **View ▸ Azimuth Spokes** (no keyboard shortcut), or
+  `--spokes` on the command line.

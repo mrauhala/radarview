@@ -12,7 +12,7 @@ import RadarRender
 extension MCPToolbox {
     static let contentNames: [(name: String, kind: ViewportContentKind)] = [
         ("ppi", .ppi), ("section", .verticalSection), ("cappi", .cappi), ("max", .max), ("echo_top", .echoTop), ("vil", .vil),
-        ("3d", .volume3D),
+        ("3d", .volume3D), ("poh", .hail), ("mesh", .hail),
     ]
     static let layoutNames = ViewportLayout.allCases.map(\.rawValue)
     static let presetNames = ["cores", "shell", "hail", "winter", "faint", "columns", "zdr", "lowrho"]
@@ -21,6 +21,12 @@ extension MCPToolbox {
 
     static func contentName(_ kind: ViewportContentKind) -> String {
         contentNames.first { $0.kind == kind }?.name ?? kind.rawValue
+    }
+
+    /// A hail map is named by its product ("poh", "mesh").
+    static func contentName(_ content: ViewportContent) -> String {
+        if case .hail(let p) = content { return p.product.rawValue }
+        return contentName(content.kind)
     }
 
     /// The JSON Schema of the view document.
@@ -225,7 +231,7 @@ extension MCPToolbox {
         for i in model.viewports.indices {
             let state = model.viewports[i]
             var o: [String: JSONValue] = [
-                "index": .int(i), "content": .string(Self.contentName(state.content.kind)),
+                "index": .int(i), "content": .string(Self.contentName(state.content)),
                 "quantity": .string(state.quantity?.name),
                 "radar": .string(model.radarID(i)), "composite": .bool(state.composite),
             ]
@@ -274,7 +280,7 @@ extension MCPToolbox {
                 v["full_coverage"] = .bool(p.region == nil)
                 if let f = p.floor { v["floor"] = .rounded(f, 1) }
                 o["volume3d"] = .object(v)
-            case .ppi:
+            case .ppi, .hail:
                 break
             }
             if let range = colourRangeJSON(i) { o["colour_range"] = range }
@@ -564,6 +570,11 @@ extension MCPToolbox {
     /// The colour range viewport `i` uses, and where it comes from.
     func colourRangeJSON(_ i: Int) -> JSONValue? {
         guard let d = model.derived[safe: i], let scale = d.scale, let quantity = model.viewports[safe: i]?.quantity else { return nil }
+        if case .hail(let p) = model.viewports[i].content {
+            // A hail map's scale is its own (% or mm), not the reflectivity's.
+            return ["min": .rounded(scale.range.lowerBound, 2), "max": .rounded(scale.range.upperBound, 2), "units": .string(scale.units),
+                    "source": "fixed", "group": .string(p.product.rawValue)]
+        }
         let source: String
         if model.rangeOverrides[ScaleGroup(quantity)] != nil {
             source = "set"
@@ -595,7 +606,8 @@ extension MCPToolbox {
                   let lo = r["min"]?.doubleValue, let hi = r["max"]?.doubleValue else { return nil }
             let letter = ["A", "B", "C", "D"][safe: i] ?? "\(i)"
             let fmt = abs(hi - lo) < 10 ? "%.1f" : "%.0f"
-            return "\(letter) \(q.name) " + String(format: fmt, lo) + "…" + String(format: fmt, hi) + " " + (r["units"]?.stringValue ?? "")
+            let name = if case .hail(let p) = model.viewports[i].content { p.product.title } else { q.name }
+            return "\(letter) \(name) " + String(format: fmt, lo) + "…" + String(format: fmt, hi) + " " + (r["units"]?.stringValue ?? "")
                 + " (" + (r["source"]?.stringValue ?? "") + ")"
         }
     }
@@ -606,7 +618,9 @@ extension MCPToolbox {
         guard model.viewports.indices.contains(i) else {
             throw ToolFailure("Viewport \(i) does not exist; the layout has \(model.viewports.count) (set protocol or layout first).")
         }
-        if let name = item["content"]?.stringValue, let kind = Self.contentNames.first(where: { $0.name == name })?.kind {
+        if let name = item["content"]?.stringValue, let product = HailProduct(rawValue: name) {
+            model.showHailMap(product, viewport: i)
+        } else if let name = item["content"]?.stringValue, let kind = Self.contentNames.first(where: { $0.name == name })?.kind {
             model.showContent(kind, viewport: i)
         }
         if let id = item["radar"]?.stringValue {
@@ -889,8 +903,10 @@ enum MCPCommandTable {
         simple("section_top_lower", .sectionTopLower), simple("section_top_higher", .sectionTopHigher),
         simple("auto_height", .autoHeight), simple("toggle_pseudo_fill", .togglePseudoFill), simple("cycle_sweep_set", .cycleSweepSet),
         word("sweep_set", ["all": .sweepSet(.all), "low_prf": .sweepSet(.coarseGates), "doppler": .sweepSet(.fineGates)]),
-        simple("echo_top", .echoTop), simple("vil", .vil),
-        word("show_content", Dictionary(uniqueKeysWithValues: MCPToolbox.contentNames.map { ($0.name, ViewerCommand.showContent($0.kind)) })),
+        simple("echo_top", .echoTop), simple("vil", .vil), simple("hail_map", .hailMap),
+        word("show_content", Dictionary(uniqueKeysWithValues: MCPToolbox.contentNames.map {
+            ($0.name, HailProduct(rawValue: $0.name).map { ViewerCommand.hailProduct($0) } ?? .showContent($0.kind))
+        })),
         simple("sections_follow_cursor", .sectionsFollowCursor), simple("toggle_side_panels", .toggleSidePanels),
         number("max_layer", 1...4) { .maxLayer($0) },
         word("max_operator", ["max": .maxOperator(.max), "mean": .maxOperator(.mean), "min": .maxOperator(.min)]),
@@ -961,6 +977,8 @@ enum MCPCommandTable {
         case .sweepSet(let selection): model.setSweepSet(selection, viewport: f)
         case .echoTop: model.toggleProduct(.echoTop)
         case .vil: model.toggleProduct(.vil)
+        case .hailMap: model.cycleHailMap()
+        case .hailProduct(let product): model.showHailMap(product, viewport: f)   // show_content poh|mesh
         case .showContent(let kind): model.showContent(kind, viewport: f)
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()
         case .toggleSidePanels: model.toggleSidePanels()

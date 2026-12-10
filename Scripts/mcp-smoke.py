@@ -296,7 +296,12 @@ def main():
         only1455 = client.call("find_couplets", {"lat": at1455["lat"], "lon": at1455["lon"], "radius_km": 30, "min_vrot_ms": 5,
                                                  "start": "2009-06-28T14:55Z", "end": "2009-06-28T14:55Z", "max_results": 30,
                                                  "group_by": "none"})[0]
-        near = [c for c in ((only1455 or {}).get("structuredContent") or {}).get("couplets", [])
+        window = (only1455 or {}).get("structuredContent") or {}
+        check((window.get("continuity_volumes_outside_window") or 0) >= 1
+              and all((c.get("other_volumes_loaded_15min") or 0) >= 1 for c in window.get("couplets", [])),
+              f"a one-volume window checks continuity against the loaded volumes around it "
+              f"({window.get('continuity_volumes_outside_window')} outside the window)")
+        near = [c for c in window.get("couplets", [])
                 if c["time"][11:16] == "14:55" and c["elevation_deg"] < 1]
         # Prefer the 500 m sweep: the 125 m dual-PRF 0.3° sweeps are noisy (flagged low).
         coarse = [c for c in near if c["gate_length_m"] >= 250]

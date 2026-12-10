@@ -43,6 +43,7 @@ extension MCPToolbox {
                     "first_echo_dbz": Schema.number("Reflectivity that counts as echo for first_echo_aloft", minimum: 5, maximum: 60, default: 30),
                     "image": Schema.boolean("Also render a time–height image", default: false),
                     "filename": Schema.string("Image file name in the output folder", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", maxLength: 100),
+                    "detail": Schema.string("full adds per-sweep gate positions", enum: ["summary", "table", "full"], default: "table"),
                  ], required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.columnHistory(args, ctx)
@@ -267,8 +268,11 @@ extension MCPToolbox {
             ["bottom_km": .rounded($0.bottom / 1000, 2), "top_km": .rounded($0.top / 1000, 2), "gates": .int($0.gates),
              "azimuth_span_deg": .rounded($0.azimuthSpan, 0), "reason": .string($0.reason)]
         }
+        let smallest = Self.smallestVVPRadius(result, radius: radius, minimumSpan: options.minimumAzimuthSpan,
+                                              beamWidth: volume.beamWidthH ?? volume.beamWidthV ?? 1)
         let object: JSONValue = [
             "radar": .string(loaded.siteID), "time": Self.iso(loaded.time), "centre": point.json, "radius_km": .rounded(radius / 1000, 1),
+            "smallest_radius_km": smallest.map { .rounded($0 / 1000, 1) } ?? .null,
             "range_from_radar_km": .rounded(result.groundRange / 1000, 1), "azimuth_from_radar_deg": .rounded(result.azimuth, 0),
             "velocity_quantities": .array(result.velocityQuantities.map { .string($0.name) }),
             "layers": .array(layers), "rejected_layers": .array(rejected), "notes": .array(result.notes.map { .string($0) }),
@@ -286,7 +290,13 @@ extension MCPToolbox {
                              loaded.siteID, ISOTime.string(loaded.time))
         if result.layers.isEmpty {
             summary += "no layer could be fitted" + (result.rejected.first.map { " (e.g. \($0.reason))" } ?? "") + "."
-        } else {
+        }
+        if let smallest {
+            summary += String(format: " At %.0f km from the radar a %.0f° azimuth span needs radius_km ≥ %.1f (smallest_radius_km)%@.",
+                              result.groundRange / 1000, options.minimumAzimuthSpan, smallest / 1000,
+                              smallest <= radius ? "; here echo does not fill the circle, so a larger radius may not help" : "")
+        }
+        if !result.layers.isEmpty {
             summary += result.layers.prefix(8).map { l in
                 String(format: "%.1f km %03.0f°/%.0f m/s", l.height / 1000, l.wind.directionFrom, l.wind.speed)
                     + (l.divergence.map { String(format: " div %+.1f", $0 * 1e4) } ?? "")
@@ -295,18 +305,32 @@ extension MCPToolbox {
         return .data(summary, object)
     }
 
+    /// The smallest circle radius (m, up in 0.5 km steps) whose gates would span `minimumSpan` degrees as seen from the
+    /// radar, when layers failed for a narrow span: the larger of the filled circle's need at this range
+    /// (R·sin((span + beam width)/2): gate centres stop half a ray inside the edge) and the radius scaled by the widest
+    /// span the rejected layers reached (echo that fills only part of the circle). Nil when no layer failed for it.
+    nonisolated static func smallestVVPRadius(_ result: LocalVVP.Result, radius: Double, minimumSpan: Double, beamWidth: Double) -> Double? {
+        let narrow = result.rejected.filter { $0.azimuthSpan > 0 && $0.azimuthSpan < minimumSpan }
+        guard !narrow.isEmpty, result.groundRange > 0 else { return nil }
+        let filled = result.groundRange * sin((minimumSpan + beamWidth) / 2 * .pi / 180)
+        let widest = narrow.map(\.azimuthSpan).max() ?? minimumSpan
+        let scaled = radius * sin(minimumSpan / 2 * .pi / 180) / sin(max(1, widest) / 2 * .pi / 180)
+        return min(100_000, (max(filled, scaled) / 500).rounded(.up) * 500)
+    }
+
     // MARK: column_history
 
     func columnHistory(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
-        try await waitForLoad(.all, context: context)
         guard let point = args.point() else { throw ToolFailure("lat and lon are required.") }
-        let radar = try radar(args.string("radar"))
         let start = try parseTime(args.string("start"), name: "start")
         let end = try parseTime(args.string("end"), name: "end", relativeTo: start)
+        try await waitForLoad(.range(start, end), context: context)
+        let radar = try radar(args.string("radar"))
         let list = volumes(of: radar).filter { v in (start.map { v.time >= $0.addingTimeInterval(-60) } ?? true)
             && (end.map { v.time <= $0.addingTimeInterval(60) } ?? true) }
         guard !list.isEmpty else { throw ToolFailure("No volume of \(radar) in that range (loaded: \(timeSpan(volumes(of: radar)))).") }
         let radius = (args.double("radius_km") ?? 3) * 1000
+        let detail = args.string("detail") ?? "table"
         var options = ColumnHistory.Options()
         options.quantity = Quantity((args.string("quantity") ?? "DBZH").uppercased())
         options.statistic = ColumnHistory.Statistic(rawValue: args.string("stat") ?? "max") ?? .max
@@ -315,7 +339,7 @@ extension MCPToolbox {
         let dim = model.lowConfidenceDim(options.quantity)
         options.confidence = dim.map { ($0.quantity, $0.below) }
         if [Quantity.dealiasedVelocity, .velocityFoldNumber, .dealiasingConfidence].contains(options.quantity) {
-            try await waitForAnalysis(list.map(\.key), context: context, timeout: 900)
+            try await waitForAnalysis(list.map(\.key), context: context, releasingGate: true)
         }
         let inputs = list.compactMap { v in model.volumes.first { $0.key == v.key } }.map { (time: $0.time, volume: $0.volume) }
         await context.progress(0, of: 1, "Sampling \(inputs.count) volumes")
@@ -440,8 +464,10 @@ extension MCPToolbox {
                                 + "An offset moves gates sideways by range × offset (0.5 km for 0.44° at 70 km), so echo near the "
                                 + "circle's edge can fall in or out with the convention: see edge_sensitive."),
             ],
+            "detail": .string(detail),
             "edge": [
                 "half_beam_km": .rounded(halfBeam / 1000, 2), "inner_radius_km": innerRadius >= 100 ? .rounded(innerRadius / 1000, 2) : .null,
+                "count": .int(edgeList.count),
                 "rule": .string("A value whose gate (the maximum's) lies within half a beam width of the circle's edge (across the beam at the "
                                 + "point's range) is edge_sensitive (* in the table): it depends on where the beam is taken to point. "
                                 + "inner_value is the same statistic within radius − half a beam width (\"none\": no value there)."),
@@ -518,6 +544,13 @@ extension MCPToolbox {
             content.append(.resourceLink(uri: url.absoluteString, name: url.lastPathComponent, description: "Time–height image", mimeType: "image/png"))
         }
         if let iso = columnIsotherms(columns, radar: radar, point: point).json { result["isotherms"] = iso }
+        // detail: "full" keeps everything; "table" (default) drops the per-sweep records (gate positions); "summary"
+        // also the table, the edge values and the long notes (the summary text has the table).
+        if detail != "full" { result["volumes"] = nil }
+        if detail == "summary" {
+            for key in ["table", "times", "azimuth_convention", "method", "isotherms"] { result[key] = nil }
+            if case .object(var e) = result["edge"] { e["values"] = nil; result["edge"] = .object(e) }
+        }
         let object = JSONValue.object(result)
         return ToolResult(content: [.text(summary + "\n\n" + object.prettyText)] + content, structured: ToolResult.withSummary(summary, object))
     }

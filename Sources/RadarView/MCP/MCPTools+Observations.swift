@@ -38,7 +38,7 @@ extension MCPToolbox {
                  """
                  Surface station observations (FMI open data) in a circle or box over a UTC time range: per station \
                  the 10-minute gust, mean wind and direction and temperature (or the parameters asked for), its \
-                 largest gust and when, and gust-front passages (gust rise with a temperature drop or a wind shift; \
+                 largest gust and when, the window's precipitation total, and gust-front passages (gust rise with a temperature drop or a wind shift; \
                  the rule is in the result). Times are UTC; a gust covers the 10 minutes ending at its time. Decision \
                  support, not a warning product.
                  """,
@@ -198,12 +198,16 @@ extension MCPToolbox {
         guard let source = SurfaceObsSources.best(for: area.boundingBox) else {
             throw ToolFailure("No observation provider covers \(area.boundingBox) (FMI: Finland).")
         }
-        let parameters = (args.strings("parameters") ?? []).compactMap(SurfaceObsParameter.init(rawValue:))
+        let asked = (args.strings("parameters") ?? []).compactMap(SurfaceObsParameter.init(rawValue:))
+        // Precipitation is always fetched for the window's total; its 10-min series is listed only when asked for.
+        var parameters = asked.isEmpty ? SurfaceObsParameter.standard : asked
+        if !parameters.contains(.precipitationIntensity) { parameters.append(.precipitationIntensity) }
+        let listed = { (p: SurfaceObsParameter) in p != .precipitationIntensity || asked.contains(.precipitationIntensity) }
         let resolution: SurfaceObsResolution = args.string("resolution") == "native" ? .native : .tenMinutes
         await context.progress(0, of: nil, "Fetching observations from \(source.name)")
         var data: SurfaceObsData
         do {
-            data = try await source.observations(in: area, during: interval, parameters: parameters.isEmpty ? SurfaceObsParameter.standard : parameters,
+            data = try await source.observations(in: area, during: interval, parameters: parameters,
                                                  resolution: resolution)
         } catch is CancellationError {
             throw CancellationError()
@@ -229,22 +233,33 @@ extension MCPToolbox {
             if let g = s.maximum(.windGust) { o["max_gust"] = ["ms": .rounded(g.value, 1), "time": Self.iso(g.time)] }
             o["times"] = .array(s.times.map { Self.iso($0) })
             var values: [String: JSONValue] = [:]
-            for (p, column) in s.values { values[p.rawValue] = .array(column.map { $0.map { .rounded($0, 1) } ?? .null }) }
+            for (p, column) in s.values where listed(p) { values[p.rawValue] = .array(column.map { $0.map { .rounded($0, 1) } ?? .null }) }
             o["values"] = .object(values)
             if let f = fronts.first(where: { $0.station.id == s.station.id }) { o["gust_front"] = Self.gustFrontJSON(f) }
+            if let p = s.precipitationTotal(during: interval) {
+                o["precipitation_total_mm"] = .rounded(p.millimetres, 1)
+                if p.missing > 0 { o["precipitation_missing_steps"] = .int(p.missing) }
+            }
             return .object(o)
         }
         let result: JSONValue = [
             "source": .string(data.sourceID), "area": .string(areaText), "start": Self.iso(interval.start), "end": Self.iso(interval.end),
-            "parameters": .array(data.parameters.map { .string($0.rawValue) }),
-            "units": .object(Dictionary(uniqueKeysWithValues: data.parameters.map { ($0.rawValue, JSONValue.string($0.unit)) })),
+            "parameters": .array(data.parameters.filter(listed).map { .string($0.rawValue) }),
+            "units": .object(Dictionary(uniqueKeysWithValues: data.parameters.filter(listed).map { ($0.rawValue, JSONValue.string($0.unit)) })),
             "stations_found": .int(data.series.count), "stations": .array(stations),
             "gust_fronts": .array(fronts.map(Self.gustFrontJSON)),
+            "precipitation_total_rule": "precipitation_total_mm: the 10-min mean intensities (mm/h) of the window's whole 10-min steps × 1/6 h, summed; absent where the station has no precipitation sensor.",
             "gust_front_rule": "Largest gust ≥ 8 m/s that rose ≥ 5 m/s over the median of 60–20 min before, with a temperature drop ≥ 2 K or a wind turn ≥ 45°; time = first time of that gust (end of its 10 minutes).",
             "coverage": .string(data.coverage.note ?? "covered"), "notes": .array(data.notes.map { .string($0) }),
             "attribution": .string(data.attribution),
         ]
         var text = "\(data.series.count) station(s) \(areaText), \(ISOTime.string(interval.start)) – \(ISOTime.string(interval.end))."
+        let wettest = shown.compactMap { s in s.precipitationTotal(during: interval).map { (s, $0) } }.sorted { $0.1.millimetres > $1.1.millimetres }
+        if !wettest.isEmpty {
+            text += " Precipitation over the window (sum of 10-min intensities): " + wettest.prefix(4).map { s, p in
+                String(format: "%@ %.1f mm", s.station.name ?? s.station.id, p.millimetres) + (p.missing > 0 ? " (\(p.missing) steps missing)" : "")
+            }.joined(separator: "; ") + "."
+        }
         if !fronts.isEmpty {
             text += " Gust fronts: " + fronts.prefix(6).map { f in
                 String(format: "%@ %@ %.1f m/s", f.station.name ?? f.station.id, ISOTime.string(f.time), f.maxGust)

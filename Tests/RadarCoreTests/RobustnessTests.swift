@@ -86,7 +86,8 @@ struct RobustnessTests {
         let directory = try Self.scratchDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("duplicate.h5")
-        try FileManager.default.copyItem(at: source, to: target)
+        // The file itself: a symlinked fixture (a worktree's) copied as a link would be written through.
+        try FileManager.default.copyItem(at: source.resolvingSymlinksInPath(), to: target)
         for (from, to) in [("/dataset1/data3/what", "/dataset1/data9/what"), ("/dataset1/data1/data", "/dataset1/data9/data")] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/h5copy")

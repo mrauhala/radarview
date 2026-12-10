@@ -1,8 +1,8 @@
 import AppKit
 import RadarRender
 
-/// The environment's offer (the "ask" policy): a small bar over the bottom of the map with the source and cost, a
-/// Fetch button (⌥⇧E) and Not Now. Non-modal: the viewer keeps working, and the offer stays until answered.
+/// The environment's offer (the "ask" policy): a small bar under the map with the source and cost, a Fetch button
+/// (⌥⇧E) and Not Now. Non-modal: the viewer keeps working, and the offer stays until answered.
 final class EnvironmentPromptBar: NSVisualEffectView {
     let label = NSTextField(labelWithString: "")
     let fetchButton = NSButton(title: "Fetch (⌥⇧E)", target: nil, action: nil)
@@ -39,12 +39,21 @@ final class EnvironmentPromptBar: NSVisualEffectView {
 extension ViewerWindowController {
     private static let promptTag = 0x454e56   // "ENV"
 
-    /// Shows, updates or hides the environment offer (called with every info update).
+    /// The gap above and below the prompt in its strip, points.
+    static let promptMargin: CGFloat = 5
+
+    /// Shows, updates or hides the environment offer (called with every info update). While it is shown it sits in a
+    /// strip of its own between the map and the timeline: the map's foot moves up by the strip's height, so the bar
+    /// never covers data or the lower viewports' axes.
     func updateEnvironmentPrompt() {
         let existing = metalView.superview?.subviews.first { ($0 as? EnvironmentPromptBar)?.identifier?.rawValue == "environmentPrompt" }
             as? EnvironmentPromptBar
         guard let text = model.environmentPrompt else {
-            existing?.isHidden = true
+            if let existing, !existing.isHidden {
+                existing.isHidden = true
+                mapOnPrompt?.isActive = false
+                mapOnTimeline?.isActive = true
+            }
             return
         }
         let bar: EnvironmentPromptBar
@@ -58,9 +67,10 @@ extension ViewerWindowController {
             content.addSubview(bar)
             NSLayoutConstraint.activate([
                 bar.centerXAnchor.constraint(equalTo: metalView.centerXAnchor),
-                bar.bottomAnchor.constraint(equalTo: metalView.bottomAnchor, constant: -12),
+                bar.bottomAnchor.constraint(equalTo: timeline.topAnchor, constant: -Self.promptMargin),
                 bar.widthAnchor.constraint(lessThanOrEqualTo: metalView.widthAnchor, constant: -40),
             ])
+            mapOnPrompt = metalView.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -Self.promptMargin)
             bar.fetchButton.target = self
             bar.fetchButton.action = #selector(environmentPromptFetch(_:))
             bar.declineButton.target = self
@@ -68,7 +78,11 @@ extension ViewerWindowController {
         }
         bar.label.stringValue = text
         bar.label.toolTip = text + "\n\nAnalysis ▸ Environment ▸ Fetch Policy sets when this is asked."
-        bar.isHidden = false
+        if bar.isHidden || mapOnPrompt?.isActive != true {
+            bar.isHidden = false
+            mapOnTimeline?.isActive = false
+            mapOnPrompt?.isActive = true
+        }
     }
 
     @objc func environmentPromptFetch(_ sender: Any?) { model.fetchEnvironment() }

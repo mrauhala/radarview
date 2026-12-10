@@ -226,6 +226,21 @@ extension Renderer {
                                 swatch: swatch, swatchGap: swatchGap, tickLength: tickLength, row: 0)
     }
 
+    /// Which of the labels at `positions` (pixels along one axis, any order) to draw so that no two are closer than
+    /// `minimumGap`: the highest value's first (the top of a colour bar, the top of a height axis: positions are
+    /// screen y, so the smallest), then down the axis, each kept when it is clear of the last one kept. Indices into
+    /// `positions`, ascending.
+    static func spacedLabels(_ positions: [Float], minimumGap: Float) -> [Int] {
+        var kept: [Int] = []
+        var last: Float?
+        for k in positions.indices.sorted(by: { positions[$0] < positions[$1] }) {
+            if let last, positions[k] - last < minimumGap { continue }
+            kept.append(k)
+            last = positions[k]
+        }
+        return kept.sorted()
+    }
+
     static func colorBarArea(_ viewport: Viewport, clip: CGRect) -> SIMD4<Float> {
         let area = viewport.mapRect.intersection(clip)
         let r = area.isNull ? clip : area
@@ -237,7 +252,12 @@ extension Renderer {
         guard viewport.overlays.colorBar, let scale = viewport.primaryScale else { return nil }
         let box = Self.colorBarArea(viewport, clip: clip)
         let top = Float(clip.minY) + (Float(titleStripPoints) * Float(uiScale)).rounded()   // as in encodeChrome
-        return colorBarGeometry(scale, layout: colorBarLayout(scale), box: box, top: top)?.panel
+        guard let g = colorBarGeometry(scale, layout: colorBarLayout(scale), box: box, top: top) else { return nil }
+        // With the legend note's panel under it (as encodeColorBar draws it), so the credit and labels avoid both.
+        guard let note = viewport.legendNote, !note.isEmpty else { return g.panel }
+        let run = textCache.run(note, atlas: labelAtlas)
+        let noteTop = (g.panel.w + 4 * Float(uiScale)).rounded()
+        return SIMD4(min(g.panel.x, max(box.x, g.panel.z - run.width - 2 * g.pad)), g.panel.y, g.panel.z, noteTop + (run.ascent * 1.9).rounded())
     }
 
     /// Lays out the colour bar on the right edge of `box`; returns the ramp uniforms (nil for a categorical legend).
@@ -289,12 +309,16 @@ extension Renderer {
             rects.append(RectInstance(rect: SIMD4(barX0, barY0 - swatchGap - swatch, barX1, barY0 - swatchGap), color: scale.above.floats))
             rects.append(RectInstance(rect: SIMD4(barX0, barY1 + swatchGap, barX1, barY1 + swatchGap + swatch), color: scale.below.floats))
         }
-        // Ticks and labels.
+        // Ticks and labels; in a short bar, labels that would touch the one above are left out (their ticks stay).
         let tickColor = RGBA8(255, 255, 255, 200).floats
         let thickness = max(1, s.rounded(.down))
-        for tick in layout.ticks {
-            let y = (barY1 - tick.position * barHeight).rounded()
+        let ys = layout.ticks.map { (barY1 - $0.position * barHeight).rounded() }
+        let labelHeight = layout.ticks.map { $0.run.ascent + $0.run.descent }.max() ?? 0
+        let labelled = Set(Self.spacedLabels(ys, minimumGap: labelHeight + 2 * s))
+        for (k, tick) in layout.ticks.enumerated() {
+            let y = ys[k]
             rects.append(RectInstance(rect: SIMD4(barX0 - tickLength, y - thickness / 2, barX0, y + thickness / 2), color: tickColor))
+            guard labelled.contains(k) else { continue }
             let origin = SIMD2((barX0 - tickLength - 3 * s - tick.run.width).rounded(), (y + tick.run.ascent * 0.36).rounded())
             appendRun(tick.run, origin: origin, color: textColor, halo: noHalo, to: &labels)
         }
