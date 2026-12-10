@@ -209,15 +209,21 @@ struct CellTests {
 
     @Test func tracksMotion() throws {
         // A moves at (10, 5) m/s, B stays.
-        let frames = try Self.frames((0..<6).map { k in
-            [(20_000 + 3000 * Double(k), 30_000 + 1500 * Double(k)), (-40_000, -10_000)]
-        })
+        let centres: [[(Double, Double)]] = (0..<6).map { (k: Int) -> [(Double, Double)] in
+            let step = Double(k)
+            let moving: (Double, Double) = (20_000 + 3000 * step, 30_000 + 1500 * step)
+            return [moving, (-40_000, -10_000)]
+        }
+        let frames = try Self.frames(centres)
         let result = CellTracker.track(frames: frames)
         let long = result.tracks.filter { $0.points.count == 6 }
         #expect(long.count == 2)
         let moving = try #require(long.first { ($0.motion?.speed ?? 0) > 5 })
         let still = try #require(long.first { ($0.motion?.speed ?? 99) < 1 })
-        #expect(abs((moving.motion?.u ?? 0) - 10) < 1 && abs((moving.motion?.v ?? 0) - 5) < 1)
+        let u: Double = moving.motion?.u ?? 0
+        let v: Double = moving.motion?.v ?? 0
+        #expect(abs(u - 10) < 1)
+        #expect(abs(v - 5) < 1)
         #expect(still.points.allSatisfy { $0.event == .start || $0.event == .continued })
         #expect(result.trackIDs.allSatisfy { Set($0).count == $0.count })
     }
