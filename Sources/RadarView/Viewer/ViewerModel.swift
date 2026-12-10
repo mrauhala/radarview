@@ -130,6 +130,9 @@ final class ViewerModel {
     /// Sections placed for a volume that only filled the empty views (`add(_:select: false)` arriving first), as
     /// placed: the first volume the views are then set to places them again unless they were moved meanwhile.
     var provisionalSections: [VerticalSectionParameters?]?
+    /// The cameras the last automatic fit set and the radius it fitted. While the viewports still have exactly
+    /// these cameras (nobody has panned or zoomed), a live volume that grows wider is fitted again.
+    var autoFit: (cameras: [Camera?], radius: Double)?
     var interacting = false
     var interactionTimer: Timer?
     /// A 3D region being dragged on a plan view, and a 3D opacity-window drag.
@@ -487,6 +490,12 @@ extension ViewerModel {
         }
         if follow, viewports[safe: focused]?.volumeKey != new.key || viewports.contains(where: { $0.volumeKey == nil }) {
             setTime(new.key, source: focused)
+        }
+        // A live volume starts with whichever sweep arrived first (it may be a short or vertical one): while the
+        // view is still the automatic fit, fit again once the volume reaches further.
+        if let fit = autoFit, fit.cameras == viewports.map(\.camera), let volume = current?.volume,
+           Self.coverageRadius(of: volume) > fit.radius * 1.05 {
+            resetView(notifying: false)
         }
         rebuildDerived()
         notify(.all)

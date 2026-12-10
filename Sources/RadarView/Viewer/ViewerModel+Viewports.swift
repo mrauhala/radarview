@@ -358,13 +358,24 @@ extension ViewerModel {
         setCamera(camera.placing(anchor, atPixel: p, centrePixel: centrePixel(i)), viewport: i)
     }
 
-    /// Fits the focused volume's coverage into the main viewport, centred on the radar.
+    /// The ground distance the volume's widest plan sweep reaches. Vertical (birdbath) sweeps reach no distance
+    /// and are left out; a volume with nothing else gets 100 km, and no volume less than 5 km.
+    static func coverageRadius(of volume: RadarVolume) -> Double {
+        let reach = volume.sweeps.filter { abs($0.elevation) < 80 }
+            .map { BeamGeometry.standard.groundDistance(range: $0.maxRange, elevation: $0.elevation) }.max()
+        return max(5_000, reach ?? 100_000)
+    }
+
+    /// Fits the focused volume into the main viewport, centred on the radar. The Reset View command
+    /// (`notifying`) fits the sweep shown; an automatic fit (a new radar, the first data) fits the volume's widest
+    /// sweep, so that a radar opened on a high or vertical sweep does not start zoomed in on an empty map.
     func resetView(notifying: Bool = true) {
         guard let volume = current?.volume ?? volumes.last?.volume else { return }
         var site = GeoPoint(latitude: volume.site.latitude, longitude: volume.site.longitude)
-        let sweep = currentSweep(focused) ?? volume.sweeps.first
-        var radius = sweep.map { BeamGeometry.standard.groundDistance(range: $0.maxRange, elevation: $0.elevation) }
-            ?? volume.sweeps.map(\.maxRange).max() ?? 250_000
+        var radius = Self.coverageRadius(of: volume)
+        if notifying, let sweep = currentSweep(focused), abs(sweep.elevation) < 80 {
+            radius = max(5_000, BeamGeometry.standard.groundDistance(range: sweep.maxRange, elevation: sweep.elevation))
+        }
         if viewports[safe: focused]?.composite == true, radars.count > 1 {
             // A composite: every radar of the session.
             site = CompositeLayer.centre(of: radars.map(\.location))
@@ -382,6 +393,7 @@ extension ViewerModel {
                                                      viewportSize: SIMD2(Double(max(1, r.width)), Double(max(1, r.height))))
             }
         }
+        autoFit = notifying ? nil : (viewports.map(\.camera), radius)
         updateLoupe()
         if notifying { notify(.scene) }
     }
