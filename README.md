@@ -37,6 +37,8 @@ It is written for forecasters, radar meteorologists and researchers.
 
 - PPI, vertical section (RHI-like, along any line), CAPPI, MAX and 3D, in nine layouts of one to four linked
   viewports.
+- A hodograph viewport that puts the radar's VAD wind next to the model wind, with shear, SRH and Bunkers motions.
+- Compare Sweeps: two sweeps or moments side by side, with the difference at the cursor.
 - Sections drawn either with the true half-power beam of each sweep or interpolated.
 - 3D with isosurfaces, maximum-intensity projection and volume rendering, clipping planes and ZDR fusion.
 - A gate loupe that shows raw gate values, and a probe that reads every moment at the cursor.
@@ -68,6 +70,8 @@ It is written for forecasters, radar meteorologists and researchers.
 | *Couplet caliper on KTLX 0.5° dealiased velocity, Moore tornado, 20 May 2013 20:08 UTC. The readout gives the confidence of each extreme gate.* | *MESH for the same volume. Values whose reliability is below 0.5 are dimmed.* |
 | ![Two radars and their composite](docs/manual/img/07-multi-radar.png) | ![Tracked cells](docs/manual/img/06-cells.png) |
 | *Utajärvi and Nurmes radars, their max composite and a 3D composite, 22 June 2021 14:00 UTC.* | *Tracked cells at 35 dBZ with outlines and track lines.* |
+| ![Hodograph viewport next to a PPI](docs/manual/img/03-hodograph.png) | ![VAD wind profile panel](docs/manual/img/06-vad-panel.png) |
+| *Hodograph viewport for KTLX, 20 May 2013 20:08 UTC: the radar's VAD wind and the ERA5 model wind, coloured by height, with bulk shear, SRH and the Bunkers right and left movers.* | *VAD wind profile panel: a hodograph with the storm motion in use, and wind barbs by time and height.* |
 
 ## Requirements
 
