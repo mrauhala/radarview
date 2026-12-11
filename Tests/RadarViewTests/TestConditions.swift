@@ -1,8 +1,9 @@
 import Foundation
 import Metal
+import RadarRender
 import Testing
 
-/// What a test needs that a machine may lack: a Metal device (GitHub's macOS runners have none) and sample files under
+/// What a test needs that a machine may lack: a working Metal render context (GitHub's macOS runners cannot make one) and sample files under
 /// `<repo>/Fixtures` (not all committed). A test without them is reported as skipped, with the reason, not as passed:
 /// before, such tests returned early and counted as passes, so CI was green while the model, MCP and saved-view tests
 /// never ran there.
@@ -13,8 +14,9 @@ nonisolated enum TestConditions {
     /// The repository root.
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
-    /// A Metal device, as `RenderContext()` needs.
-    static let hasMetal = MTLCreateSystemDefaultDevice() != nil
+    /// Whether a `RenderContext` can be made: a Metal device and the compiled shader library. GitHub's macOS runners
+    /// report a device, but a plain `swift build` there has no `default.metallib`, so the device alone is not enough.
+    static let hasMetal = (try? RenderContext()) != nil
 
     /// `Fixtures/<path>`.
     static func fixture(_ path: String) -> URL { root.appendingPathComponent("Fixtures").appendingPathComponent(path) }
@@ -28,7 +30,7 @@ nonisolated enum TestConditions {
 extension Trait where Self == ConditionTrait {
     /// Runs only with a Metal device (a `RenderContext`, a `ViewerModel`, `MCPFollowUpTests.makeBox()`).
     nonisolated static var requiresMetal: Self {
-        .enabled(if: TestConditions.hasMetal, "needs a Metal device (GitHub's macOS runners have none)")
+        .enabled(if: TestConditions.hasMetal, "needs a Metal device and the shader library (GitHub's macOS runners cannot make a render context)")
     }
 
     /// Runs only when every file is present under `Fixtures/`.
