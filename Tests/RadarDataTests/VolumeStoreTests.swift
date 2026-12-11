@@ -166,7 +166,7 @@ private final class ProgressLog: Sendable {
         #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
     }
 
-    @Test func cancellationStopsTheDownload() async throws {
+    @Test(.timeLimit(.minutes(2))) func cancellationStopsTheDownload() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let gate = Gate()   // never released: the transfer stalls after the first chunk
@@ -184,8 +184,10 @@ private final class ProgressLog: Sendable {
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         // The transfer itself was stopped and its temporary file removed.
-        #expect(await waitUntil { log.stopCount == 1 })
-        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+        // Both are certain once the task is cancelled, so wait for them however slow the machine is.
+        await until { log.stopCount == 1 }
+        await until { hiddenFiles(in: directory).isEmpty }
+        #expect(log.stopCount == 1)
         #expect(!(await store.isCached(ref)))
         #expect(!gate.isOpen)
     }
