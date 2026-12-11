@@ -321,6 +321,33 @@ def main():
 
     # 5. Point products at the 14:45 core.
     step("probe", {"lat": core["lat"], "lon": core["lon"], "time": "2009-06-28T14:45Z"})
+    # B − A at the core: 2.0° minus 1.5° reflectivity (overlapping beams), both gates listed and the difference theirs.
+    pair = step("probe", {"lat": core["lat"], "lon": core["lon"], "time": "2009-06-28T14:45Z", "quantities": ["DBZH"],
+                          "elevation": 1.5, "difference": {"elevation": 2}})
+    diff = (pair or {}).get("difference") or {}
+    da, db = diff.get("a") or {}, diff.get("b") or {}
+    numbers = all(isinstance(x, (int, float)) for x in (da.get("value"), db.get("value"), diff.get("b_minus_a")))
+    check(numbers and da.get("sweep") != db.get("sweep") and abs((da.get("elevation_deg") or 0) - 1.5) < 0.1
+          and abs((db.get("elevation_deg") or 0) - 2) < 0.1
+          and abs(diff["b_minus_a"] - (db["value"] - da["value"])) <= 0.02 and diff.get("units") == "dBZ"
+          and (diff.get("text") or "").startswith("B − A") and None not in (da.get("beam_centre_km_msl"), db.get("beam_centre_km_msl"))
+          and bool(da.get("scan_time")) and bool(db.get("scan_time")),
+          f"probe difference DBZH {db.get('elevation_deg')}° − {da.get('elevation_deg')}° = {diff.get('b_minus_a')} "
+          f"({diff.get('text') or diff.get('not_comparable')})")
+    # 1.5° over the lowest (0.3°) at 59 km: the beams do not overlap (gap about 0.3 km), so no number, both values kept.
+    layers = step("probe", {"lat": core["lat"], "lon": core["lon"], "time": "2009-06-28T14:45Z", "quantities": ["DBZH"],
+                            "difference": {"elevation": 1.5}})
+    layers = (layers or {}).get("difference") or {}
+    check("b_minus_a" in layers and layers["b_minus_a"] is None and "do not overlap" in (layers.get("not_comparable") or "")
+          and all(isinstance((layers.get(k) or {}).get("value"), (int, float)) for k in ("a", "b")),
+          f"probe difference between beams that do not overlap is refused ({layers.get('not_comparable')})")
+    # Across units: no number, the reason, and both values still there.
+    mixed = step("probe", {"lat": core["lat"], "lon": core["lon"], "time": "2009-06-28T14:45Z", "quantities": ["DBZH"],
+                           "difference": {"quantity": "VRADDH"}})
+    mixed = (mixed or {}).get("difference") or {}
+    check("b_minus_a" in mixed and mixed["b_minus_a"] is None and "different units" in (mixed.get("not_comparable") or "")
+          and isinstance((mixed.get("a") or {}).get("value"), (int, float)),
+          f"probe difference across units is refused with A's value kept ({mixed.get('not_comparable')})")
     profile = step("vertical_profile", {"lat": core["lat"], "lon": core["lon"], "time": "2009-06-28T14:45Z"})
     if profile:
         for level in profile["levels"]:
@@ -512,12 +539,15 @@ def run_trombi(client, check, step, out, quick=False):
         print(f"    azimuth convention: {convention.get('used')}, measured - nominal {convention.get('measured_minus_nominal_deg')} deg")
         check(convention.get("used") == "measured" and abs((convention.get("measured_minus_nominal_deg") or 0) + 0.44) < 0.05,
               "column_history states the measured convention and fikan's -0.44 deg offset")
-        edge = (column.get("edge") or {}).get("values", [])
-        for e in edge:
-            print(f"    edge-sensitive: {e['time'][11:16]} {e['elevation_deg']} deg {e['value']} dBZ "
-                  f"(margin {e['edge_margin_km']} km; inner {e['inner_value']})")
-        check(any(e["time"].startswith(S + "13:20") and e["elevation_deg"] < 0.5 and e["value"] >= 30 for e in edge),
-              "the 13:20Z lowest-beam value (>= 30 dBZ, measured azimuths) is flagged edge-sensitive")
+        # The default detail sums the edge values up (edge.values only with detail "full"); the table flags each.
+        edge = column.get("edge") or {}
+        print(f"    edge-sensitive: {edge.get('count')} value(s) {edge.get('first')} to {edge.get('last')}, "
+              f"value - inner {edge.get('value_minus_inner')}, {edge.get('inner_none')} with none inside")
+        k20 = next((k for k, t in enumerate(column["times"]) if t.startswith(S + "13:20")), None)
+        flagged = [r for r in column["table"] if k20 is not None and r["elevation_deg"] < 0.5
+                   and k20 < len(r.get("edge_sensitive") or []) and r["edge_sensitive"][k20] and (r["values"][k20] or 0) >= 30]
+        check(bool(flagged) and "values" not in edge and (edge.get("count") or 0) >= 1 and edge.get("first", "") <= S + "13:20",
+              "the 13:20Z lowest-beam value (>= 30 dBZ, measured azimuths) is flagged edge-sensitive (table; edge in short)")
         first = column.get("first_echo_aloft") or {}
         print(f"    first echo aloft (measured azimuths): {first.get('text')}")
         check(first.get("time", "").startswith(S + "13:15") and (first.get("lowest_beam_time") or "") >= S + "13:20",

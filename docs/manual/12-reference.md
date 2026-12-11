@@ -472,7 +472,9 @@ The `content` of a viewport in the view document (`get_view_state`, `set_view_st
 `render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`,
 `mesh` and `hodograph`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
 `run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**), `show_content` with `poh`, `mesh`
-or `hodograph`, and `compare_sweeps`.
+or `hodograph`, and `compare_sweeps`. The probe panel's difference between two sweeps is also `probe`'s
+`difference` argument: B − A at a point, with both gates, or `not_comparable` with the reason (different units, a
+missing value, beams that do not overlap or touch, scans more than 5 min apart).
 
 Saved events (chapter 2): `open_event` with `saved: "NAME"` loads a saved event of public data (its radars, source
 options and span; `start`, `end` and the radar arguments are then not needed) and applies its view when the

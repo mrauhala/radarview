@@ -12,6 +12,7 @@ extension ViewerModel {
     func compareSweeps(step: Int = 1, quantity: Quantity? = nil) {
         guard current != nil, viewports.indices.contains(focused) else { return }
         let oldRect = rect(focused)
+        let compared = focused
         var template = viewports[focused]
         template.savedContent = nil
         layout = .oneByTwo
@@ -24,6 +25,7 @@ extension ViewerModel {
         focused = 0
         hover = nil
         loupe = nil
+        keepPin { $0 == compared ? 0 : nil }  // the compared viewport is A; B is a new copy
         links.insert([.camera, .time])
         links.remove(.elevation)
         if persists { Preferences.links = links }

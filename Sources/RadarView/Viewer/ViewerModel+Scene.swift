@@ -464,38 +464,23 @@ extension ViewerModel {
 
     /// Differences between PPI viewports' values at the cursor, each against the first with a value in the same unit:
     /// two sweeps (elevations) or two moments of one radar compared side by side. Categories (hydrometeor classes,
-    /// fold numbers) have none. The beams' heights, and the times when they differ, say what is being compared.
+    /// fold numbers) have none. The beams' heights, and the times when they differ, say what is being compared
+    /// (`GateDifference`, which the MCP `probe` tool uses too).
     func probeDifferences(_ numbers: [(viewport: Int, value: GateValue, sample: GateSample, layer: PPILayer)]) -> [String] {
-        func comparable(_ q: Quantity) -> String? {
-            switch QuantityFamily(q) {
-            case .hydroClass, .foldNumber, .other: return nil
-            default: return ColorScales.scale(for: q).units
-            }
-        }
-        guard let first = numbers.first, let units = comparable(first.value.quantity), let a = first.value.value else { return [] }
-        var lines: [String] = []
-        for other in numbers.dropFirst() {
-            guard comparable(other.value.quantity) == units, let b = other.value.value else { continue }
-            let diff = b - a
-            let text = Presentation.value(diff, quantity: other.value.quantity)
-            var parts = [(diff > 0 ? "+" : "") + text]
-            let qa = first.value.quantity.name, qb = other.value.quantity.name
-            let ea = first.layer.sweep.map { Presentation.elevation($0.elevation) } ?? ""
-            let eb = other.layer.sweep.map { Presentation.elevation($0.elevation) } ?? ""
-            parts.append(qa == qb ? "\(qb) \(eb) − \(ea)" : "\(qb) \(eb) − \(qa) \(ea)")
-            if let ha = first.sample.beamCentreHeight, let hb = other.sample.beamCentreHeight, abs(ha - hb) >= 10 {
-                parts.append(String(format: "beam centres %.2f and %.2f km ASL", hb / 1000, ha / 1000))
-            }
+        func side(_ n: (viewport: Int, value: GateValue, sample: GateSample, layer: PPILayer)) -> GateDifference.Side {
             // Each sweep's own time (a volume's sweeps are minutes apart; unlinked viewports may show other volumes).
-            let ta = first.layer.sweep?.startTime ?? first.layer.volume.volume.nominalTime
-            let tb = other.layer.sweep?.startTime ?? other.layer.volume.volume.nominalTime
-            if abs(ta.timeIntervalSince(tb)) >= 30 {
-                parts.append("scanned " + Presentation.utcTime(tb) + " and " + Presentation.utcTime(ta))
-            }
-            if first.layer.volume.volume.site.id != other.layer.volume.volume.site.id { parts.append("different radars") }
-            lines.append("\(viewportLetter(other.viewport)) − \(viewportLetter(first.viewport))  " + parts.joined(separator: " · "))
+            GateDifference.Side(quantity: n.value.quantity, state: n.value.state, value: n.value.value,
+                                elevation: n.layer.sweep?.elevation, beamCentre: n.sample.beamCentreHeight,
+                                beamBottom: n.sample.beamBottomHeight, beamTop: n.sample.beamTopHeight,
+                                time: n.layer.sweep?.startTime ?? n.layer.volume.volume.nominalTime,
+                                site: n.layer.volume.volume.site.id)
         }
-        return lines
+        guard let first = numbers.first, GateDifference.units(first.value.quantity) != nil else { return [] }
+        return numbers.dropFirst().compactMap { other in
+            GateDifference(a: side(first), b: side(other)).parts.map {
+                "\(viewportLetter(other.viewport)) − \(viewportLetter(first.viewport))  " + $0.joined(separator: " · ")
+            }
+        }
     }
 
     /// Sweeps of the focused viewport's volume for Data ▸ Elevation: PPI sweeps of its quantity and the

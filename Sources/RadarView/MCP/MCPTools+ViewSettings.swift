@@ -491,15 +491,7 @@ extension MCPToolbox {
         }
         if let motion, motion != model.analysis.settings.motion { model.setStormMotion(motion) }
         if let cursor {
-            if let (c, viewport) = model.pinned, viewport == cursor.viewport, abs(c.point.latitude - cursor.point.latitude) <= 1e-7,
-               abs(c.point.longitude - cursor.point.longitude) <= 1e-7, Self.same(c.height, cursor.height, within: 1e-3),
-               Self.same(c.time?.timeIntervalSince1970, cursor.time?.timeIntervalSince1970, within: 1) {
-                // Pinned so already (to get_view_state's precision), also where the layout no longer has that viewport.
-            } else if model.viewports.indices.contains(cursor.viewport) {
-                model.pinned = (Cursor4D(point: cursor.point, height: cursor.height, time: cursor.time), cursor.viewport)
-            } else {
-                notes.append("settings.cursor: viewport \(cursor.viewport) is not in the layout; not applied.")
-            }
+            model.restorePin(Cursor4D(point: cursor.point, height: cursor.height, time: cursor.time), viewport: cursor.viewport)
         }
         if let protocolNumber { model.protocolNumber = protocolNumber }
         model.saveAnalysisSettings()
@@ -515,12 +507,6 @@ extension MCPToolbox {
     static func visibleFloor(_ p: Volume3DParameters, quantity: Quantity?) -> Double? {
         guard let quantity else { return nil }
         return Volume3DAutomatic.visibilityThreshold(p, quantity: quantity)
-    }
-
-    /// Both nil, or both within `tolerance`.
-    static func same(_ a: Double?, _ b: Double?, within tolerance: Double) -> Bool {
-        guard let a, let b else { return a == nil && b == nil }
-        return abs(a - b) <= tolerance
     }
 
     /// The opacity shift that makes `floor` the lowest value shown (nil: MIP or nothing visible).

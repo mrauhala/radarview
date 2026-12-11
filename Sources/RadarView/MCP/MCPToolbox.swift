@@ -33,6 +33,8 @@ final class MCPToolbox {
     var waitLimit: TimeInterval = 90
     /// Lists the archives `find_radars` checks for volumes at a time (tests give a fake lister).
     var presence = VolumePresenceChecker()
+    /// The annotation labels the last `renderScene` left out although their point was on the map, as notes.
+    var labelsLeftOut: [String] = []
 
     init(host: any MCPViewerHost, output: OutputDirectory) {
         self.host = host

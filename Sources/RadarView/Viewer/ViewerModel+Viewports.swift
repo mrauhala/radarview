@@ -84,6 +84,7 @@ extension ViewerModel {
         focused = 0
         hover = nil
         loupe = nil
+        keepPin { _ in nil }  // every slot is new
         for i in viewports.indices { resolve(i, like: reference) }
         if camera == nil, current != nil { resetView(notifying: false) }
         placeSections()
@@ -110,6 +111,7 @@ extension ViewerModel {
         focused = min(focused, viewports.count - 1)
         hover = nil
         loupe = nil
+        keepPin { $0 < newLayout.viewportCount ? $0 : nil }  // the first ones stay
         rebuildDerived()
         remember()
         notify(.all)
@@ -440,6 +442,23 @@ extension ViewerModel {
         guard pinned != nil else { return }
         pinned = nil
         notify([.scene, .info])
+    }
+
+    /// Pins exactly `cursor` (a reported or saved one, without moving sections; the caller redraws) as picked in
+    /// viewport `i`, or in the focused viewport where the layout has no `i`: views saved by 0.2.0 and 0.2.1 can name
+    /// one, as their pin kept the index of a viewport a layout change had removed.
+    func restorePin(_ cursor: Cursor4D, viewport i: Int) {
+        pinned = (cursor, viewports.indices.contains(i) ? i : focused)
+    }
+
+    /// The pin after the viewports were rearranged or rebuilt: it stays at its point, height and time (every viewport
+    /// shows it). Its viewport (the one it was picked in: the probe's marked line and "All quantities in", the station
+    /// readout, `settings.cursor.viewport`) stays where `kept` gives that viewport's new index; where it is gone or its
+    /// slot was rebuilt to show something else (nil), the pin belongs to the focused viewport. Never an index the
+    /// layout does not have.
+    func keepPin(_ kept: (Int) -> Int?) {
+        guard let (cursor, i) = pinned else { return }
+        pinned = (cursor, kept(i).flatMap { viewports.indices.contains($0) ? $0 : nil } ?? focused)
     }
 
     // MARK: Gate loupe

@@ -22,10 +22,10 @@ extension ViewerModel {
         let a = analysis.analysis(loaded.key)
         c.motion = a?.motion
         c.motionTitle = a?.motionTitle
-        func srh(_ bunkers: SoundingWind.StormMotion?) -> (WindVector?, String) {
-            if let m = c.motion { return (m, "×") }
-            if let r = bunkers?.right { return (r, "this profile's R") }
-            return (nil, "")
+        func srh(_ bunkers: SoundingWind.StormMotion?) -> (WindVector?, String, String) {
+            if let m = c.motion { return (m, "×", "×") }
+            if let r = bunkers?.right { return (r, "this profile's R", "R") }
+            return (nil, "", "")
         }
         func km(_ m: Double) -> String { String(format: "%.1f", m / 1000) }
 
@@ -42,7 +42,7 @@ extension ViewerModel {
             } else {
                 note = "the VAD starts at \(km(lowest)) km, above 0.5 km"
             }
-            let (motion, name) = srh(bunkers)
+            let (motion, name, short) = srh(bunkers)
             var subtitle = ["\(vad.levels.count) levels \(km(lowest))–\(km(highest)) km above the radar",
                             vad.velocityQuantity.name]
             if let top = vad.scanTop, top - siteHeight < 6000 { subtitle.append("the scan reaches \(km(top - siteHeight)) km") }
@@ -52,6 +52,8 @@ extension ViewerModel {
                                   right: bunkers?.right, left: bunkers?.left,
                                   readout: HodographChartContent.readout(column, motion: motion, motionName: name,
                                                                          bunkers: bunkers, bunkersNote: note),
+                                  compact: HodographChartContent.readout(column, motion: motion, motionName: name, bunkers: bunkers,
+                                                                         bunkersNote: note, compact: true, shortName: short),
                                   model: false))
         } else if a == nil {
             c.message = "VAD: waiting for the analysis of this volume"
@@ -67,7 +69,8 @@ extension ViewerModel {
             if column.count >= 2 {
                 let motion = e.diagnostics.stormMotion?.value
                 let method = motion.map { $0.method == .effectiveLayer ? "model, effective layer" : "model, 0–6 km" }
-                let (srhMotion, name) = srh(motion)
+                let (srhMotion, name, short) = srh(motion)
+                let note = method ?? "the model column does not give them"
                 let when = e.profile.timeInterpolation != nil ? "interpolated to " + Presentation.utcTime(loaded.time)
                     : "valid " + EnvironmentFormat.hour(e.profile.validTime)
                 let subtitle = [data.label + " (" + e.profile.kind.description + ")", when,
@@ -77,7 +80,9 @@ extension ViewerModel {
                                       levels: column.map { .init(height: $0.heightAGL, wind: $0.wind) },
                                       right: motion?.right, left: motion?.left,
                                       readout: HodographChartContent.readout(column, motion: srhMotion, motionName: name, bunkers: motion,
-                                                                             bunkersNote: method ?? "the model column does not give them"),
+                                                                             bunkersNote: note),
+                                      compact: HodographChartContent.readout(column, motion: srhMotion, motionName: name, bunkers: motion,
+                                                                             bunkersNote: note, compact: true, shortName: short),
                                       model: true))
             } else {
                 c.footer.append("The model has no winds at this volume's time.")
@@ -85,8 +90,6 @@ extension ViewerModel {
         } else {
             c.footer.append("Model hodograph: fetch the environment (⌥⇧E).")
         }
-        c.footer.append("Colour by height above ground (0 km cyan, 12 km red); dots at 1, 3, 6, 9 km; model dashed · "
-                        + "R, L: Bunkers right and left movers · rings every 10 m/s")
         return c
     }
 }

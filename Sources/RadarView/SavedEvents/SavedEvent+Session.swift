@@ -327,7 +327,10 @@ extension MCPToolbox {
             model.rebuildDerived()
         }
         for key in ["cursor", "overlays", "velocity", "analysis", "colour_range", "annotations"] {
-            if let value = doc[key] { _ = apply([key: value], key.replacingOccurrences(of: "_", with: " ").capitalized) }
+            guard let value = doc[key] else { continue }
+            // A pin saved with its settings comes back exactly from them below (also with no map view to pin through).
+            if key == "cursor", value["clear"] == nil, doc["settings"]?["cursor"] != nil { continue }
+            _ = apply([key: value], key.replacingOccurrences(of: "_", with: " ").capitalized)
         }
         if let m = doc["storm_motion"] {
             if m["from_deg"] != nil, doc["settings"]?["storm_motion"] != nil {

@@ -64,9 +64,8 @@ extension MCPToolbox {
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "bearing_deg": Schema.number("Direction of the line", minimum: 0, maximum: 360),
                     "length_km": Schema.number("Length", minimum: 5, maximum: 600),
-                    "cell": Schema.integer("Track id (list_cells)", minimum: 0),
-                    "radius_km": Schema.number("Cell core nearest lat/lon, within", minimum: 1, maximum: 100),
-                ], description: "Instead of start/end: through lat/lon, or a cell's core (from start, else the radar)."),
+                ].merging(MCPToolbox.cellThroughProperties) { a, _ in a },
+                description: "Instead of start/end: through lat/lon, or a cell (from start, else the radar)."),
                 "top_km": km("Top of the section (km MSL)"), "bottom_km": km("Bottom (km MSL)"),
                 "mode": Schema.string("Sampling between sweeps", enum: ["beam", "nearest", "interpolated"]),
                 "slab_km": Schema.number("Half-width of a slab across the line (0 = a plane)", minimum: 0, maximum: 25),
@@ -512,6 +511,8 @@ extension MCPToolbox {
         if let cursor = doc["cursor"] {
             if cursor["clear"]?.boolValue == true {
                 model.unpin()
+            } else if doc["settings"]?["cursor"] != nil {
+                // As get_view_state gives it: settings.cursor below pins it exactly (also with no map view to pin through).
             } else if let lat = cursor["lat"]?.doubleValue, let lon = cursor["lon"]?.doubleValue {
                 // Pinned there already (to get_view_state's 4 decimals): nothing moves (sections that follow the cursor stay).
                 if let p = model.pinned?.cursor.point, abs(p.latitude - lat) <= 0.5e-4 + 1e-9, abs(p.longitude - lon) <= 0.5e-4 + 1e-9 {

@@ -512,13 +512,17 @@ within 1 dB (Ahti, 2021). The Kuopio 2009 and Moore 2013 cell maxima are unchang
 | ⇧M | use the cell's motion as the storm motion for SRV |
 
 Click a row in the table to select a cell: the views centre on it and the 3D region frames it. **Analysis → Section
-Through Selected Cell** (no key) lays the section through the cell's core: from the observer placed with "Observer at
-the cursor", else along the radial from the radar, on past the core by a quarter of the distance (at least 10 km).
-The core is where the highest sweep whose maximum is within 10 dB of the cell's has its maximum: the tallest strong
-echo, so the section shows the column above the strongest echo rather than the lowest beam's peak. Claude does the
-same with `section.through.cell` (a track id from `list_cells`) or `section.through.radius_km` (the core nearest
-`lat`/`lon`) in the view document, starting at `section.start` when given; the notes give the core, the sweep that
-defined it, the bearing and the end points, and say when the track is not present at the shown time.
+Through Selected Cell** (no key) lays the section through the cell's maximum reflectivity (point targets left out):
+from the observer placed with "Observer at the cursor", else along the radial from the radar, on past the maximum by a
+quarter of the distance (at least 10 km). The maximum is the reflectivity core, where the heaviest rain and any hail
+are. In a tilted storm the tallest strong echo can lie kilometres away: at Utö on 18 July 2017 at 10:05 UTC the cell's
+60.5 dBZ maximum was 7 km from the island at 29°, its tallest strong echo (51 dBZ on 5° at 3.3 km) at 339°, so a line
+through the one misses the other. Claude chooses with `section.through.cell` (a track id from `list_cells`) or
+`section.through.radius_km` (the cell nearest `lat`/`lon`) in the view document, or the same `through` in
+`cross_section_data`, and `aim`: `max` (the default) or `top` (the maximum of the highest sweep within 10 dB of the
+cell's maximum: the tallest strong echo). The line starts at `section.start` (in `cross_section_data`, `start`) when
+given. The notes give the point used, its value, sweep and height, the bearing and the end points, and say when the
+track is not present at the shown time.
 
 ![Cells](img/06-cells.png)
 

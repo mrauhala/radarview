@@ -20,6 +20,8 @@ struct HodographChartContent: Hashable {
         var right: WindVector?
         var left: WindVector?
         var readout: [String]
+        /// The readout in short (`readout(…, compact: true)`), for a small viewport.
+        var compact: [String] = []
         /// The model's profile (drawn dashed).
         var model: Bool
     }
@@ -30,17 +32,24 @@ struct HodographChartContent: Hashable {
     var motionTitle: String?
     /// Why there is no VAD trace ("VAD: waiting for the analysis").
     var message: String?
+    /// Notes under the diagrams, before the key ("Model hodograph: fetch the environment (⌥⇧E).").
     var footer: [String] = []
 
     /// Highest level drawn, m AGL.
     static let top = 12_000.0
+    /// The key under the diagrams, and in short for a small viewport.
+    static let key = "Colour by height above ground (0 km cyan, 12 km red); dots at 1, 3, 6, 9 km; model dashed · "
+        + "R, L: Bunkers right and left movers · rings every 10 m/s"
+    static let compactKey = "0 km cyan to 12 km red · dots 1, 3, 6, 9 km · model dashed · R, L Bunkers · rings 10 m/s"
 
     /// The readout of one profile: bulk shear 0–1/0–3/0–6 km, SRH 0–1/0–3 km relative to `motion` (named by
     /// `motionName`), the Bunkers movers. A layer the profile does not cover is "not reached"; a layer whose bottom is
     /// raised to the lowest wind says so ("0.4–1 km"); with the lowest wind above 0.5 km there is neither shear nor SRH
-    /// (as `vad_profile`'s bulk shear).
+    /// (as `vad_profile`'s bulk shear). `compact`: the same numbers in short for a small viewport ("Shear 0–1/3/6 km
+    /// 10.0/14.1/– m/s", "–" a layer not reached; SRH relative to `shortName`; Bunkers without the note).
     static func readout(_ column: [(heightAGL: Double, wind: WindVector)], motion: WindVector?, motionName: String,
-                        bunkers: SoundingWind.StormMotion?, bunkersNote: String) -> [String] {
+                        bunkers: SoundingWind.StormMotion?, bunkersNote: String, compact: Bool = false,
+                        shortName: String? = nil) -> [String] {
         func km(_ m: Double) -> String {
             let v = m / 1000
             return abs(v - v.rounded()) < 0.05 ? String(format: "%.0f", v) : String(format: "%.1f", v)
@@ -48,12 +57,33 @@ struct HodographChartContent: Hashable {
         func layer(_ l: SoundingWind.Layer, nominalTop: Double) -> String {
             (l.bottom > 50 ? km(l.bottom) : "0") + "–" + km(nominalTop) + " km"
         }
+        let movers = bunkers.map { b in
+            compact ? "Bunkers R " + short(b.right) + " · L " + short(b.left) + " m/s"
+                : "Bunkers R " + wind(b.right) + " · L " + wind(b.left) + " (" + bunkersNote + ")"
+        } ?? "Bunkers: " + bunkersNote
         // As `vad_profile`: from the lowest wind, when it is near the surface (at most 0.5 km up).
         let base = column.first?.heightAGL ?? 0
         guard base <= MCPToolbox.bulkShearMaximumBase else {
+            if compact { return [String(format: "No shear or SRH: lowest wind %.1f km up", base / 1000), movers] }
             let why = String(format: "the lowest wind is %.1f km up, above %.1f km", base / 1000, MCPToolbox.bulkShearMaximumBase / 1000)
-            return ["Bulk shear and SRH: none (\(why))", bunkers.map { "Bunkers R " + wind($0.right) + " · L " + wind($0.left) + " (" + bunkersNote + ")" }
-                        ?? "Bunkers: " + bunkersNote]
+            return ["Bulk shear and SRH: none (\(why))", movers]
+        }
+        if compact {
+            // One bottom for every layer: the lowest wind (when above 50 m), as the full readout's "0.4–1 km".
+            let bottom = base > 50 ? km(base) : "0"
+            let shear = [1000.0, 3000, 6000].map { top in
+                SoundingWind.bulkShear(column, to: top).map { String(format: "%.1f", $0.speed) } ?? "–"
+            }
+            var lines = ["Shear \(bottom)–1/3/6 km " + shear.joined(separator: "/") + " m/s"]
+            if let motion {
+                let srh = [1000.0, 3000].map { top in
+                    SoundingWind.helicity(column, motion: motion, to: top).map { String(format: "%.0f", $0.value) } ?? "–"
+                }
+                lines.append("SRH \(bottom)–1/3 km " + srh.joined(separator: "/") + " m²/s² (" + (shortName ?? motionName) + ")")
+            } else {
+                lines.append("SRH: no storm motion")
+            }
+            return lines + [movers]
         }
         var shear: [String] = []
         for top in [1000.0, 3000, 6000] {
@@ -77,37 +107,74 @@ struct HodographChartContent: Hashable {
         } else {
             lines.append("SRH: no storm motion to compute it against")
         }
-        if let b = bunkers {
-            lines.append("Bunkers R " + wind(b.right) + " · L " + wind(b.left) + " (" + bunkersNote + ")")
-        } else {
-            lines.append("Bunkers: " + bunkersNote)
-        }
-        return lines
+        return lines + [movers]
     }
 
     /// "245°/14.2 m/s" (direction the wind blows from).
     static func wind(_ w: WindVector) -> String { String(format: "%03.0f°/%.1f m/s", w.directionFrom, w.speed) }
+    /// "245°/14.2".
+    static func short(_ w: WindVector) -> String { String(format: "%03.0f°/%.1f", w.directionFrom, w.speed) }
+}
+
+/// Where the hodograph viewport's parts go (`AnalysisCharts.hodographLayout`): one square diagram per trace, all of one
+/// size (they share the speed scale), and the lines of text kept around them, none over a diagram or another line.
+struct HodographLayout {
+    /// How much text the viewport keeps, as the map legends' full / compact / rule only: the richest tier whose
+    /// diagrams are still `minimumDiagram` points on a side (the 1×2 layout of a 1200×600 image once had none).
+    enum Tier: Int, CaseIterable {
+        /// Titles, headings and readouts as written, the storm motion and the key.
+        case full
+        /// Titles, headings in at most two lines, the short readouts (`readout(…, compact: true)`) and key.
+        case compact
+        /// Titles in one line (their first part when longer), and the storm motion in one line.
+        case titles
+        /// The diagrams alone, whatever their size.
+        case bare
+
+        var minimumDiagram: CGFloat {
+            switch self {
+            case .full: 120
+            case .compact: 100
+            case .titles: 80
+            case .bare: 0
+            }
+        }
+    }
+
+    enum Role { case title, heading, readout, accent, note }
+
+    struct Line {
+        var text: String
+        /// The line's left end, vertically centred (as `AnalysisCharts.label`).
+        var at: CGPoint
+        var size: CGFloat
+        var bold: Bool
+        var role: Role
+        /// The room the line takes: its drawn width, its line pitch high.
+        var rect: CGRect
+    }
+
+    var tier: Tier
+    /// The diagrams one above the other (else side by side), the text beside each (else above and below it).
+    var stacked: Bool
+    var beside: Bool
+    var boxes: [CGRect]
+    var lines: [Line]
 }
 
 extension AnalysisCharts {
-    /// The hodograph viewport's chart in `rect` (points, top-left origin): one hodograph per trace, side by side when
-    /// the area is wider than tall, else stacked; the readout under each; the key and notes at the bottom.
+    /// The hodograph viewport's chart in `rect` (points, top-left origin): its diagrams and text where
+    /// `hodographLayout` puts them.
     static func drawHodographs(_ ctx: CGContext, rect: CGRect, content: HodographChartContent) {
         fill(ctx, rect, background)
-        let pad: CGFloat = 10
-        let lineHeight: CGFloat = 13
-        let area = rect.insetBy(dx: pad, dy: pad)
-        // Footer: the message (when there is no VAD), the motion and the key, wrapped to the width.
-        var footer: [(String, CGColor)] = []
-        if let message = content.message { footer += wrap(message, width: area.width, size: 10).map { ($0, accent) } }
-        if let title = content.motionTitle, content.motion != nil {
-            footer += wrap("× storm motion in use: " + title, width: area.width, size: 10).map { ($0, accent) }
-        }
-        for line in content.footer { footer += wrap(line, width: area.width, size: 10).map { ($0, dim) } }
-        let footerHeight = CGFloat(footer.count) * lineHeight
-        let body = CGRect(x: area.minX, y: area.minY, width: area.width, height: max(0, area.height - footerHeight - 4))
-        for (k, line) in footer.enumerated() {
-            label(ctx, line.0, at: CGPoint(x: area.minX, y: body.maxY + 4 + lineHeight * (CGFloat(k) + 0.5)), size: 10, color: line.1)
+        let layout = hodographLayout(rect, content: content)
+        for line in layout.lines {
+            let color: CGColor = switch line.role {
+            case .title, .readout: text
+            case .heading, .note: dim
+            case .accent: accent
+            }
+            label(ctx, line.text, at: line.at, size: line.size, color: color, bold: line.bold)
         }
         let traces = content.traces
         guard !traces.isEmpty else { return }
@@ -116,45 +183,200 @@ extension AnalysisCharts {
         speeds += traces.flatMap { [$0.right?.speed, $0.left?.speed].compactMap { $0 } }
         if let m = content.motion { speeds.append(m.speed) }
         let maxSpeed = max(20, ((speeds.max() ?? 20) * 1.08 / 10).rounded(.up) * 10)
-        let sideBySide = traces.count > 1 && body.width >= body.height
-        let cells: [CGRect] = traces.indices.map { k in
-            let n = CGFloat(traces.count)
-            if sideBySide {
-                let w = (body.width - pad * (n - 1)) / n
-                return CGRect(x: body.minX + CGFloat(k) * (w + pad), y: body.minY, width: w, height: body.height)
-            }
-            let h = (body.height - pad * (n - 1)) / n
-            return CGRect(x: body.minX, y: body.minY + CGFloat(k) * (h + pad), width: body.width, height: h)
-        }
-        // Side by side, the hodographs line up: every cell leaves room for the longest heading and readout.
-        let texts = zip(traces, cells).map { trace, cell in
-            (subtitle: wrap(trace.subtitle, width: cell.width, size: 9.5),
-             readout: trace.readout.flatMap { wrap($0, width: cell.width, size: 10, continuation: "   ") })
-        }
-        let headingLines = sideBySide ? texts.map(\.subtitle.count).max() ?? 0 : nil
-        let readoutLines = sideBySide ? texts.map(\.readout.count).max() ?? 0 : nil
-        for (k, (trace, cell)) in zip(traces, cells).enumerated() {
-            drawHodographCell(ctx, cell: cell, trace: trace, subtitle: texts[k].subtitle, readout: texts[k].readout,
-                              headingLines: headingLines ?? texts[k].subtitle.count, readoutLines: readoutLines ?? texts[k].readout.count,
-                              maxSpeed: maxSpeed, motion: content.motion, lineHeight: lineHeight)
+        for (trace, box) in zip(traces, layout.boxes) where box.width >= 1 {
+            drawHodograph(ctx, box: box, trace: trace, maxSpeed: maxSpeed, motion: content.motion)
         }
     }
 
-    private static func drawHodographCell(_ ctx: CGContext, cell: CGRect, trace: HodographChartContent.Trace, subtitle: [String],
-                                          readout: [String], headingLines: Int, readoutLines: Int, maxSpeed: Double,
-                                          motion: WindVector?, lineHeight: CGFloat) {
-        label(ctx, trace.title, at: CGPoint(x: cell.minX, y: cell.minY + 7), size: 11, bold: true)
-        for (k, line) in subtitle.enumerated() {
-            label(ctx, line, at: CGPoint(x: cell.minX, y: cell.minY + 21 + 12 * CGFloat(k)), size: 9.5, color: dim)
+    /// Where the hodograph viewport's parts go in `rect`. Per tier, from `full` down: the storm motion, notes and key
+    /// at the bottom across the width; one cell per trace, side by side or stacked, each with its title, heading and
+    /// readout above and below its diagram or in a column beside it; of these four arrangements the one with the
+    /// largest diagrams. The first tier whose diagrams reach its `minimumDiagram` is used, else `bare`. No line runs
+    /// past its cell (cut with "…"); with no trace, the notes alone from the top.
+    static func hodographLayout(_ rect: CGRect, content: HodographChartContent) -> HodographLayout {
+        let pad: CGFloat = 10
+        let area = rect.insetBy(dx: pad, dy: pad)
+        let n = content.traces.count
+        for tier in HodographLayout.Tier.allCases {
+            let footer = hodographFooter(content, tier: n == 0 ? .full : tier, width: area.width)
+            let footerHeight = footer.isEmpty ? 0 : 13 * CGFloat(footer.count) + 4
+            let body = CGRect(x: area.minX, y: area.minY, width: area.width, height: max(0, area.height - footerHeight))
+            let footerTop = n == 0 ? area.minY : body.maxY + 4
+            let footerLines = footer.enumerated().map { k, f in
+                hodographLine(f.text, x: area.minX, y: footerTop + 13 * (CGFloat(k) + 0.5), size: 10, role: f.role, pitch: 13)
+            }
+            guard n > 0 else {
+                return HodographLayout(tier: .full, stacked: false, beside: false, boxes: [],
+                                       lines: footerLines.filter { $0.rect.maxY <= rect.maxY })
+            }
+            var best: (size: CGFloat, boxes: [CGRect], lines: [HodographLayout.Line], stacked: Bool, beside: Bool)?
+            for stacked in n > 1 ? [false, true] : [false] {
+                let cells: [CGRect] = (0..<n).map { k in
+                    let count = CGFloat(n), i = CGFloat(k)
+                    if stacked {
+                        let h = (body.height - pad * (count - 1)) / count
+                        return CGRect(x: body.minX, y: body.minY + i * (h + pad), width: body.width, height: h)
+                    }
+                    let w = (body.width - pad * (count - 1)) / count
+                    return CGRect(x: body.minX + i * (w + pad), y: body.minY, width: w, height: body.height)
+                }
+                for beside in tier == .bare ? [false] : [false, true] {
+                    guard let c = hodographCells(content.traces, cells: cells, tier: tier, beside: beside),
+                          c.size > (best?.size ?? -.infinity) + 0.5 else { continue }
+                    best = (c.size, c.boxes, c.lines, stacked, beside)
+                }
+            }
+            if let best, best.size >= tier.minimumDiagram || tier == .bare {
+                return HodographLayout(tier: tier, stacked: best.stacked, beside: best.beside, boxes: best.boxes,
+                                       lines: best.lines + footerLines)
+            }
         }
-        let headTop = cell.minY + 16 + 12 * CGFloat(headingLines) + 4
-        let readoutHeight = CGFloat(readoutLines) * lineHeight + 6
-        let size = max(0, min(cell.width, cell.maxY - readoutHeight - headTop))
-        let box = CGRect(x: cell.midX - size / 2, y: headTop, width: size, height: size)
-        for (k, line) in readout.enumerated() {
-            label(ctx, line, at: CGPoint(x: cell.minX, y: box.maxY + 6 + lineHeight * (CGFloat(k) + 0.5)), size: 10)
+        return HodographLayout(tier: .bare, stacked: false, beside: false, boxes: [], lines: [])
+    }
+
+    /// The lines under the diagrams for `tier`, cut to `width`: why there is no VAD, the storm motion, the notes and
+    /// the key (`titles`: the first two in a line each; `bare`: none).
+    private static func hodographFooter(_ content: HodographChartContent, tier: HodographLayout.Tier,
+                                        width: CGFloat) -> [(text: String, role: HodographLayout.Role)] {
+        var lines: [(text: String, role: HodographLayout.Role)] = []
+        func add(_ string: String, _ role: HodographLayout.Role, wrapped: Bool) {
+            for line in wrapped ? wrap(string, width: width, size: 10) : [string] {
+                let cut = fit(line, width: width, size: 10)
+                if !cut.isEmpty { lines.append((cut, role)) }
+            }
         }
-        guard size >= 60 else { return }
+        switch tier {
+        case .full, .compact:
+            if let message = content.message { add(message, .accent, wrapped: true) }
+            if let title = content.motionTitle, content.motion != nil { add("× storm motion in use: " + title, .accent, wrapped: true) }
+            for note in content.footer { add(note, .note, wrapped: true) }
+            add(tier == .full ? HodographChartContent.key : HodographChartContent.compactKey, .note, wrapped: true)
+        case .titles:
+            if let message = content.message { add(message, .accent, wrapped: false) }
+            if let title = content.motionTitle, let motion = content.motion {
+                add("× storm motion " + HodographChartContent.wind(motion) + " · " + title, .accent, wrapped: false)
+            }
+        case .bare:
+            break
+        }
+        return lines
+    }
+
+    /// The traces' diagrams and text in `cells` (all of one size) for `tier`: above and below the diagram, or
+    /// (`beside`) in a column right of it, as narrow as lets the text fit the cell's height (from 150 points or the
+    /// widest title, in steps of 30). Nil when the text does not fit beside a diagram of the tier's minimum.
+    private static func hodographCells(_ traces: [HodographChartContent.Trace], cells: [CGRect], tier: HodographLayout.Tier,
+                                       beside: Bool) -> (size: CGFloat, boxes: [CGRect], lines: [HodographLayout.Line])? {
+        guard let cell = cells.first, cell.width > 0, cell.height > 0 else { return nil }
+        typealias Text = (title: [String], heading: [String], readout: [String])
+        func texts(_ width: CGFloat) -> [Text] { traces.map { hodographText($0, tier: tier, width: width) } }
+        // Title lines 14 points apart, heading lines 12 (from 1 point down), readout lines 13 (from 6 points below).
+        func height(_ t: Text) -> CGFloat {
+            14 * CGFloat(t.title.count) + 12 * CGFloat(t.heading.count) + (t.readout.isEmpty ? 0 : 6 + 13 * CGFloat(t.readout.count))
+        }
+        var lines: [HodographLayout.Line] = []
+        func add(_ t: Text, x: CGFloat, top: CGFloat, titleLines: Int, readoutTop: CGFloat?) {
+            for (k, s) in t.title.enumerated() {
+                lines.append(hodographLine(s, x: x, y: top + 14 * (CGFloat(k) + 0.5), size: 11, bold: true, role: .title, pitch: 14))
+            }
+            let headingTop = top + 14 * CGFloat(titleLines)
+            for (k, s) in t.heading.enumerated() {
+                lines.append(hodographLine(s, x: x, y: headingTop + 1 + 12 * (CGFloat(k) + 0.5), size: 9.5, role: .heading, pitch: 12))
+            }
+            let first = readoutTop ?? headingTop + 12 * CGFloat(t.heading.count) + 6
+            for (k, s) in t.readout.enumerated() {
+                lines.append(hodographLine(s, x: x, y: first + 13 * (CGFloat(k) + 0.5), size: 10, role: .readout, pitch: 13))
+            }
+        }
+        if !beside {
+            // Side by side, the diagrams line up: every cell leaves room for the longest heading and readout.
+            let all = texts(cell.width)
+            let titleLines = all.map(\.title.count).max() ?? 0
+            let headingLines = CGFloat(all.map(\.heading.count).max() ?? 0)
+            let readoutLines = CGFloat(all.map(\.readout.count).max() ?? 0)
+            let head = titleLines > 0 ? 14 * CGFloat(titleLines) + 12 * headingLines + 6 : 0
+            let foot = readoutLines > 0 ? 6 + 13 * readoutLines : 0
+            let size = min(cell.width, cell.height - head - foot)
+            guard size > 0 else { return nil }
+            let boxes = cells.map { CGRect(x: $0.midX - size / 2, y: $0.minY + head, width: size, height: size) }
+            for (k, c) in cells.enumerated() {
+                add(all[k], x: c.minX, top: c.minY, titleLines: titleLines, readoutTop: boxes[k].maxY + 6)
+            }
+            return (size, boxes, lines)
+        }
+        // A column no narrower than 150 points and the titles, so that they stay whole and the readout reads.
+        let minimum = max(tier.minimumDiagram, 24)
+        let titles = traces.map { textWidth($0.title, size: 11, bold: true).rounded(.up) + 1 }.max() ?? 0
+        var width = max(150, titles, cell.width - cell.height - 10)
+        while cell.width - width - 10 >= minimum {
+            if texts(width).allSatisfy({ height($0) <= cell.height }) {
+                let size = min(cell.height, cell.width - width - 10).rounded(.down)
+                let all = texts(cell.width - size - 10)
+                let boxes = cells.map { CGRect(x: $0.minX, y: $0.minY, width: size, height: size) }
+                for (k, c) in cells.enumerated() {
+                    add(all[k], x: boxes[k].maxX + 10, top: c.minY, titleLines: all[k].title.count, readoutTop: nil)
+                }
+                return (size, boxes, lines)
+            }
+            width += 30
+        }
+        return nil
+    }
+
+    /// One trace's title, heading and readout for `tier`, wrapped to `width` (a word wider than it cut).
+    private static func hodographText(_ trace: HodographChartContent.Trace, tier: HodographLayout.Tier,
+                                      width: CGFloat) -> (title: [String], heading: [String], readout: [String]) {
+        func lines(_ strings: [String], size: CGFloat, bold: Bool = false, continuation: String = "") -> [String] {
+            strings.flatMap { wrap($0, width: width, size: size, bold: bold, continuation: continuation) }
+                .map { fit($0, width: width, size: size, bold: bold) }.filter { !$0.isEmpty }
+        }
+        let title = lines([trace.title], size: 11, bold: true)
+        switch tier {
+        case .full:
+            return (title, lines([trace.subtitle], size: 9.5), lines(trace.readout, size: 10, continuation: "   "))
+        case .compact:
+            var heading = lines([trace.subtitle], size: 9.5)
+            if heading.count > 2 { heading = [heading[0], fit(heading[1], width: width, size: 9.5, more: true)] }
+            return (title, heading, lines(trace.compact, size: 10, continuation: "   "))
+        case .titles:
+            // One line: the title's first part when it is longer ("Radar VAD"; the time is the viewport's).
+            let first = title.first.map { $0.hasSuffix(" ·") ? String($0.dropLast(2)) : $0 }
+            return (first.map { [$0] } ?? [], [], [])
+        case .bare:
+            return ([], [], [])
+        }
+    }
+
+    private static func hodographLine(_ text: String, x: CGFloat, y: CGFloat, size: CGFloat, bold: Bool = false,
+                                      role: HodographLayout.Role, pitch: CGFloat) -> HodographLayout.Line {
+        HodographLayout.Line(text: text, at: CGPoint(x: x, y: y), size: size, bold: bold, role: role,
+                             rect: CGRect(x: x, y: y - pitch / 2, width: textWidth(text, size: size, bold: bold), height: pitch))
+    }
+
+    /// `string` cut with "…" to fit `width` (`more`: it continues elsewhere, so it ends in "…" anyway); empty when not
+    /// even "…" fits.
+    static func fit(_ string: String, width: CGFloat, size: CGFloat, bold: Bool = false, more: Bool = false) -> String {
+        if !more, textWidth(string, size: size, bold: bold) <= width { return string }
+        let characters = Array(string)
+        func cut(_ count: Int) -> String {
+            var kept = String(characters[..<count]).trimmingCharacters(in: .whitespaces)
+            if kept.hasSuffix("·") { kept = String(kept.dropLast()).trimmingCharacters(in: .whitespaces) }
+            return kept + "…"
+        }
+        var low = 0, high = characters.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if textWidth(cut(mid), size: size, bold: bold) <= width { low = mid } else { high = mid - 1 }
+        }
+        let result = cut(low)
+        return textWidth(result, size: size, bold: bold) <= width ? result : ""
+    }
+
+    /// One trace's hodograph in the square `box` on the shared speed scale; its labels from 60 points up.
+    private static func drawHodograph(_ ctx: CGContext, box: CGRect, trace: HodographChartContent.Trace, maxSpeed: Double,
+                                      motion: WindVector?) {
+        let size = box.width
+        let labelled = size >= 60
         let c = CGPoint(x: box.midX, y: box.midY)
         let scale = (size / 2) / CGFloat(maxSpeed)
         func hp(_ w: WindVector) -> CGPoint { CGPoint(x: c.x + CGFloat(w.u) * scale, y: c.y - CGFloat(w.v) * scale) }
@@ -170,13 +392,15 @@ extension AnalysisCharts {
         while ring <= maxSpeed {
             let r = CGFloat(ring) * scale
             ctx.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-            label(ctx, "\(Int(ring))", at: CGPoint(x: c.x + sx * (r * 0.707 + 2), y: c.y - sy * r * 0.707), size: 8, color: dim,
-                  align: sx > 0 ? 0 : 1)
+            if labelled {
+                label(ctx, "\(Int(ring))", at: CGPoint(x: c.x + sx * (r * 0.707 + 2), y: c.y - sy * r * 0.707), size: 8, color: dim,
+                      align: sx > 0 ? 0 : 1)
+            }
             ring += 10
         }
         stroke(ctx, [CGPoint(x: box.minX, y: c.y), CGPoint(x: box.maxX, y: c.y)], frame, width: 1)
         stroke(ctx, [CGPoint(x: c.x, y: box.minY), CGPoint(x: c.x, y: box.maxY)], frame, width: 1)
-        label(ctx, "m/s", at: CGPoint(x: box.minX, y: box.minY + 4), size: 8, color: dim)
+        if labelled { label(ctx, "m/s", at: CGPoint(x: box.minX, y: box.minY + 4), size: 8, color: dim) }
         if trace.model { ctx.setLineDash(phase: 0, lengths: [5, 3]) }
         for (a, b) in zip(levels, levels.dropFirst()) {
             stroke(ctx, [hp(a.wind), hp(b.wind)], heightColor((a.height + b.height) / 2), width: 2)
@@ -239,6 +463,7 @@ extension AnalysisCharts {
             taken.append(rect)
             label(ctx, text, at: CGPoint(x: rect.minX, y: rect.midY), size: size, color: color, bold: bold)
         }
+        guard labelled else { return }
         for m in movers { place(m.text, at: m.at, gap: 7, size: 9.5, color: m.color, bold: true) }
         for h in heights { place(h.text, at: h.at, gap: 5, size: 9, color: text, bold: false) }
     }

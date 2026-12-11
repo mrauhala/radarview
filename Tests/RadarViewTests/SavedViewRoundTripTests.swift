@@ -229,7 +229,7 @@ struct SavedViewRoundTripTests {
         model.analysis.userFreezingLevel = 2800
         model.environment.preferences.isotherms = true
         model.environment.preferences.panel = true
-        model.pinned = (Cursor4D(point: GeoPoint(latitude: 64.9, longitude: 26.3), height: 2500, time: t1400), 1)
+        model.pinned = (Cursor4D(point: GeoPoint(latitude: 64.9, longitude: 26.3), height: 2500, time: t1400), min(1, model.viewports.count - 1))
         model.focus(2)
         model.rebuildDerived()
     }

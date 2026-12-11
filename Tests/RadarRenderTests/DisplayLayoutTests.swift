@@ -181,10 +181,48 @@ import Testing
         #expect(!placed.contains { $0.annotation == 0 }, "no room beside Kalasatama: left out, not put beside Lehtisaari")
         #expect(placed.contains { $0.annotation == 1 })
         #expect(!placed.contains { $0.annotation == 2 }, "marker outside the panel")
+        let leftOut = renderer.annotationLabels(near, clip: rect, avoiding: nil).leftOut
+        #expect(leftOut.map(\.annotation) == [0], "reported as left out: \(leftOut)")
         // 12 km: Kalasatama well inside, labelled beside its marker.
         let (wide, widePlaced) = layout(metresPerPixel: 12_000 / 287.5)
         let label = try #require(widePlaced.first { $0.annotation == 0 })
         #expect(Renderer.distance(pixel(kalasatama, wide), to: label.box) <= Renderer.labelLeader)
+    }
+
+    /// The gap audit's case (Helsinki, 1×2 layout at 20 km): the two markers 90 points apart, Kalasatama's label
+    /// pushed left by the colour bar. Before, it ran under the Lehtisaari marker and "Lehtisaari" was drawn over it; now
+    /// both are beside their own markers, clear of each other and of the other marker.
+    @Test func closeMarkersKeepTheirLabelsApart() throws {
+        let context = try #require(PPIRenderTests.context)
+        let renderer = try Renderer(context: context, uiScale: 1)
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 270)
+        let kalasatama = GeoPoint(latitude: 60.187, longitude: 24.977), lehtisaari = GeoPoint(latitude: 60.1847, longitude: 24.869)
+        var v = Self.viewport(rect, camera: Camera(centre: GeoPoint(latitude: 60.2, longitude: 24.9), metresPerPixel: 20_000 / 135))
+        v.overlays.colorBar = true
+        let grid = ProductGrid(site: GeoPoint(latitude: 60.5562, longitude: 24.4956), spacing: 1000, nx: 1, ny: 1,
+                               originX: 0, originY: 0, values: [0])!
+        v.productGrids = [ProductGridLayer(grid: grid, scale: ColorScales.scale(for: .dbzh))]
+        v.annotations = [
+            MapAnnotation(color: RGBA8(hex: 0xffffff), markers: [kalasatama], markerSize: 4, label: ["Kalasatama (obs)"], labelPoint: kalasatama),
+            MapAnnotation(color: RGBA8(hex: 0xffffff), markers: [lehtisaari], markerSize: 4, label: ["Lehtisaari"], labelPoint: lehtisaari),
+        ]
+        let result = renderer.annotationLabels(v, clip: rect, avoiding: nil)
+        try #require(result.placements.count == 2, "\(result.leftOut)")
+        let points = [kalasatama, lehtisaari].map { p -> SIMD2<Float> in
+            let q = v.camera.pixel(for: p, centrePixel: v.centrePixel)
+            return SIMD2(Float(q.x).rounded(), Float(q.y).rounded())
+        }
+        // Each marker as drawn (4 points and the outline).
+        let markers = points.map { SIMD4($0.x - 5, $0.y - 5, $0.x + 5, $0.y + 5) }
+        let bar = try #require(renderer.colorBarPanel(v, clip: rect))
+        for p in result.placements {
+            let other = 1 - p.annotation
+            #expect(Renderer.distance(points[p.annotation], to: p.box) <= Renderer.labelLeader, "label \(p.annotation) off its marker")
+            #expect(!Renderer.overlaps(p.box, markers[other]), "label \(p.annotation) \(p.box) over marker \(other) \(markers[other])")
+            #expect(!Renderer.overlaps(p.box, bar))
+        }
+        #expect(!Renderer.overlaps(result.placements[0].box, result.placements[1].box))
+        #expect(result.leftOut.isEmpty)
     }
 
     // MARK: Gate loupe

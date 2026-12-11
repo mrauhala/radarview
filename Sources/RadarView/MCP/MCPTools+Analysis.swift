@@ -273,6 +273,12 @@ extension MCPToolbox {
                     "sweep": Schema.integer("Only this sweep (file order)", minimum: 0, maximum: 60),
                     "elevation": Schema.number("Only the sweep nearest this elevation", minimum: -2, maximum: 90),
                     "quantities": Schema.array(quantity, "Only these quantities", maxItems: 20),
+                    "difference": Schema.object([
+                        "quantity": Schema.string("B's (default A's)", maxLength: 20),
+                        "sweep": Schema.integer("B's sweep", minimum: 0, maximum: 60),
+                        "elevation": Schema.number("Or B's elevation (default A's)", minimum: -2, maximum: 90),
+                    ], description: "B − A: A is sweep/elevation (default lowest) and the first of quantities; both gates "
+                        + "(heights, scan times) and B − A, or why they are not comparable"),
                  ]) { a, _ in a }, required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.probe(args, ctx)
@@ -302,7 +308,8 @@ extension MCPToolbox {
                         "lat": Schema.latitude(), "lon": Schema.longitude(),
                         "bearing_deg": Schema.number("Direction of the line", minimum: 0, maximum: 360),
                         "length_km": Schema.number("Length", minimum: 2, maximum: 400),
-                    ], required: ["lat", "lon", "bearing_deg"], description: "Alternative to start/end"),
+                    ].merging(Self.cellThroughProperties) { a, _ in a },
+                    description: "Instead of end: lat/lon with bearing_deg, or a cell (from start, else the radar)"),
                     "quantity": Schema.string("Quantity (default DBZH)", maxLength: 20),
                     "top_km": Schema.number("Top (km MSL)", minimum: 1, maximum: 20, default: 12),
                     "columns": Schema.integer("Samples along the line", minimum: 10, maximum: 120, default: 60),
@@ -485,6 +492,13 @@ extension MCPToolbox {
         } else if let e = args.double("elevation"), let best = sweeps.min(by: { abs(volume.sweeps[$0].elevation - e) < abs(volume.sweeps[$1].elevation - e) }) {
             sweeps = [best]
         }
+        var difference: GateDifference?, pair: (a: Int, b: Int)?
+        if let raw = args["difference"], raw.objectValue != nil {
+            let spec = MCPArguments(raw)
+            let d = try Self.differencePair(volume, loaded: loaded, point: p, args: args, spec: spec)
+            (difference, pair) = (d.difference, (d.a, d.b))
+            sweeps = d.a == d.b ? [d.a] : [d.a, d.b]
+        }
         let wanted = args.strings("quantities").map { Set(Self.resolveQuantities($0, in: volume, defaults: [])) }
         var rows: [JSONValue] = []
         var shearKernel: LLSDShear.Kernel?
@@ -512,24 +526,100 @@ extension MCPToolbox {
             rows.append(.object(row))
         }
         let rangeFlags = sweepFlags(loaded, sweepIndex: sweeps.first ?? 0, groundRange: polar.range, azimuth: polar.azimuth, velocity: false)
-        let result: JSONValue = [
+        var result: [String: JSONValue] = [
             "radar": radarDescription(loaded), "time": Self.iso(loaded.time), "point": p.json,
             "range_km": .rounded(polar.range / 1000, 1), "azimuth_deg": .rounded(polar.azimuth, 1),
             "sweeps": .array(rows), "range_flags": .array(rangeFlags.map { .string($0) }),
         ]
+        if let difference, let pair { result["difference"] = Self.differenceJSON(difference, sweeps: pair) }
         let low = rows.first.flatMap { $0["values"]?.objectValue }
         let z = (low?["DBZH"] ?? low?["TH"]).map { $0.doubleValue.map { String(format: "%.1f dBZ", $0) } ?? ($0.stringValue ?? "?") } ?? "n/a"
         return .data("\(loaded.siteID) \(ISOTime.string(loaded.time)) at \(String(format: "%.4f, %.4f", p.latitude, p.longitude)): "
-                     + String(format: "%.1f km from the radar, ", polar.range / 1000) + "lowest sweep reflectivity \(z); \(rows.count) sweep(s) read."
+                     + String(format: "%.1f km from the radar, ", polar.range / 1000)
+                     + (difference.map { Self.differenceSentence($0) } ?? "lowest sweep reflectivity \(z); \(rows.count) sweep(s) read.")
                      + (shearKernel.map {
                          String(format: " ASHR/RSHR: LLSD plane fit over %d rays × %d gates (%.1f × %.1f km here, llsd_kernel_km; %@ kernel)%@: "
                                 + "a couplet of 1–2 gates reads as a fraction of its ΔV/separation (find_couplets).",
                                 $0.rays, $0.bins, $0.across / 1000, $0.along / 1000, kernelPreset.rawValue,
                                 kernelPreset == .fine ? ", no median: noisier" : " after a 3×3 median")
                      } ?? ""),
-                     result)
+                     .object(result))
     }
 
+    /// The two gates of `probe`'s `difference`: A on `sweep` (or the sweep nearest `elevation`, else the lowest) with
+    /// the first of `quantities`, B on `difference.sweep` (or nearest `difference.elevation`, else the sweep at A's
+    /// elevation carrying B's quantity) with `difference.quantity` (else A's). Sweeps are picked as the viewer picks
+    /// them (`SweepMatching`: on NEXRAD the preferred of the split cuts and repeats at an elevation).
+    static func differencePair(_ volume: RadarVolume, loaded: LoadedVolume, point: LatLon, args: MCPArguments,
+                               spec: MCPArguments) throws -> (difference: GateDifference, a: Int, b: Int) {
+        let named = Self.resolveQuantities(args.strings("quantities"), in: volume, defaults: []).first
+        let other = spec.string("quantity").flatMap { Self.resolveQuantities([$0], in: volume, defaults: []).first }
+        guard let qa = named ?? other else {
+            throw ToolFailure("difference needs a quantity: the first of quantities (A), or difference.quantity (B; A takes the same).")
+        }
+        let qb = other ?? qa
+        func pick(_ q: Quantity, sweep: Int?, elevation: Double?, like reference: Int?, role: String) throws -> Int {
+            if let sweep {
+                guard volume.sweeps.indices.contains(sweep) else {
+                    throw ToolFailure("Sweep \(sweep) does not exist (0…\(volume.sweeps.count - 1)).")
+                }
+                return sweep
+            }
+            let order = SweepMatching.ppiOrder(volume, quantity: q)
+            guard !order.isEmpty else { throw ToolFailure("\(role)'s quantity \(q.name) is on no PPI sweep of this volume.") }
+            if let elevation {
+                return order.min { abs(volume.sweeps[$0].elevation - elevation) < abs(volume.sweeps[$1].elevation - elevation) } ?? order[0]
+            }
+            return SweepMatching.match(in: volume, quantity: q, like: reference.map { volume.sweeps[$0] }) ?? order[0]
+        }
+        let a = try pick(qa, sweep: args.int("sweep"), elevation: args.double("elevation"), like: nil, role: "A")
+        let b = try pick(qb, sweep: spec.int("sweep"), elevation: spec.double("elevation"), like: a, role: "B")
+        guard a != b || qa != qb else {
+            throw ToolFailure("B is A's gate (\(qa.name) on sweep \(a)): give difference another sweep, elevation or quantity.")
+        }
+        func side(_ s: Int, _ q: Quantity) -> GateDifference.Side {
+            let sweep = volume.sweeps[s]
+            let sample = loaded.gpu.sweeps[safe: s].flatMap {
+                PolarSampler.sample(volume: volume, sweepIndex: s, lut: $0.lut, at: point.geoPoint, primary: q)
+            }
+            let gate = sample?.values.first { $0.quantity == q }
+            return GateDifference.Side(quantity: q, state: gate?.state ?? (sample == nil ? .outside : nil), value: gate?.value,
+                                       elevation: sweep.elevation, beamCentre: sample?.beamCentreHeight,
+                                       beamBottom: sample?.beamBottomHeight, beamTop: sample?.beamTopHeight,
+                                       time: sweep.startTime ?? volume.nominalTime, site: volume.site.id)
+        }
+        return (GateDifference(a: side(a, qa), b: side(b, qb)), a, b)
+    }
+
+    static func differenceJSON(_ d: GateDifference, sweeps: (a: Int, b: Int)) -> JSONValue {
+        func side(_ s: GateDifference.Side, _ sweep: Int) -> JSONValue {
+            var o: [String: JSONValue] = [
+                "sweep": .int(sweep), "quantity": .string(s.quantity.name),
+                "value": s.number.map { Self.value($0, s.quantity) } ?? .string(GateDifference.stateWord(s.state)),
+                "elevation_deg": s.elevation.map { .rounded($0, 2) } ?? .null, "scan_time": Self.iso(s.time),
+            ]
+            for (key, h) in [("beam_centre_km_msl", s.beamCentre), ("beam_bottom_km_msl", s.beamBottom), ("beam_top_km_msl", s.beamTop)] {
+                o[key] = h.map { .rounded($0 / 1000, 2) } ?? .null
+            }
+            return .object(o)
+        }
+        var o: [String: JSONValue] = ["a": side(d.a, sweeps.a), "b": side(d.b, sweeps.b), "units": d.units.map { .string($0) } ?? .null,
+                                      "b_minus_a": d.notComparable == nil ? d.raw.map { Self.value($0, d.b.quantity) } ?? .null : .null,
+                                      "rule": .string(GateDifference.rule)]
+        if let reason = d.notComparable {
+            o["not_comparable"] = .string(reason)
+        } else if let parts = d.parts {
+            o["text"] = .string("B − A  " + parts.joined(separator: " · "))
+        }
+        return .object(o)
+    }
+
+    static func differenceSentence(_ d: GateDifference) -> String {
+        if d.notComparable == nil, let parts = d.parts { return "B − A " + parts.joined(separator: " · ") + "." }
+        return "B − A not given: " + (d.notComparable ?? "no difference") + "."
+    }
+
+    // MARK: vertical_profile
     // MARK: vertical_profile
 
     func verticalProfile(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
@@ -611,7 +701,16 @@ extension MCPToolbox {
         let loaded = try await analysisVolume(args, context, analysed: true)
         let volume = loaded.volume
         let start: GeoPoint, end: GeoPoint
-        if let a = args["start"], let b = args["end"], let la = a["lat"]?.doubleValue, let oa = a["lon"]?.doubleValue,
+        var cell: CellSectionChoice?
+        _ = try Self.cellSectionAim(args["through"], name: "through")
+        if let t = args["through"], Self.throughCell(t) {
+            // Through a cell, as the section viewport's section.through (one resolver); start is the observer.
+            guard args["end"] == nil else { throw ToolFailure("Give end or a cell's through, not both (with a cell, start is the observer).") }
+            let observer = args["start"].flatMap { s in s["lat"]?.doubleValue.flatMap { lat in s["lon"]?.doubleValue.map { GeoPoint(latitude: lat, longitude: $0) } } }
+            let choice = try await cellSection(t, name: "through", radar: loaded.siteID, key: loaded.key, observer: observer, context: context)
+            (start, end) = (choice.line.start, choice.line.end)
+            cell = choice
+        } else if let a = args["start"], let b = args["end"], let la = a["lat"]?.doubleValue, let oa = a["lon"]?.doubleValue,
            let lb = b["lat"]?.doubleValue, let ob = b["lon"]?.doubleValue {
             start = GeoPoint(latitude: la, longitude: oa)
             end = GeoPoint(latitude: lb, longitude: ob)
@@ -620,7 +719,7 @@ extension MCPToolbox {
                                                          length: (t["length_km"]?.doubleValue ?? 60) * 1000)
             (start, end) = (line.start, line.end)
         } else {
-            throw ToolFailure("Give start and end, or through {lat, lon, bearing_deg}.")
+            throw ToolFailure("Give start and end, or through {lat, lon, bearing_deg}, {cell} or {lat, lon, radius_km}.")
         }
         let line = Sphere.distanceAndBearing(from: start, to: end)
         guard line.distance >= 1000 else { throw ToolFailure("The line must be at least 1 km long.") }
@@ -676,16 +775,22 @@ extension MCPToolbox {
                 flags += sweepFlags(loaded, sweepIndex: i, groundRange: nil, velocity: true).map { "sweep \(i): \($0)" }
             }
         }
-        let result: JSONValue = [
+        var result: [String: JSONValue] = [
             "radar": radarDescription(loaded), "time": Self.iso(loaded.time), "quantity": .string(quantity.name),
             "start": start.latLon.json, "end": end.latLon.json, "length_km": .rounded(line.distance / 1000, 1),
             "bearing_deg": .rounded(line.bearing, 0), "mode": .string(args.string("mode") ?? "beam"),
             "distances_km": .array(distances), "heights_km_msl": .array(heights), "values": .array(values),
-            "maximum": maximum, "flags": .array(flags.map { .string($0) }),
+            "maximum": maximum, "flags": .array((flags + (cell?.notes ?? [])).map { .string($0) }),
         ]
-        return .data("\(quantity.name) section \(String(format: "%.0f km", line.distance / 1000)) long at \(ISOTime.string(loaded.time)), "
+        var through = ""
+        if let cell {
+            result["through_cell"] = Self.aimedJSON(cell)
+            through = String(format: "Through %@ at %@: %@; %@, bearing %.0f°. ", cell.label, ISOTime.string(cell.time), cell.line.coreText,
+                             Self.lineOrigin(cell.line, observer: cell.observer, radar: loaded.siteID), cell.line.bearing)
+        }
+        return .data(through + "\(quantity.name) section \(String(format: "%.0f km", line.distance / 1000)) long at \(ISOTime.string(loaded.time)), "
                      + "\(rows)×\(columns) samples" + (best.map { String(format: "; maximum %.1f at %.1f km height", $0.v, heights[$0.r].doubleValue ?? 0) } ?? "")
-                     + ".", result)
+                     + ".", .object(result))
     }
 
     /// cross_section_data's grid as printed: a value to 0.1, "-" for no echo, "x" outside every beam or without a

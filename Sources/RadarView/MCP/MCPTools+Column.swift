@@ -44,7 +44,7 @@ extension MCPToolbox {
                     "nearest_echo_elevation": Schema.number("Its sweep (default lowest 500 m)"),
                     "image": Schema.boolean("Also render a time–height image", default: false),
                     "filename": Schema.string("Image file name in the output folder", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", maxLength: 100),
-                    "detail": Schema.string("full adds per-sweep gate positions", enum: ["summary", "table", "full"], default: "table"),
+                    "detail": Schema.string("full adds per-sweep gate positions and edge.values", enum: ["summary", "table", "full"], default: "table"),
                  ], required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.columnHistory(args, ctx)
@@ -467,6 +467,10 @@ extension MCPToolbox {
                     "gate_length_m": .rounded(s.gateLength, 0), "value": .rounded(v, 1), "edge_margin_km": .rounded(e.margin / 1000, 2),
                     "inner_value": e.inner.map { .rounded($0, 1) } ?? "none"]
         }
+        // The edge values in short (all a `table` or `summary` call gets of them): when, and by how much the shrunk
+        // circle's value differs.
+        let edgeTimes = edgeList.compactMap { $0["time"]?.stringValue }
+        let edgeChanges = edgeList.compactMap { e in e["value"]?.doubleValue.flatMap { v in e["inner_value"]?.doubleValue.map { v - $0 } } }
         var result: [String: JSONValue] = [
             "radar": .string(radar), "point": point.json, "radius_km": .rounded(radius / 1000, 2),
             "range_from_radar_km": .rounded(polar.distance / 1000, 1), "azimuth_from_radar_deg": .rounded(polar.azimuth, 0),
@@ -485,6 +489,9 @@ extension MCPToolbox {
             "edge": [
                 "half_beam_km": .rounded(halfBeam / 1000, 2), "inner_radius_km": innerRadius >= 100 ? .rounded(innerRadius / 1000, 2) : .null,
                 "count": .int(edgeList.count),
+                "first": edgeTimes.first.map { .string($0) } ?? .null, "last": edgeTimes.last.map { .string($0) } ?? .null,
+                "value_minus_inner": edgeChanges.isEmpty ? .null : [.rounded(edgeChanges.min()!, 1), .rounded(edgeChanges.max()!, 1)],
+                "inner_none": .int(edgeList.count - edgeChanges.count),
                 "rule": .string("A value whose gate (the maximum's) lies within half a beam width of the circle's edge (across the beam at the "
                                 + "point's range) is edge_sensitive (* in the table): it depends on where the beam is taken to point. "
                                 + "inner_value is the same statistic within radius − half a beam width (\"none\": no value there)."),
@@ -585,12 +592,19 @@ extension MCPToolbox {
             content.append(.resourceLink(uri: url.absoluteString, name: url.lastPathComponent, description: "Time–height image", mimeType: "image/png"))
         }
         if let iso = columnIsotherms(columns, radar: radar, point: point).json { result["isotherms"] = iso }
-        // detail: "full" keeps everything; "table" (default) drops the per-sweep records (gate positions); "summary"
-        // also the table, the edge values and the long notes (the summary text has the table).
-        if detail != "full" { result["volumes"] = nil }
+        // detail: "full" keeps everything; "table" (default) drops the per-sweep records (gate positions) and the
+        // edge values (one record per flagged value, half the output: the table marks them, `edge` sums them up);
+        // "summary" also the table and the long notes (the summary text has the table).
+        if detail != "full" {
+            result["volumes"] = nil
+            if case .object(var e) = result["edge"] {
+                e["values"] = nil
+                if !edgeList.isEmpty { e["more"] = "each value with its inner_value and edge_margin_km: detail \"full\" (edge.values)" }
+                result["edge"] = .object(e)
+            }
+        }
         if detail == "summary" {
             for key in ["table", "times", "azimuth_convention", "method", "isotherms"] { result[key] = nil }
-            if case .object(var e) = result["edge"] { e["values"] = nil; result["edge"] = .object(e) }
         }
         let object = JSONValue.object(result)
         return ToolResult(content: [.text(summary + "\n\n" + object.prettyText)] + content, structured: ToolResult.withSummary(summary, object))

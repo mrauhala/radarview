@@ -156,7 +156,22 @@ extension MCPToolbox {
         // The caption band carries the data and map attribution (the in-scene credit would overlap viewports).
         scene.credit = nil
         host.renderer.loadBasemapDetail(for: scene)
-        return try host.renderer.renderImage(scene, width: width, height: height)
+        let image = try host.renderer.renderImage(scene, width: width, height: height)
+        // One note per viewport and reason, naming at most 4 labels.
+        var groups: [(viewport: Int, reason: String, labels: [String])] = []
+        for l in host.renderer.labelsLeftOut {
+            if let k = groups.firstIndex(where: { $0.viewport == l.viewport && $0.reason == l.reason }) {
+                groups[k].labels.append(l.label)
+            } else {
+                groups.append((l.viewport, l.reason, [l.label]))
+            }
+        }
+        labelsLeftOut = groups.map { g in
+            let names = g.labels.prefix(4).map { "\"\($0)\"" }.joined(separator: ", ") + (g.labels.count > 4 ? " and \(g.labels.count - 4) more" : "")
+            return "Viewport \(["A", "B", "C", "D"][safe: g.viewport] ?? "\(g.viewport)"): label\(g.labels.count == 1 ? "" : "s") \(names) "
+                + "left out (\(g.reason))."
+        }
+        return image
     }
 
     /// Waits (at most 2 min) for the hail maps on screen, computed in the background (`ViewerModel.hailMapsSettled`).
@@ -311,6 +326,7 @@ extension MCPToolbox {
                                 allowed: format == "jpeg" ? ["jpg", "jpeg"] : ["png"])
         await context.progress(0.3, of: 1, "Rendering \(width)×\(height)")
         let image = try await renderCaptioned(width: width, height: height)
+        notes += labelsLeftOut
         notes += viewportProblems()
         let data = try MCPImaging.encode(image, type: type)
         try data.write(to: url, options: .atomic)
@@ -479,6 +495,7 @@ extension MCPToolbox {
             for note in await settleStations(nil) where !notes.contains(note) { notes.append(note) }
             let image = try await renderCaptioned(width: width, height: height)
             images.append(image)
+            for note in labelsLeftOut where !notes.contains(note) { notes.append(note) }
             for problem in viewportProblems() where !notes.contains(problem) { notes.append(problem) }
             for (i, want) in asked {
                 guard let shown = model.currentSweep(i) else { continue }

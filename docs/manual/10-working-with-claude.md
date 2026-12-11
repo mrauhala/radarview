@@ -128,6 +128,11 @@ Things to know:
   reliabilities and a reliability of its own with reasons, and a view that shows its strongest couplet with the
   caliper in the window. On Moore (20 May 2013) the tornado is one track of 5 volumes, 0.6–1.7 km deep, moving
   towards 72° at 8.6 m/s, rated higher; at Utö (18 July 2017) the jet pairs make no track above low.
+- **Two sweeps at one point.** `probe` with `difference` reads a second sweep or quantity at the same point and
+  gives B − A with both gates' elevations, beam heights and scan times, as the probe panel does with
+  **View ▸ Compare Sweeps** (chapter 3). It withholds the number, saying why and keeping both values, when the
+  units differ, a gate has no value, the half-power beams do not overlap or touch, or the scans are more than
+  5 min apart.
 - **Images count against the client's tool-output limit.** `render_image` returns a copy at most 1280 px on its
   longer side by default (`inline_max_px`, up to 2000); the full-size file is in the output folder.
 - **No web access.** The server only downloads radar, lightning and station data from the supported providers.

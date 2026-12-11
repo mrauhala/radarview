@@ -198,6 +198,14 @@ over 40 km around the radar while the model value describes a grid cell: when th
 storm's inflow. The hodograph follows the time steps of its viewport and is not a map: pan and zoom do nothing
 in it. In `--render-png` it is `--plan hodograph`; for Claude it is the content `hodograph`.
 
+In a small viewport the text gives way before the diagrams, as the map legends do. The two diagrams go side by
+side or one above the other, with the text under or beside each, whichever leaves them largest; they keep one
+size, since they share the speed scale. The text is all there while each diagram is at least 120 points across.
+Down to 100 points the headings take at most two lines and the readout is short ("Shear 0.1–1/3/6 km
+1.9/2.5/5.5 m/s", "–" for a layer not reached). Down to 80 points only the titles and the storm motion are left,
+and below that only the diagrams. A B viewport of a 1200×600 image (1×2) shows the titles and the storm motion
+over two diagrams 135 points across.
+
 ![Hodograph viewport](img/03-hodograph.png)
 
 *Figure 3.9. KTLX 20:08 UTC with `--environment`: the 0.5° reflectivity (A) and the hodograph (B), the radar's VAD

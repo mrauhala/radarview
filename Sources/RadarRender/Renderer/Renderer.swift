@@ -36,6 +36,9 @@ public final class Renderer {
     /// Set while encoding when a view needs another frame without any change of the scene (the 3D view's
     /// jittered accumulation): the owner should draw again.
     public private(set) var wantsFollowUpFrame = false
+    /// Annotation labels the last frame left out although their point was on the map (`annotationLabels`), per
+    /// viewport index: an exported image's caller is told which.
+    public internal(set) var labelsLeftOut: [AnnotationLabelLeftOut] = []
 
     static let slotCount = 3
     let arenas: [FrameArena]
@@ -150,6 +153,7 @@ public final class Renderer {
         frameTheme = scene.theme
         frameCursor = scene.cursor
         wantsFollowUpFrame = false
+        labelsLeftOut = []
         basemapDetail?.beginFrame()
         let stats = statistics
         commandBuffer.addCompletedHandler { buffer in
@@ -362,7 +366,9 @@ public final class Renderer {
             let clipsMap = map != pass.clip && !map.isNull
             if clipsMap { setScissor(map, encoder: pass.encoder) }
             let credit = creditReserve?.index == index ? creditReserve?.box : nil
-            labelLayout = annotationLabelLayout(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit)
+            let labels = annotationLabels(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit)
+            labelLayout = labels.placements
+            labelsLeftOut += labels.leftOut.map { var l = $0; l.viewport = index; return l }
             // Station plots after the annotation labels (they keep clear of them), before the place names (which
             // give way to them).
             let stationLayout = stationPlotLayout(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit, labels: labelLayout)

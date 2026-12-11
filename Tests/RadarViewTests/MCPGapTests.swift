@@ -53,8 +53,9 @@ struct MCPGapTests {
     // MARK: column_history
 
     /// detail "table" (the default) keeps the summary, the time × elevation table, first_echo_aloft and the edge values
-    /// and drops the per-sweep records (the waterspout case's call returned over 25 000 tokens); "full" keeps them;
-    /// "summary" drops the table and the edge values too.
+    /// in short (count, first, last, value − inner range) and drops the per-sweep records (the waterspout case's call
+    /// returned over 25 000 tokens) and the list of edge values (about half of Helsinki's 42 000 characters); "full"
+    /// keeps them; "summary" drops the table too.
     @Test(.requiresMetal,
           .requiresFixtures("fmi-supercell-2009/200906281440_fikuo_PVOL.h5", "fmi-supercell-2009/200906281445_fikuo_PVOL.h5",
                             "fmi-supercell-2009/200906281450_fikuo_PVOL.h5"))
@@ -74,10 +75,21 @@ struct MCPGapTests {
         let (table, tableBytes) = try await run(nil)
         let (full, fullBytes) = try await run("full")
         let (summary, summaryBytes) = try await run("summary")
-        #expect(table["detail"] == "table" && table["table"] != nil && table["volumes"] == nil && table["edge"]?["values"] != nil)
+        #expect(table["detail"] == "table" && table["table"] != nil && table["volumes"] == nil && table["edge"]?["values"] == nil)
+        // The short form agrees with the list it stands for.
+        let values = try #require(full["edge"]?["values"]?.arrayValue)
+        let edge = try #require(table["edge"])
+        #expect(!values.isEmpty && edge["count"]?.intValue == values.count && full["edge"]?["count"]?.intValue == values.count)
+        #expect(edge["first"] == values.first?["time"] && edge["last"] == values.last?["time"] && edge["more"] != nil)
+        let changes = values.compactMap { v in v["value"]?.doubleValue.flatMap { a in v["inner_value"]?.doubleValue.map { a - $0 } } }
+        let range = (edge["value_minus_inner"]?.arrayValue ?? []).compactMap { $0.doubleValue }
+        #expect(range.count == 2 && abs(range[0] - (changes.min() ?? .nan)) < 0.11 && abs(range[1] - (changes.max() ?? .nan)) < 0.11,
+                "\(range)")
+        #expect(edge["inner_none"]?.intValue == values.count - changes.count)
         #expect(table["first_echo_aloft"] != nil, "first_echo_aloft is kept (null when none)")
         #expect(full["volumes"]?.arrayValue?.count == 3 && full["edge"]?["values"] != nil)
         #expect(summary["table"] == nil && summary["volumes"] == nil && summary["edge"]?["values"] == nil && summary["summary"] != nil)
+        #expect(summary["edge"]?["count"] == edge["count"] && summary["edge"]?["first"] == edge["first"])
         #expect(summaryBytes < tableBytes && tableBytes * 2 < fullBytes, "\(summaryBytes) < \(tableBytes) ≪ \(fullBytes)")
     }
 
