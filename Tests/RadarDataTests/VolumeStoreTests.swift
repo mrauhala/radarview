@@ -180,7 +180,10 @@ private final class ProgressLog: Sendable {
         let ref = reference(host, "202612081830_fivih_PVOL.h5")
 
         let task = Task { try await store.localURL(for: ref) }
-        #expect(await waitUntil { !hiddenFiles(in: directory).isEmpty })
+        // The transfer is under way and held at the gate. (The temporary file alone is not enough: it exists before
+        // the transfer starts, and a download cancelled in between never starts one, so there is nothing to stop.)
+        await gate.held.wait(for: 1)
+        #expect(!hiddenFiles(in: directory).isEmpty)
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         // The transfer itself was stopped and its temporary file removed.
