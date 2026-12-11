@@ -274,12 +274,12 @@ extension Renderer {
     }
 
     /// The legend panel of `viewport`'s station plots: lower right of the map, above the lightning legend when both
-    /// are shown, left of the colour bar where they share rows and wrapped to the room left (`legendPanel`; the credit
-    /// line wraps short of them; plots and place names keep clear).
+    /// are shown, left of the colour bar where they share rows, in the form that suits the map (`legendPanel(forms:)`:
+    /// compact on small maps; the credit line wraps short of them; plots and place names keep clear).
     func stationLegendPanel(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> LegendPanel? {
         guard let layer = viewport.stations, !layer.legend.isEmpty else { return nil }
         let bottom = lightningLegendBox(viewport, clip: clip, uiScale: uiScale).map { $0.y - 4 * Float(uiScale) }
-        return legendPanel(viewport, clip: clip, uiScale: uiScale, lines: layer.legend, bottom: bottom)
+        return legendPanel(viewport, clip: clip, uiScale: uiScale, forms: [layer.legend] + layer.compactLegends, bottom: bottom)
     }
 
     func stationLegendBox(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> SIMD4<Float>? {

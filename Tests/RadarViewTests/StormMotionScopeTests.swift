@@ -29,9 +29,10 @@ struct StormMotionScopeTests {
         #expect(ahti.sameEvent(as: EventScope(sites: [String](), start: Self.at("2021-06-21T11:30:00Z"), end: Self.at("2021-06-21T11:40:00Z"))))
     }
 
-    @Test func aMotionSetForOneEventIsClearedForAnother() throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func aMotionSetForOneEventIsClearedForAnother() throws {
         let url = AnalysisCancellationTests.fixture
-        guard FileManager.default.fileExists(atPath: url.path), let context = try? RenderContext() else { return }
+        let context = try RenderContext()
         let volume = try ODIMReader.read(url: url)
         let site = AnalysisStore.siteID(volume)
         let model = ViewerModel(context: context, persists: false)
@@ -67,8 +68,9 @@ struct StormMotionScopeTests {
 
     /// A motion with no event of its own (set with nothing loaded, or back from an earlier session's settings) is
     /// cleared by the first event opened.
-    @Test func aMotionWithoutAnEventIsClearedByTheNextOne() throws {
-        guard let context = try? RenderContext() else { return }
+    @Test(.requiresMetal)
+    func aMotionWithoutAnEventIsClearedByTheNextOne() throws {
+        let context = try RenderContext()
         let model = ViewerModel(context: context, persists: false)
         let w = WindVector(speed: 12, directionFrom: 250)
         model.setStormMotion(.fixed(u: w.u, v: w.v, label: ""))

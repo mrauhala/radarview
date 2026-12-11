@@ -103,6 +103,23 @@ public enum CoupletCaliper {
             if rhohv == nil, let sqi, sqi < Self.noiseSQI { return String(format: "%.1f dBZ, SQI %.2f", dbz, sqi) }
             return nil
         }
+
+        /// `noise(minimumDBZ:) != nil` without the text: the couplet search tests every gate it reads.
+        public func isNoise(minimumDBZ: Double) -> Bool {
+            Self.isNoise(minimumDBZ: minimumDBZ, dbz: { dbz }, rhohv: { rhohv }, sqi: { sqi })
+        }
+
+        /// The noise test over values read when needed (`dbz` first; RHOHV only for echo of at least 5 dBZ; SQI only
+        /// without RHOHV): the same answer as `noise(minimumDBZ:) != nil` on all three.
+        @inlinable public static func isNoise(minimumDBZ: Double, dbz readDBZ: () -> Double?, rhohv readRHOHV: () -> Double?,
+                                              sqi readSQI: () -> Double?) -> Bool {
+            guard let dbz = readDBZ() else { return false }
+            guard dbz.isFinite else { return true }
+            if dbz < min(noiseDBZ, minimumDBZ) { return true }
+            if let rhohv = readRHOHV() { return rhohv < noiseRHOHV && dbz < strongEchoDBZ }
+            if let sqi = readSQI() { return sqi < noiseSQI }
+            return false
+        }
     }
 
     /// Reads the `GateEcho` of gates of one sweep: on the sweep itself, else on the sweeps at the same elevation (within
@@ -113,47 +130,92 @@ public enum CoupletCaliper {
         let volume: RadarVolume
         let sweepIndex: Int
         let others: [(index: Int, geometry: SweepGeometry)]
+        /// Where each of reflectivity (DBZH, then TH), RHOHV and SQI is read: the first sweep of the sweep itself and
+        /// `others` (in that order) that carries any of its quantities, with those moments in order; nil: none does.
+        /// Chosen once here; `echo(at:)` then reads only that sweep, as a search over the sweeps per gate would.
+        private let sources: [Source?]
+
+        struct Source: Sendable {
+            /// Nil: the gate's own sweep (its ray and bin); else the sweep the gate's position is looked up on.
+            var geometry: SweepGeometry?
+            var elevation: Double
+            var moments: [Moment]
+        }
 
         public init(volume: RadarVolume, sweepIndex s: Int, sameElevation: Double = 0.1) {
             self.volume = volume
             sweepIndex = s
-            guard volume.sweeps.indices.contains(s) else { others = []; return }
+            guard volume.sweeps.indices.contains(s) else { others = []; sources = [nil, nil, nil]; return }
             let sweep = volume.sweeps[s]
             func dt(_ k: Int) -> Double {
                 abs((volume.sweeps[k].startTime ?? volume.nominalTime).timeIntervalSince(sweep.startTime ?? volume.nominalTime))
             }
-            others = volume.sweeps.indices.filter { $0 != s && abs(volume.sweeps[$0].elevation - sweep.elevation) <= sameElevation }
+            let others = volume.sweeps.indices.filter { $0 != s && abs(volume.sweeps[$0].elevation - sweep.elevation) <= sameElevation }
                 .sorted { dt($0) < dt($1) }
                 .map { ($0, SweepGeometry(volume.sweeps[$0])) }
+            self.others = others
+            let candidates: [(index: Int, geometry: SweepGeometry?)] = [(s, nil)] + others.map { ($0.0, $0.1) }
+            sources = [[Quantity.dbzh, .th], [.rhohv], [.sqih]].map { quantities in
+                for (i, geometry) in candidates {
+                    let other = volume.sweeps[i]
+                    let moments = quantities.compactMap { other.moments[$0] }
+                    if !moments.isEmpty { return Source(geometry: geometry, elevation: other.elevation, moments: moments) }
+                }
+                return nil
+            }
         }
 
         public func echo(at gate: GatePick) -> GateEcho {
             guard volume.sweeps.indices.contains(sweepIndex) else { return GateEcho() }
-            let polar = LatLon(volume.site).distanceAndAzimuth(to: gate.position)
-            /// The value of the first of `quantities` with data at the gate (`noEcho` for an undetect gate), on the
-            /// first sweep that carries any of them; nil for no data or quantities not measured.
-            func read(_ quantities: [Quantity], noEcho: Double?) -> Double? {
-                for (i, geometry) in [(sweepIndex, nil as SweepGeometry?)] + others.map({ ($0.index, $0.geometry as SweepGeometry?) }) {
-                    let other = volume.sweeps[i]
-                    let moments = quantities.compactMap { other.moments[$0] }
-                    guard !moments.isEmpty else { continue }
-                    var ray: Int? = gate.ray, bin: Int? = gate.bin
-                    if let geometry {
-                        ray = geometry.ray(azimuth: polar.azimuth)
-                        bin = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: other.elevation)
-                            .flatMap { geometry.bin(slantRange: $0) }
-                    }
-                    guard let ray, let bin else { return nil }
-                    for moment in moments where ray < moment.plane.rays && bin < moment.plane.bins {
-                        let code = moment.plane[ray, bin]
-                        if let value = moment.encoding.value(code) { return value }
-                        if code == MomentEncoding.undetectCode { return noEcho }
-                    }
-                    return nil
+            var polar: (distance: Double, azimuth: Double)?
+            /// The value of the first of the source's moments with data at the gate (`noEcho` for an undetect gate); nil
+            /// for no data or a quantity not measured.
+            func read(_ source: Source?, noEcho: Double?) -> Double? {
+                guard let source else { return nil }
+                var ray: Int? = gate.ray, bin: Int? = gate.bin
+                if let geometry = source.geometry {
+                    let p = polar ?? LatLon(volume.site).distanceAndAzimuth(to: gate.position)
+                    polar = p
+                    ray = geometry.ray(azimuth: p.azimuth)
+                    bin = BeamGeometry.standard.slantRange(groundDistance: p.distance, elevation: source.elevation)
+                        .flatMap { geometry.bin(slantRange: $0) }
+                }
+                guard let ray, let bin else { return nil }
+                for moment in source.moments where ray < moment.plane.rays && bin < moment.plane.bins {
+                    let code = moment.plane[ray, bin]
+                    if let value = moment.encoding.value(code) { return value }
+                    if code == MomentEncoding.undetectCode { return noEcho }
                 }
                 return nil
             }
-            return GateEcho(dbz: read([.dbzh, .th], noEcho: -.infinity), rhohv: read([.rhohv], noEcho: nil), sqi: read([.sqih], noEcho: nil))
+            return GateEcho(dbz: read(sources[0], noEcho: -.infinity), rhohv: read(sources[1], noEcho: nil), sqi: read(sources[2], noEcho: nil))
+        }
+
+        /// `echo(at:).isNoise(minimumDBZ:)` for the gate at `ray`, `bin` of the sweep, reading only what the test needs
+        /// (`position` only for a quantity read on another sweep).
+        public func isNoise(ray: Int, bin: Int, minimumDBZ: Double, position: () -> LatLon) -> Bool {
+            guard volume.sweeps.indices.contains(sweepIndex) else { return false }
+            var polar: (distance: Double, azimuth: Double)?
+            func read(_ source: Source?, noEcho: Double?) -> Double? {
+                guard let source else { return nil }
+                var ray: Int? = ray, bin: Int? = bin
+                if let geometry = source.geometry {
+                    let p = polar ?? LatLon(volume.site).distanceAndAzimuth(to: position())
+                    polar = p
+                    ray = geometry.ray(azimuth: p.azimuth)
+                    bin = BeamGeometry.standard.slantRange(groundDistance: p.distance, elevation: source.elevation)
+                        .flatMap { geometry.bin(slantRange: $0) }
+                }
+                guard let ray, let bin else { return nil }
+                for moment in source.moments where ray < moment.plane.rays && bin < moment.plane.bins {
+                    let code = moment.plane[ray, bin]
+                    if let value = moment.encoding.value(code) { return value }
+                    if code == MomentEncoding.undetectCode { return noEcho }
+                }
+                return nil
+            }
+            return GateEcho.isNoise(minimumDBZ: minimumDBZ, dbz: { read(sources[0], noEcho: -.infinity) },
+                                    rhohv: { read(sources[1], noEcho: nil) }, sqi: { read(sources[2], noEcho: nil) })
         }
     }
 

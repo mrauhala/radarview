@@ -28,11 +28,11 @@ struct NEXRADBenchmark {
                      Self.configuration, label, times[0], times[times.count / 2], Self.runs))
     }
 
+    /// Only the volumes present are measured (a missing one is left out of the arguments rather than passing unmeasured).
     @Test(arguments: ["KTLX20130520_200356_V06.gz", "KMOB20261209_005741_V06", "TDFW20261208_000334_V08",
-                      "KTLX19990503_233134.gz"])
+                      "KTLX19990503_233134.gz"].filter { FileManager.default.fileExists(atPath: Fixtures.nexrad($0).path) })
     func volume(_ name: String) throws {
         let url = Fixtures.nexrad(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         var decoded = 0, moments = 0
         try measure("\(name) (\(size / 1_000_000) MB file), all moments") {
@@ -44,9 +44,9 @@ struct NEXRADBenchmark {
         try measure("\(name), DBZH only") { _ = try NEXRADReader.read(url: url, quantities: [.dbzh]) }
     }
 
-    @Test func chunks() throws {
+    @Test(.enabled(if: !Fixtures.nexradChunks("KMOB", 389).isEmpty, "needs the real-time chunks in Fixtures/nexrad/chunks/KMOB/389"))
+    func chunks() throws {
         let chunks = Fixtures.nexradChunks("KMOB", 389)
-        guard !chunks.isEmpty else { return }
         try measure("KMOB \(chunks.count) real-time chunks") { _ = try NEXRADReader.read(chunks: chunks) }
     }
 }

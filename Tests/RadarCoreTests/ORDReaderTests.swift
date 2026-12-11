@@ -166,8 +166,7 @@ struct ORDReaderTests {
         #expect(velocity.quantities == [.vradh])
     }
 
-    @Test func finnishSweepMatchesTheFullVolume() throws {
-        guard Fixtures.hasFMI else { return }
+    @Test(.enabled(if: Fixtures.hasFMI, Fixtures.missing)) func finnishSweepMatchesTheFullVolume() throws {
         let scan = try ODIMReader.read(url: try Fixtures.ord("2026_12_08_FI_fivih_SCAN"))
         let volume = try ODIMReader.read(url: Fixtures.fmi("202612081810_fivih_PVOL.h5"), quantities: [.dbzh, .th, .vradh])
         let a = try #require(scan.sweeps.first)

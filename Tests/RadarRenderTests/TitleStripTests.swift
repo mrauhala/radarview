@@ -9,8 +9,9 @@ struct TitleStripTests {
     /// diacritics (Czech, Slovak, Romanian site names), Northern, Inari and Skolt Sámi.
     static let required = "≥≤≈°±×·–−→←↑↓⇧⌥⌘⌃µ²³⁻¹₁₀ρφΔσθλ…äöåÄÖÅéèüßžšŽŠčČňřěůýçøæðþșțȘȚáđŋŧÁĐŊŦâõǥǧǩǯʒ✓●▶"
 
-    @Test func everyUICharacterHasAGlyph() throws {
-        guard let context = PPIRenderTests.context else { return }
+    @Test(.requiresMetal)
+    func everyUICharacterHasAGlyph() throws {
+        let context = try #require(PPIRenderTests.context)
         for style in [TextStyle.title, .label] {
             let atlas = try GlyphAtlas(device: context.device, style: style, scale: 2)
             let missing = Self.required.filter { !atlas.hasGlyph($0) }
@@ -19,8 +20,9 @@ struct TitleStripTests {
         #expect(Self.required.allSatisfy { GlyphAtlas.baseCharacters.contains($0) })
     }
 
-    @Test func narrowTitleKeepsTheViewportLetter() throws {
-        guard let context = PPIRenderTests.context else { return }
+    @Test(.requiresMetal)
+    func narrowTitleKeepsTheViewportLetter() throws {
+        let context = try #require(PPIRenderTests.context)
         let renderer = try Renderer(context: context, uiScale: 1)
         let title = "B  VRADDH · fikuo · 0.5° · 250 m · 120 km"
         #expect(Renderer.titleKeep(title) == 1)

@@ -10,7 +10,9 @@ import Testing
 
 /// Argument handling of the MCP tools added for the weak-signal case: colour ranges, annotations, loop frame sizes,
 /// the high-Nyquist low-sweep mark and couplet continuity.
-@Suite(.timeLimit(.minutes(1)))
+/// The limit is only a hang guard: each test takes milliseconds, but the suite waits for the main actor, which a
+/// loaded full run keeps busy for 40 s and more (one minute failed every test here at load average ~100).
+@Suite(.timeLimit(.minutes(10)))
 struct MCPArgumentTests {
     private func json(_ text: String) throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
@@ -50,10 +52,13 @@ struct MCPArgumentTests {
         #expect(SchemaValidator.validate(good, against: MCPToolbox.viewSchema, path: "view").isEmpty)
         #expect(SchemaValidator.validate(try json(#"{"colour_range": {"quantity": "VRADDH", "min": -8, "max": 8}}"#),
                                          against: MCPToolbox.viewSchema, path: "view").isEmpty)
-        for bad in [#"{"overlays": {"labels": "many"}}"#, #"{"links": {"cursor": false}}"#,
+        for bad in [#"{"overlays": {"labels": "many"}}"#, #"{"links": {"zoom": false}}"#,
                     #"{"annotations": {"add": [{"type": "rings", "lat": 61.5}]}}"#] {
             #expect(!SchemaValidator.validate(try json(bad), against: MCPToolbox.viewSchema, path: "view").isEmpty, "\(bad)")
         }
+        // The cursor link is always on: get_view_state's links.cursor is read-only, taken back and ignored.
+        #expect(SchemaValidator.validate(try json(#"{"links": {"cursor": false}}"#), against: MCPToolbox.viewSchema, path: "view").isEmpty)
+        #expect(MCPToolbox.withoutReadOnlyKeys(try json(#"{"links": {"cursor": false}}"#)) == ["links": [:]])
     }
 
     // MARK: annotations

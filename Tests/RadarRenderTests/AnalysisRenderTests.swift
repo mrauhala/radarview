@@ -75,8 +75,9 @@ import Testing
         #expect(VolumeSamplerReference.echoTopCeiling == 20_000)
     }
 
-    @Test func augmentedVolumeSharesPlanesAndAddsDerivedOnes() throws {
-        guard let context = PPIRenderTests.context else { return }
+    @Test(.requiresMetal)
+    func augmentedVolumeSharesPlanesAndAddsDerivedOnes() throws {
+        let context = try #require(PPIRenderTests.context)
         let base = Synthetic.volume([Synthetic.sweep(), Synthetic.sweep(elevation: 1.5)])
         let gpu = try GPUVolume.upload(base, context: context)
         var derived = base
@@ -112,8 +113,9 @@ import Testing
         }
     }
 
-    @Test func annotationsDrawOnPlanViews() throws {
-        guard let context = PPIRenderTests.context else { return }
+    @Test(.requiresMetal)
+    func annotationsDrawOnPlanViews() throws {
+        let context = try #require(PPIRenderTests.context)
         let renderer = try Renderer(context: context, uiScale: 1)
         let centre = GeoPoint(latitude: 60, longitude: 25)
         var viewport = Viewport(rect: CGRect(x: 0, y: 0, width: 200, height: 200), camera: Camera(centre: centre, metresPerPixel: 200))

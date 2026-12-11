@@ -30,6 +30,7 @@ import base64
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -150,8 +151,7 @@ def main():
     # Saved events go to a fresh folder in the output, never the user's (Application Support/RadarView/Events).
     saved_events = out / "saved-events"
     if saved_events.exists():
-        for f in saved_events.iterdir():
-            f.unlink()
+        shutil.rmtree(saved_events)   # files and any subfolders a previous run left
     os.environ["RADARVIEW_SAVED_EVENTS_DIR"] = str(saved_events)
     client = Client([binary, "--mcp", "--headless", "--output-dir", str(out)], transcript)
     failures = []
@@ -258,6 +258,7 @@ def main():
     # 3. Cells: the supercell north of Kuopio at 14:45 and its track.
     cells = step("list_cells", {"time": "2009-06-28T14:45Z", "max_cells": 5})
     track_id, core = None, {"lat": 63.40, "lon": 27.29}
+    check(bool(cells and cells["cells"]), f"list_cells lists cells at 14:45 ({len((cells or {}).get('cells') or [])})")
     if cells and cells["cells"]:
         c = cells["cells"][0]
         track_id, core = c["track_id"], c["max_dbz_at"]
@@ -294,8 +295,8 @@ def main():
                   f"rotation {r.get('vrot_ms')} ({r.get('elevation_deg')}° {r.get('sense')} {r.get('reliability')})  "
                   f"moderate+ {m.get('vrot_ms')} ({m.get('elevation_deg')}° {m.get('sense')})")
         # Rotation only when cyclonic/anticyclonic: radial-shear pairs carry no Vrot.
-        check(all((c["vrot_ms"] is None) != c["rotation"] for c in couplets["couplets"]),
-              "Vrot is given exactly for the rotational couplets")
+        check(bool(couplets["couplets"]) and all((c["vrot_ms"] is None) != c["rotation"] for c in couplets["couplets"]),
+              f"Vrot is given exactly for the rotational couplets ({len(couplets['couplets'])} couplets)")
         # At 14:55 on the 0.3° sweeps: a plausible ΔV/2 (about 7–13 m/s, convergent, since the reader drops the
         # fill rays that once made a 21 m/s artefact), and flags that say how far to trust it. The list is ranked by
         # reliability first, so 14:55 is asked for on its own.
@@ -303,10 +304,10 @@ def main():
                                                  "start": "2009-06-28T14:55Z", "end": "2009-06-28T14:55Z", "max_results": 30,
                                                  "group_by": "none"})[0]
         window = (only1455 or {}).get("structuredContent") or {}
-        check((window.get("continuity_volumes_outside_window") or 0) >= 1
+        check((window.get("continuity_volumes_outside_window") or 0) >= 1 and bool(window.get("couplets"))
               and all((c.get("other_volumes_loaded_15min") or 0) >= 1 for c in window.get("couplets", [])),
               f"a one-volume window checks continuity against the loaded volumes around it "
-              f"({window.get('continuity_volumes_outside_window')} outside the window)")
+              f"({window.get('continuity_volumes_outside_window')} outside the window, {len(window.get('couplets') or [])} couplets)")
         near = [c for c in window.get("couplets", [])
                 if c["time"][11:16] == "14:55" and c["elevation_deg"] < 1]
         # Prefer the 500 m sweep: the 125 m dual-PRF 0.3° sweeps are noisy (flagged low).
@@ -392,8 +393,13 @@ def main():
         check(names == ["Kuopio smoke"], f"session_status lists the saved event ({names})")
         step("open_event", {"lat": 62.49, "lon": 27.79, "max_radars": 2, "start": "2009-06-28T14:40Z", "end": "2009-06-28T14:50Z"})
         reopened = step("open_event", {"saved": "Kuopio smoke"})
-        check(bool(reopened) and (reopened.get("saved_event") or {}).get("view_applied") is True
-              and reopened["radars"][0].get("loaded", 0) >= 10, "open_event saved: the radars, span and view come back")
+        # view_applied: true only when the event has a view (has_view) and every part of it was applied; each part
+        # refused or left out is listed in view_notes (which may also carry information while view_applied stays true).
+        came_back = (reopened or {}).get("saved_event") or {}
+        check(bool(reopened) and came_back.get("has_view") is True and came_back.get("view_applied") is True
+              and came_back.get("view_notes") == [] and reopened["radars"][0].get("loaded", 0) >= 10,
+              f"open_event saved: the radars, span and the whole view come back (has_view {came_back.get('has_view')}, "
+              f"view_applied {came_back.get('view_applied')}, view_notes {came_back.get('view_notes')})")
         if reopened:
             print("    view notes: " + json.dumps(reopened["saved_event"].get("view_notes"), ensure_ascii=False)[:400])
         back = step("get_view_state")
@@ -428,7 +434,7 @@ TROMBI_CACHE = Path.home() / "Library" / "Caches" / "RadarView" / "volumes" / "f
 def fmi_reachable():
     try:
         request = urllib.request.Request("https://opendata.fmi.fi/wfs?service=WFS&request=GetCapabilities", method="HEAD",
-                                         headers={"User-Agent": "RadarView/0.2.0"})
+                                         headers={"User-Agent": "RadarView/0.2.1"})
         with urllib.request.urlopen(request, timeout=8):
             return True
     except Exception:
@@ -457,8 +463,13 @@ def run_trombi(client, check, step, out, quick=False):
     event_done = rid in client.responses
     load = (status.get("result", {}).get("structuredContent") or {}).get("load") or {}
     print(f"\n> session_status during open_event: {status_s:.2f} s; load {json.dumps(load)[:300]}")
-    check(status_s < 1.0, f"session_status answers within 1 s during open_event ({status_s:.2f} s)")
-    check(event_done or load.get("state") == "running", "session_status reports the running load (volumes, MB, ETA)")
+    if event_done:
+        # Every volume cached: the load ended before session_status was asked, so neither claim was exercised.
+        print(f"  not tested: open_event had finished within 1.5 s, so session_status ({status_s:.2f} s) did not run beside "
+              "a load, and the running load was not reported")
+    else:
+        check(status_s < 1.0, f"session_status answers within 1 s during open_event ({status_s:.2f} s)")
+        check(load.get("state") == "running", "session_status reports the running load (volumes, MB, ETA)")
     event = client.wait(rid, timeout=1800)["result"]
     print("  open_event: " + next(b["text"] for b in event["content"] if b["type"] == "text").split("\n\n")[0][:500])
     radar = (event.get("structuredContent") or {}).get("radars", [{}])[0]
@@ -546,6 +557,7 @@ def run_trombi(client, check, step, out, quick=False):
     if adaptive:
         r = adaptive["view"]["viewports"][0].get("colour_range") or {}
         print(f"    with the override cleared: {r}")
+        check(r.get("source") == "adaptive", f"clearing the VRADDH override goes back to the adaptive range ({r.get('source')})")
 
     # 6 and 7. Observer geometry from Tahmela on the 0.3° PPI at 13:40, a 60 km view with dense labels.
     overlays = {"labels": "dense"}
@@ -594,8 +606,6 @@ def run_trombi(client, check, step, out, quick=False):
             here = [c for c in couplets["couplets"] if c["time"][11:16] == hhmm and c["sense"] == "cyclonic"]
             check(any(all(c.get(k) is not None for k in full) and (c["vrot_ms"] or 0) >= 5 for c in here),
                   f"the {hhmm}Z cyclonic couplet is listed in full ({here and here[0]['vrot_ms']} m/s, {here and here[0]['reliability']})")
-        for hhmm in ["13:40", "13:45"]:
-            check(any(c["time"][11:16] == hhmm for c in couplets["couplets"]), f"{hhmm}Z has its best couplet listed")
         check(not any(f.startswith("noise at the") for c in couplets["couplets"] for f in c["flags"])
               and any(f.startswith("noise gate of") for c in couplets["couplets"] for f in c["flags"]),
               "no extreme gate is noise; stronger noise gates left out are named")
@@ -626,8 +636,10 @@ def run_trombi(client, check, step, out, quick=False):
                       f"motion {t['motion']}, {t['reliability']}: {t['reasons'][0]}")
             check(tracked.get("group_by") == "track" and best.get("sense") == "cyclonic" and best.get("volumes", 0) >= 2
                   and best.get("reliability") != "higher"
-                  and all(k in best for k in ["path", "depth", "members", "motion", "reasons", "caliper"]),
-                  "group_by track links the weak 13:30-13:45Z cyclonic couplets into one track, not rated higher")
+                  and (best.get("start") or "").startswith(S + "13:30") and (best.get("end") or "").startswith(S + "13:45")
+                  and all(k in best for k in ["path", "depth", "members", "motion", "reasons", "show"]),
+                  f"group_by track links the weak 13:30-13:45Z cyclonic couplets into one track, not rated higher "
+                  f"({best.get('start')} - {best.get('end')}, {best.get('volumes')} volumes, {best.get('reliability')})")
 
     # 4. sweep_data: 60 x 60 km around 61.4 N 23.5 E at 13:30, 0.3°, three quantities in one call.
     data = step("sweep_data", {"lat": 61.4, "lon": 23.5, "width_km": 60, "time": S + "13:30Z", "elevation": 0.3,
@@ -659,6 +671,7 @@ def run_trombi(client, check, step, out, quick=False):
         # The cue needs growth and no stronger core beside the first echo, and keeps 3 per cell (6 per track): by 13:30 the
         # 13:15Z updraft is a few km outside the cells' scanned columns, so the track through the point must list it.
         updrafts = [u for c in cells["cells"] for u in c.get("new_updrafts", [])]
+        check(bool(cells["cells"]), f"list_cells lists cells near the point at 13:30 ({len(cells['cells'])})")
         check(sum(1 for c in cells["cells"] if c.get("new_updraft")) <= 3,
               "list_cells flags at most 3 of the 5 cells near the point with a new updraft (the cue no longer fires everywhere)")
         if cells["cells"]:

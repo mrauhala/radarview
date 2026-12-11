@@ -127,6 +127,7 @@ extension ViewerModel {
         case .verticalSection: return .verticalSection(.eastWest(through: centre, length: 200_000))
         case .volume3D: return .volume3D(Volume3DParameters())
         case .hail: return .hail(HailParameters())
+        case .hodograph: return .hodograph
         }
     }
 
@@ -157,7 +158,7 @@ extension ViewerModel {
         derived = Array(repeating: ViewportDerived(), count: viewports.count)
     }
 
-    private func remember() {
+    func remember() {
         guard persists else { return }
         Preferences.lastLayout = protocolNumber.map { "preset:\($0)" } ?? "layout:\(layout.rawValue)"
     }
@@ -282,7 +283,7 @@ extension ViewerModel {
             slideSection(delta, viewport: i)
         case .echoTop:
             stepEchoTopThreshold(delta, viewport: i)
-        case .max, .vil, .volume3D, .hail:
+        case .max, .vil, .volume3D, .hail, .hodograph:
             if let driver = elevationDriver(i) { stepElevation(delta, viewport: driver) }
         }
     }

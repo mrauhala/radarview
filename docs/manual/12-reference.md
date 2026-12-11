@@ -354,7 +354,9 @@ afterwards. The cursor readout follows the pointer: a snapshot shows it when the
 | `--colour-range`, `--color-range` | QUANTITY=min,max | Your colour range for that quantity's group, as ⌥W: for example `VRADDH=-30,30` (`velocity` and `reflectivity` stand for VRADH and DBZH). Repeatable. |
 | `--cursor` | lat,lon | Pins the 4D cursor there (drawn in every viewport). |
 | `--loupe` | | Shows the gate loupe at the cursor in the focused viewport. |
-| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d`, `poh`, `mesh` | Content of the focused viewport. `poh` and `mesh` are the hail maps (chapter 6): they need a freezing level (`--environment`, `--analysis freezing-level=…` or the bright band), MESH also the −20 °C level of `--environment`. With `--cursor` the probe prints the column under it. |
+| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d`, `poh`, `mesh`, `hodograph` | Content of the focused viewport. `poh` and `mesh` are the hail maps (chapter 6): they need a freezing level (`--environment`, `--analysis freezing-level=…` or the bright band), MESH also the −20 °C level of `--environment`. With `--cursor` the probe prints the column under it. `hodograph` is the VAD of the volume, with the model's beside it when `--environment` is given (chapter 3). |
+| `--compare-sweeps` | N or a quantity | View ▸ Compare Sweeps: the focused PPI beside a copy of it N elevations higher (negative: lower), or showing that quantity on the same sweep; pan, zoom and time linked, elevation not (chapter 3). Leave out `--focus`. |
+| `--probe-panel` | out.png | The probe at `--cursor` as an image: each viewport's value and the differences between them. |
 | `--smooth` | | Display smoothing (never for velocity). |
 | `--conventional` | | Conventional palettes. |
 | `--spokes` | | Azimuth spokes every 30°, as View ▸ Azimuth Spokes. |
@@ -467,10 +469,10 @@ The commands for every image of this manual are in [img/COMMANDS.md](img/COMMAND
 ### Claude (MCP)
 
 The `content` of a viewport in the view document (`get_view_state`, `set_view_state`, and the `view` argument of
-`render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`
-and `mesh`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
-`run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**) and `show_content` with `poh` or
-`mesh`.
+`render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`,
+`mesh` and `hodograph`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
+`run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**), `show_content` with `poh`, `mesh`
+or `hodograph`, and `compare_sweeps`.
 
 Saved events (chapter 2): `open_event` with `saved: "NAME"` loads a saved event of public data (its radars, source
 options and span; `start`, `end` and the radar arguments are then not needed) and applies its view when the
@@ -487,7 +489,11 @@ and opacity window, each viewport's time and exact camera, the protocol, composi
 calipers, the pinned cursor, and the storm motion with its name. `set_view_state` takes them as given (an unknown
 key is a note, not an error; a value it cannot use, out of range or of the wrong type, is left out with a note and the
 rest applies), so a `get_view_state` document sets the view back exactly, at any value the view's own controls
-reach; saved events keep their view this way. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
+reach; saved events keep their view this way. A whole `get_view_state` document can be passed back: what it
+only reports (titles, statuses, counts, `colour_ranges_set`, `links.cursor`; `readOnly` in the schema) is ignored,
+any other unknown key is refused, `annotations` may be the list it gives (all of them, replacing those there) and
+`storm_motion` may be `"vad"`. Its `overlays.lightning.window_minutes` is 0 when the window is half the volume
+interval (the minutes in effect are in `window`), and a 3D view of the whole coverage has no `region`. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
 window/level), not the floor height (`settings.volume3d.floor_m`), and has no effect in MIP. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
 
 ## File formats

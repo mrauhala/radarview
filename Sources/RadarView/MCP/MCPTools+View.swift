@@ -12,7 +12,7 @@ import RadarRender
 extension MCPToolbox {
     static let contentNames: [(name: String, kind: ViewportContentKind)] = [
         ("ppi", .ppi), ("section", .verticalSection), ("cappi", .cappi), ("max", .max), ("echo_top", .echoTop), ("vil", .vil),
-        ("3d", .volume3D), ("poh", .hail), ("mesh", .hail),
+        ("3d", .volume3D), ("poh", .hail), ("mesh", .hail), ("hodograph", .hodograph),
     ]
     static let layoutNames = ViewportLayout.allCases.map(\.rawValue)
     static let presetNames = ["cores", "shell", "hail", "winter", "faint", "columns", "zdr", "lowrho"]
@@ -100,7 +100,7 @@ extension MCPToolbox {
             ], description: "3D view parameters."),
             "settings": viewportSettingsSchema,
         ], description: "One viewport.")
-        return Schema.object([
+        let document = Schema.object([
             "protocol": Schema.integer("Hanging protocol: 1 single PPI, 2 dual-pol 2×2, 3 quality control, 4 interrogation (PPI, CAPPI, "
                                        + "section, MAX), 5 PPI + section, 6 MPR, 7 3D quad, 8 single 3D, 9 multi-radar", minimum: 1, maximum: 9),
             "layout": Schema.string("Raw layout (keeps viewports)", enum: layoutNames),
@@ -114,7 +114,7 @@ extension MCPToolbox {
                 "smoothing": Schema.boolean("Smoothed rendering"), "cells": Schema.boolean("Cell outlines and tracks"),
                 "cell_threshold_dbz": Schema.number("Cell threshold", minimum: 20, maximum: 60),
                 "palettes": Schema.string("Colour palettes", enum: ["cvd_safe", "conventional"]),
-                "reflectivity_range": Schema.string("Reflectivity colour range", enum: ["standard", "snow", "clear_air"]),
+                "reflectivity_range": Schema.string("Reflectivity colour range (custom: as it is)", enum: ["standard", "snow", "clear_air", "custom"]),
                 "labels": Schema.string("Place names on maps: dense, normal or off", enum: MCPPlaceLabels.allCases.map(\.rawValue)),
                 "lightning": Schema.object([
                     "on": Schema.boolean("Show strokes (FMI; Finland)"),
@@ -137,11 +137,13 @@ extension MCPToolbox {
                                                         "items": ["type": "object"], "maxItems": 8]],
                                          "Colour range of a quantity group (every viewport showing it), e.g. "
                                          + "{\"quantity\":\"VRADDH\",\"min\":-8,\"max\":8}; clear: true returns to the default."),
-            "annotations": Schema.object([
+            // The list form's items are checked when applied, as colour_range's are.
+            "annotations": Schema.anyOf([Schema.object([
                 "clear": Schema.boolean("Remove every annotation first"),
                 "remove": Schema.array(Schema.string("Annotation id", maxLength: 40), "Remove these ids", maxItems: 60),
                 "add": Schema.array(MCPAnnotation.schema, "Annotations to add (an existing id is replaced)", maxItems: 60),
-            ], description: "Your marks on every map view, kept until removed; images and loops include them."),
+            ]), ["type": "array", "description": "Or all of them, as get_view_state lists them", "items": ["type": "object"], "maxItems": 60]],
+                                        "Your marks on every map view, kept until removed; images and loops include them."),
             "velocity": Schema.object([
                 "dealiased": Schema.boolean("Show dealiased velocity (VRADDH) where velocity is shown"),
                 "chain_volumes": Schema.boolean("Dealias each volume against the previous one (recomputes)"),
@@ -155,14 +157,87 @@ extension MCPToolbox {
                 "freezing_level_km": Schema.number("Freezing level (km MSL) for POH in the viewer's cells", minimum: -0.5, maximum: 8),
                 "freezing_level_estimate": Schema.boolean("true: use each volume's melting-layer estimate instead of a set value"),
             ], description: "Analysis settings."),
-            "storm_motion": Schema.object([
+            "storm_motion": Schema.anyOf([Schema.object([
                 "from_deg": Schema.number("Direction the storm moves from", minimum: 0, maximum: 360),
                 "speed_ms": Schema.number("Speed", minimum: 0, maximum: 200),
                 "vad": Schema.boolean("Use each volume's VAD mean wind instead (only if its levels reach 4 km AGL)"),
                 "model": Schema.string("From the environment (environment tool)", enum: ["bunkers_right", "bunkers_left", "mean_wind_0_6km"]),
-            ], description: "Storm motion for SRV and the couplet checks; from_deg/speed_ms holds for this event only (open_event of another clears it)."),
+            ]), ["enum": ["vad"]]], "Storm motion for SRV and the couplet checks (\"vad\" = vad: true); from_deg/speed_ms holds for this event only (open_event of another clears it)."),
             "settings": settingsSchema,
         ], description: "The view document (partial: only what is named changes).")
+        return addingReadOnlyKeys(to: document)
+    }
+
+    /// What get_view_state reports and set_view_state does not set, by the object holding it ("[]": each item of
+    /// the array). The view schema lists them as read-only and `applyView` drops them before reading, so a
+    /// get_view_state document can be passed back whole (`ViewStateRoundTripTests` holds every key get_view_state
+    /// gives to being one or the other); any other key is still refused.
+    static let readOnlyViewKeys: [(path: [String], keys: [String])] = [
+        ([], ["summary", "time_index", "time_count", "radars", "colour_ranges_set"]),  // summary: the tool result's
+        (["links"], ["cursor"]),
+        (["viewports", "[]"], ["requested_quantity", "time", "gate_length_m", "colour_range", "title", "low_confidence_dimmed", "message",
+                               "tags", "vil"]),
+        (["viewports", "[]", "section"], ["length_km", "bearing_deg", "slab_operator"]),
+        (["viewports", "[]", "max"], ["operator_meaning"]),
+        (["viewports", "[]", "echo_top"], ["reference"]),
+        (["overlays", "lightning"], ["window", "status", "in_view", "credit"]),
+        (["overlays", "stations"], ["status", "in_view", "after_thinning", "credit", "front"]),
+        (["analysis"], ["freezing_level"]),
+        (["storm_motion"], ["label"]),
+    ]
+
+    /// `schema` with `readOnlyViewKeys` among its properties (`{"readOnly": true}`: any value, ignored).
+    static func addingReadOnlyKeys(to schema: JSONValue) -> JSONValue {
+        readOnlyViewKeys.reduce(schema) { schema, entry in
+            updating(schema, at: entry.path[...], schema: true) { object in
+                guard case .object(var o) = object, case .object(var properties)? = o["properties"] else { return object }
+                for key in entry.keys {
+                    assert(properties[key] == nil, "\(entry.path).\(key) is both read-only and settable")
+                    properties[key] = ["readOnly": true]
+                }
+                o["properties"] = .object(properties)
+                return .object(o)
+            }
+        }
+    }
+
+    /// `doc` without `readOnlyViewKeys`.
+    static func withoutReadOnlyKeys(_ doc: JSONValue) -> JSONValue {
+        readOnlyViewKeys.reduce(doc) { doc, entry in
+            updating(doc, at: entry.path[...], schema: false) { object in
+                guard case .object(var o) = object else { return object }
+                for key in entry.keys { o[key] = nil }
+                return .object(o)
+            }
+        }
+    }
+
+    /// `value` with `change` applied at `path`: in a document, through objects and every item of an array ("[]"); in
+    /// a schema, through `properties`, `items` and an `anyOf`'s object alternative.
+    private static func updating(_ value: JSONValue, at path: ArraySlice<String>, schema: Bool,
+                                 _ change: (JSONValue) -> JSONValue) -> JSONValue {
+        if schema, case .object(var o) = value, case .array(let alternatives)? = o["anyOf"] {
+            o["anyOf"] = .array(alternatives.map { $0["type"]?.stringValue == "object" ? updating($0, at: path, schema: true, change) : $0 })
+            return .object(o)
+        }
+        guard let head = path.first else { return change(value) }
+        guard case .object(var o) = value else {
+            if !schema, head == "[]", case .array(let items) = value {
+                return .array(items.map { updating($0, at: path.dropFirst(), schema: false, change) })
+            }
+            return value
+        }
+        if schema {
+            if head == "[]" {
+                if let items = o["items"] { o["items"] = updating(items, at: path.dropFirst(), schema: true, change) }
+            } else if case .object(var properties)? = o["properties"], let child = properties[head] {
+                properties[head] = updating(child, at: path.dropFirst(), schema: true, change)
+                o["properties"] = .object(properties)
+            }
+        } else if let child = o[head] {
+            o[head] = updating(child, at: path.dropFirst(), schema: false, change)
+        }
+        return .object(o)
     }
 
     func viewTools() -> [MCPTool] {
@@ -285,9 +360,12 @@ extension MCPToolbox {
             case .volume3D(let p):
                 var v: [String: JSONValue] = ["mode": .string(p.mode.rawValue), "preset": .string(p.preset), "quality": .string(p.quality.rawValue)]
                 if let g = model.geometry3D(i), let site = model.site3D(i) {
-                    let centre = Volume3DGeometry.geoPoint(g.region.centre, site: site)
-                    v["region"] = ["lat": .rounded(centre.latitude, 4), "lon": .rounded(centre.longitude, 4),
-                                   "half_size_km": .rounded(g.region.halfSize / 1000, 1), "top_km": .rounded(g.region.top / 1000, 1)]
+                    // The box of interest (the whole coverage: full_coverage, no region).
+                    if p.region != nil {
+                        let centre = Volume3DGeometry.geoPoint(g.region.centre, site: site)
+                        v["region"] = ["lat": .rounded(centre.latitude, 4), "lon": .rounded(centre.longitude, 4),
+                                       "half_size_km": .rounded(g.region.halfSize / 1000, 1), "top_km": .rounded(g.region.top / 1000, 1)]
+                    }
                     v["camera"] = ["azimuth_deg": .rounded(g.camera.azimuth, 0), "elevation_deg": .rounded(g.camera.elevation, 1),
                                    "distance_km": .rounded(g.camera.distance / 1000, 1)]
                     v["exaggeration"] = .rounded(g.exaggeration, 1)
@@ -295,7 +373,7 @@ extension MCPToolbox {
                 v["full_coverage"] = .bool(p.region == nil)
                 v["floor_dbz"] = .rounded(Self.visibleFloor(p, quantity: state.quantity), 1)
                 o["volume3d"] = .object(v)
-            case .ppi, .hail:
+            case .ppi, .hail, .hodograph:
                 break
             }
             if let range = colourRangeJSON(i) { o["colour_range"] = range }
@@ -359,8 +437,10 @@ extension MCPToolbox {
 
     // MARK: Writing
 
-    /// Applies a (partial) view document; returns notes on what could not be applied as asked.
-    func applyView(_ doc: JSONValue) throws -> [String] {
+    /// Applies a (partial) view document; returns notes on what could not be applied as asked. What get_view_state
+    /// only reports (`readOnlyViewKeys`) is ignored.
+    func applyView(_ raw: JSONValue) throws -> [String] {
+        let doc = Self.withoutReadOnlyKeys(raw)
         var notes: [String] = []
         if let n = doc["protocol"]?.intValue {
             model.applyProtocol(n)
@@ -433,7 +513,11 @@ extension MCPToolbox {
             if cursor["clear"]?.boolValue == true {
                 model.unpin()
             } else if let lat = cursor["lat"]?.doubleValue, let lon = cursor["lon"]?.doubleValue {
-                notes += pinCursor(GeoPoint(latitude: lat, longitude: lon))
+                // Pinned there already (to get_view_state's 4 decimals): nothing moves (sections that follow the cursor stay).
+                if let p = model.pinned?.cursor.point, abs(p.latitude - lat) <= 0.5e-4 + 1e-9, abs(p.longitude - lon) <= 0.5e-4 + 1e-9 {
+                } else {
+                    notes += pinCursor(GeoPoint(latitude: lat, longitude: lon))
+                }
             }
         }
         if let o = doc["overlays"] {
@@ -494,7 +578,7 @@ extension MCPToolbox {
             notes += try applyAnnotations(a)
         }
         if let m = doc["storm_motion"] {
-            if m["vad"]?.boolValue == true {
+            if m == "vad" || m["vad"]?.boolValue == true {
                 model.setStormMotion(.vad)
             } else if let word = m["model"]?.stringValue, let kind = Self.modelMotionWords[word] {
                 model.setStormMotion(.model(kind))
@@ -535,9 +619,11 @@ extension MCPToolbox {
         case .noCoverage(let why): status = "no coverage: " + why
         case .failed(let why): status = "failed: " + why
         }
+        // window_minutes as set_view_state takes it (0: half the volume interval); the minutes in effect in `window`.
+        let automatic = String(format: "half the volume interval (%.1f min)", model.lightningWindowMinutes)
         return [
-            "on": .bool(model.lightning.shown), "window_minutes": .rounded(model.lightningWindowMinutes, 1),
-            "window": .string(model.lightning.windowMinutes == nil ? "half the volume interval" : "set"),
+            "on": .bool(model.lightning.shown), "window_minutes": .rounded(model.lightning.windowMinutes ?? 0, 1),
+            "window": .string(model.lightning.windowMinutes == nil ? automatic : "set"),
             "age_colours": .bool(model.lightning.ageColours), "status": .string(model.lightning.shown ? status : "off"),
             "in_view": model.lightning.shown ? .string(model.lightningStatusText) : .null,
             "credit": model.lightningCredits.first.map { .string($0) } ?? .null,
@@ -571,6 +657,8 @@ extension MCPToolbox {
             // Left after thinning; a plot that would cover the colour bar, a legend or the title is not drawn.
             "after_thinning": layer.map { .int($0.plots.count) } ?? .null,
             "credit": model.stationCredits.first.map { .string($0) } ?? .null,
+            // The wind-shift front drawn from these observations (moderate or high reliability), if any.
+            "front": model.stations.shown ? model.stationFront.map { .string($0.summary) } ?? .null : .null,
         ]
     }
 
@@ -971,7 +1059,7 @@ enum MCPCommandTable {
         word("show_content", Dictionary(uniqueKeysWithValues: MCPToolbox.contentNames.map {
             ($0.name, HailProduct(rawValue: $0.name).map { ViewerCommand.hailProduct($0) } ?? .showContent($0.kind))
         })),
-        simple("sections_follow_cursor", .sectionsFollowCursor), simple("toggle_side_panels", .toggleSidePanels),
+        simple("compare_sweeps", .compareSweeps), simple("sections_follow_cursor", .sectionsFollowCursor), simple("toggle_side_panels", .toggleSidePanels),
         number("max_layer", 1...4) { .maxLayer($0) },
         word("max_operator", ["max": .maxOperator(.max), "mean": .maxOperator(.mean), "min": .maxOperator(.min)]),
         word("slab_operator", ["max": .slabOperator(.max), "mean": .slabOperator(.mean), "min": .slabOperator(.min)]),
@@ -1045,6 +1133,7 @@ enum MCPCommandTable {
         case .hailMap: model.cycleHailMap()
         case .hailProduct(let product): model.showHailMap(product, viewport: f)   // show_content poh|mesh
         case .showContent(let kind): model.showContent(kind, viewport: f)
+        case .compareSweeps: model.compareSweeps()
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()
         case .toggleSidePanels: model.toggleSidePanels()
         case .maxLayer(let n): model.setMaxLayer(n)

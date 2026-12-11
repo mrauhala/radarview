@@ -8,8 +8,9 @@ import simd
 
 /// The station-plot overlay (⌥⇧S): surface observations at each viewport's data time, built like the lightning
 /// overlay (`LightningOverlayState`): off by default and nothing fetched until it is turned on; one fetch per loaded
-/// time range (the area and span of `LightningPlanner.request`) off the main thread, never per frame; plots matched
-/// per time step and cached.
+/// time range (`StationPlanner.request`: the lightning overlay's area, from an hour before the loaded span to half an
+/// hour after it, for the wind-shift front) off the main thread, never per frame; plots matched per time step and
+/// cached.
 struct StationOverlayState {
     var shown = false
     /// ± minutes from the data time within which a station's observation is used.
@@ -50,6 +51,24 @@ enum StationPlanner {
     static let probeRadiusPoints = 14.0
 
     static func tolerance(_ minutes: Double) -> String { LightningPlanner.window(minutes) }
+
+    /// Minutes of observations fetched before the first loaded volume and after the last (at least the tolerance
+    /// and `LightningPlanner.marginMinutes`). The wind-shift front needs the 30 min before a turn (40 for the
+    /// temperature) and the 20 min it holds (40 for the temperature), so a single loaded volume shows a front
+    /// passing within about half an hour of it. FMI is fetched in whole 6-hour chunks, so this usually costs no
+    /// request: one more chunk only when the span crosses 00, 06, 12 or 18Z.
+    static let historyMinutes = 60.0
+    static let followMinutes = 30.0
+
+    /// The area and time to fetch for `sites` and the loaded volume `times`: the lightning overlay's area, and
+    /// `historyMinutes` before the first time to `followMinutes` after the last.
+    static func request(sites: [(centre: LatLon, radiusKm: Double)], times: [Date], minutes: Double) -> LightningRequest? {
+        guard let area = LightningPlanner.request(sites: sites, times: times, minutes: minutes),
+              let first = times.min(), let last = times.max() else { return nil }
+        let pad = minutes + LightningPlanner.marginMinutes
+        return LightningRequest(box: area.box, interval: DateInterval(start: first.addingTimeInterval(-max(pad, historyMinutes) * 60),
+                                                                      end: last.addingTimeInterval(max(pad, followMinutes) * 60)))
+    }
 
     /// How far (s) an observation may be from the view's data time and still count as at it: a volume's data time
     /// is its first ray's (13:45:03), observations are at whole minutes. Beyond it the plot shows its age.
@@ -119,6 +138,14 @@ enum StationPlanner {
             + (thinned ? " (thinned)" : "")
         return [head] + (StationLayer.units(plots).map { [$0] } ?? [])
     }
+
+    /// The legend's compact forms, for small maps (`Renderer.legendPanel(forms:)`): shorter text ("Stations ±10 min:
+    /// 12 (thinned)", "barb G m/s · T Td °C"), then without the units line, then without the count.
+    static func compactLegends(minutes: Double, inView: Int, thinned: Bool, plots: [StationPlot]) -> [[String]] {
+        let rule = "Stations " + tolerance(minutes)
+        let head = rule + ": " + (inView == 0 ? "none" : "\(inView)") + (thinned ? " (thinned)" : "")
+        return (StationLayer.shortUnits(plots).map { [[head, $0]] } ?? []) + [[head], [rule]]
+    }
 }
 
 extension ViewerModel {
@@ -154,8 +181,8 @@ extension ViewerModel {
         notify(.scene)
     }
 
-    /// What the loaded volumes around the shown one need: the lightning overlay's area (each radar's reach) and
-    /// span, widened by the tolerance.
+    /// What the loaded volumes around the shown one need: the lightning overlay's area (each radar's reach), and
+    /// their span with an hour before it and half an hour after (`StationPlanner.request`).
     func stationRequest() -> LightningRequest? {
         guard let anchor = current?.time ?? volumes.last?.time else { return nil }
         let near = volumes.filter { abs($0.time.timeIntervalSince(anchor)) <= LightningPlanner.clusterHours * 3600 }
@@ -169,7 +196,7 @@ extension ViewerModel {
             sites = sites.filter { abs($0.value.centre.latitude - here.latitude) <= LightningPlanner.siteSpanDegrees
                 && abs($0.value.centre.longitude - here.longitude) <= 2 * LightningPlanner.siteSpanDegrees }
         }
-        return LightningPlanner.request(sites: Array(sites.values), times: near.map(\.time), minutes: stations.toleranceMinutes)
+        return StationPlanner.request(sites: Array(sites.values), times: near.map(\.time), minutes: stations.toleranceMinutes)
     }
 
     /// Fetches what the loaded volumes need unless it is loaded or on its way. Called when the overlay is turned on
@@ -293,9 +320,11 @@ extension ViewerModel {
         default: break
         }
         guard let view = stationPlotsInView(i, map: map, camera: camera) else { return nil }
-        let legend = StationPlanner.legend(minutes: stations.toleranceMinutes, inView: view.inView,
-                                           thinned: view.plots.count < view.inView, plots: view.plots)
-        return StationLayer(plots: view.plots, legend: legend)
+        let thinned = view.plots.count < view.inView
+        let legend = StationPlanner.legend(minutes: stations.toleranceMinutes, inView: view.inView, thinned: thinned, plots: view.plots)
+        return StationLayer(plots: view.plots, legend: legend,
+                            compactLegends: StationPlanner.compactLegends(minutes: stations.toleranceMinutes, inView: view.inView,
+                                                                          thinned: thinned, plots: view.plots))
     }
 
     /// Viewport `i`'s layer with its own map and camera (status text, tests).

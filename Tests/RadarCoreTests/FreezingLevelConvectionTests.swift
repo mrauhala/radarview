@@ -102,10 +102,12 @@ struct FreezingLevelConvectionTests {
     /// KTLX 20 May 2013 (Moore). ERA5 at the radar has 0 °C at 4.28 km MSL at 20:08. The 5.1° ring held a "melting layer"
     /// at 0.6–1.7 km at 60 % (used for POH): RHOHV 0.86–0.93 in 40–47 dBZ mean echo from the lowest level up, ZDR falling
     /// from 3.3 dB there, 18 % of rays ≥ 45 dBZ. Now no bright band in any of the three volumes.
-    @Test(.enabled(if: hasKTLX("KTLX20130520_200811_V06.gz"), Fixtures.missing))
+    static let moore = ["KTLX20130520_200356_V06.gz", "KTLX20130520_200811_V06.gz", "KTLX20130520_201229_V06.gz"]
+
+    @Test(.enabled(if: moore.allSatisfy(hasKTLX), Fixtures.missing))
     func mooreVolumesHaveNoBrightBand() async throws {
         let results = try await Task.detached(priority: .userInitiated) { () throws -> [(String, FreezingLevel.Estimate, FreezingLevel.Estimate?)] in
-            try ["KTLX20130520_200356_V06.gz", "KTLX20130520_200811_V06.gz", "KTLX20130520_201229_V06.gz"].filter(Self.hasKTLX).map { name in
+            try Self.moore.map { name in
                 let volume = try NEXRADReader.read(url: Fixtures.nexrad(name))
                 // The 5.1° ring on its own: the low layer is left out for convection.
                 var options = QuasiVerticalProfile.Options()
@@ -123,7 +125,9 @@ struct FreezingLevelConvectionTests {
             #expect(e.reason.hasPrefix("no bright band found") && e.reason.contains("convective"), "\(e.reason)")
             #expect((e.volumeStrongEchoFraction ?? 0) > 0.15)
             #expect(FreezingLevel.level(user: nil, estimate: e) == nil, "POH does not take a freezing level from it")
-            if let ring { #expect(!(ring.kind == .brightBand && (ring.height ?? 0) < 2000), "\(ring.reason)") }
+            // Each volume has the 5.1° sweep with RHOHV (before, a missing one passed unchecked).
+            let ring = try #require(ring, "\(name): no 5.1° sweep with RHOHV")
+            #expect(!(ring.kind == .brightBand && (ring.height ?? 0) < 2000), "\(ring.reason)")
         }
         #expect(results.count == 3)
     }

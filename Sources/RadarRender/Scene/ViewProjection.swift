@@ -119,7 +119,7 @@ extension Viewport {
             guard let view = sectionView(uiScale: uiScale), view.rect.contains(CGPoint(x: p.x, y: p.y)) else { return nil }
             let location = view.location(atPixel: p)
             return Cursor4D(point: location.point, height: location.altitude, time: dataTime)
-        case .volume3D:
+        case .volume3D, .hodograph:
             return nil
         }
     }
@@ -149,7 +149,7 @@ extension Viewport {
             let (pixel, across) = view.pixel(for: cursor.point, altitude: altitude)
             return [CursorMark(pixel: pixel, hasHeight: cursor.height != nil, offPlane: abs(across),
                                line: cursor.height == nil ? .vertical(view.rect) : nil)]
-        case .volume3D:
+        case .volume3D, .hodograph:
             return []
         }
     }

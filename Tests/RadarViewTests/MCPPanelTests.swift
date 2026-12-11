@@ -15,9 +15,11 @@ struct MCPPanelTests {
         r.content.compactMap { if case .image(let d, _) = $0 { d } else { nil } }
     }
 
-    @Test func panelImagesAndTheEnvironmentWaitingForConsent() async throws {
+    /// The hang guard is the time limit (the analysis may take up to `waitLimit`, 15 min, in a debug build).
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281500_fikuo_PVOL.h5"), .timeLimit(.minutes(20)))
+    func panelImagesAndTheEnvironmentWaitingForConsent() async throws {
         let url = MCPGapTests.fixtures.appendingPathComponent("fmi-supercell-2009/200906281500_fikuo_PVOL.h5")
-        guard FileManager.default.fileExists(atPath: url.path), let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         box.waitLimit = 900   // the analysis in a debug build
         // "Ask" with a costly model: the viewer's case waits at the prompt bar.
         model.environment.preferences.policy = .ask
@@ -29,9 +31,16 @@ struct MCPPanelTests {
         }
         _ = try MCPQueueTests.load(url, into: model)
         model.refreshEnvironment()
-        // Generous: the target runs on the main actor, which the full parallel suite can block for a minute.
-        let deadline = Date().addingTimeInterval(240)
-        while model.environmentCase?.status != .awaitingConsent, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        // Certain once the environment is refreshed: waited for however long the main actor is busy (the full parallel
+        // suite can block it for a minute), and ended early by an outcome that cannot change into it; the time limit
+        // guards against a hang.
+        func settled(_ status: EnvironmentStatus?) -> Bool {
+            switch status {
+            case .awaitingConsent?, .ready?, .failed?, .unavailable?: true
+            default: false
+            }
+        }
+        while !settled(model.environmentCase?.status) { try await Task.sleep(for: .milliseconds(20)) }
         let waiting = box.environmentStatus()["not_loaded"]?.stringValue ?? ""
         #expect(waiting.hasPrefix("awaiting consent") && waiting.contains("environment without lat/lon"),
                 "\(waiting); status \(String(describing: model.environmentCase?.status))")

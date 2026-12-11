@@ -148,4 +148,64 @@ import Testing
         #expect(settings["name"] == "waterspout" && settings["max_separation_km"] == .number(2.5) && settings["min_dbz"] == .number(5))
         #expect(settings["sweeps"]?.stringValue?.contains("but the 125 m dual-PRF ones") == true)
     }
+
+    /// Weak echo asked for (min_dbz 5, the waterspout preset) caps a couplet at moderate; it does not make it low. Its
+    /// flag starts "weak" like the noise one, and a prefix test once rated every such couplet low, so min_reliability
+    /// "moderate" dropped them all.
+    @Test func weakEchoAskedForCapsAtModerate() throws {
+        let kept = try #require(MCPToolbox.coupletEchoFlag(reflectivity: 15, minimumDBZ: 5))
+        #expect(!kept.severe && kept.text == "weak echo at the couplet (15 dBZ < 20 dBZ, kept by min_dbz 5): reliability at most moderate")
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: [kept.text], informational: [], severeEcho: kept.severe) == 1)
+        // With a corroborating continuity note only, still moderate; with a severe flag, low.
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: ["continuity not checked: …", kept.text], informational: [], severeEcho: false) == 1)
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: [kept.text, "isolated: no couplet of the same sense …"], informational: [],
+                                                   severeEcho: false) == 0)
+        // Weak echo not asked for (min_dbz 20), or no echo: low.
+        let noise = try #require(MCPToolbox.coupletEchoFlag(reflectivity: 15, minimumDBZ: 20))
+        #expect(noise.severe && noise.text.hasSuffix("likely noise or clear air"))
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: [noise.text], informational: [], severeEcho: noise.severe) == 0)
+        #expect(MCPToolbox.coupletEchoFlag(reflectivity: -.infinity, minimumDBZ: 5)?.severe == true)
+        // Echo of 20 dBZ or more: no flag; none measured: noted, not severe.
+        #expect(MCPToolbox.coupletEchoFlag(reflectivity: 25, minimumDBZ: 5) == nil)
+        #expect(MCPToolbox.coupletEchoFlag(reflectivity: nil, minimumDBZ: 5)?.severe == false)
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: [], informational: [], severeEcho: false) == 2)
+    }
+
+    /// Two independent caps stack once: likely one jet and in weak echo kept by min_dbz is low, with a flag naming both
+    /// (Utö 10:00, 1.5°: the anticyclonic Vrot 4.4 m/s pair in 15 dBZ sharing its outbound extreme with a cyclonic one).
+    /// Either alone stays at most moderate.
+    @Test func jetInKeptWeakEchoIsLow() throws {
+        let kept = try #require(MCPToolbox.coupletEchoFlag(reflectivity: 15, minimumDBZ: 5))
+        let both = try #require(MCPToolbox.stackedCaps(jetCapped: true, echo: kept))
+        #expect(both.contains("likely a single jet") && both.contains("weak echo kept by min_dbz") && both.hasSuffix("reliability low"))
+        #expect(MCPToolbox.coupletReliabilityLevel(flags: [kept.text, both], informational: [], severeEcho: true) == 0)
+        #expect(MCPToolbox.stackedCaps(jetCapped: false, echo: kept) == nil)
+        #expect(MCPToolbox.stackedCaps(jetCapped: true, echo: MCPToolbox.coupletEchoFlag(reflectivity: 25, minimumDBZ: 5)) == nil)
+        #expect(MCPToolbox.stackedCaps(jetCapped: true, echo: MCPToolbox.coupletEchoFlag(reflectivity: nil, minimumDBZ: 5)) == nil)
+        // Weak echo not asked for is low on its own; no second flag.
+        #expect(MCPToolbox.stackedCaps(jetCapped: true, echo: MCPToolbox.coupletEchoFlag(reflectivity: 15, minimumDBZ: 20)) == nil)
+    }
+
+    /// The moderate-or-higher picks never take a likely jet while an unflagged pair of moderate or higher reliability
+    /// qualifies; with only jets, one is picked and marked. Ranking by reliability puts an unflagged pair first among
+    /// equals, so "best at this time" follows the same rule.
+    @Test func picksPreferUnflaggedPairs() throws {
+        typealias P = (vrot: Double, reliability: String, jet: Bool)
+        func pick(_ list: [P]) -> (pick: P, jetOnly: Bool)? {
+            MCPToolbox.strongestTrusted(list.sorted { $0.vrot > $1.vrot }, reliability: \.reliability, jet: \.jet)
+        }
+        let jet44: P = (4.4, "moderate", true), plain38: P = (3.8, "moderate", false), low50: P = (5.0, "low", false)
+        let a = try #require(pick([jet44, plain38, low50]))
+        #expect(a.pick.vrot == 3.8 && !a.jetOnly)
+        let b = try #require(pick([jet44, low50]))
+        #expect(b.pick.vrot == 4.4 && b.jetOnly)
+        #expect(pick([low50]) == nil)
+        let t = Date(timeIntervalSince1970: 0)
+        let keys = [CoupletRankKey(time: t, reliability: 1, halfDeltaV: 4.4, rotational: true, jet: true),
+                    CoupletRankKey(time: t, reliability: 1, halfDeltaV: 3.8, rotational: true),
+                    CoupletRankKey(time: t, reliability: 0, halfDeltaV: 5.0, rotational: true)]
+        #expect(MCPToolbox.rankCouplets(keys, by: "reliability") == [1, 0, 2])
+        // Asked by Vrot, the order is Vrot's.
+        #expect(MCPToolbox.rankCouplets(keys, by: "vrot") == [2, 0, 1])
+    }
 }

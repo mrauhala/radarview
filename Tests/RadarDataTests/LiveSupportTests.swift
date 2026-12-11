@@ -20,6 +20,61 @@ private struct ScriptedFeed: VolumeFeed {
     }
 }
 
+/// Hands out `inner`'s events one per request (`next()`) of the consumer, so a test sees the consumer asking:
+/// `pulls` counts its requests (`cancelledPulls` those made by a cancelled consumer), `ended` the end of the stream
+/// (nil or an error) as the consumer reads it; the request for event `holdBefore` waits until `go` is incremented.
+private struct PulledFeed: VolumeFeed {
+    let inner: any VolumeFeed
+    var holdBefore: Int?
+    var go: AsyncCounter?
+    var pulls: AsyncCounter?
+    var cancelledPulls: Box<Int>?
+    var ended: AsyncCounter?
+
+    init(_ inner: any VolumeFeed, holdBefore: Int? = nil, go: AsyncCounter? = nil, pulls: AsyncCounter? = nil,
+         cancelledPulls: Box<Int>? = nil, ended: AsyncCounter? = nil) {
+        self.inner = inner
+        self.holdBefore = holdBefore
+        self.go = go
+        self.pulls = pulls
+        self.cancelledPulls = cancelledPulls
+        self.ended = ended
+    }
+
+    var sourceID: String { inner.sourceID }
+
+    func updates(for site: RadarSite) -> AsyncThrowingStream<FeedEvent, any Error> {
+        let source = IteratorBox(inner.updates(for: site).makeAsyncIterator())
+        let index = Box(0)
+        let holdBefore = self.holdBefore, go = self.go, pulls = self.pulls, cancelledPulls = self.cancelledPulls
+        let ended = self.ended
+        return AsyncThrowingStream(unfolding: {
+            if Task.isCancelled { cancelledPulls?.update { $0 += 1 } }
+            let i = index.update { i -> Int in
+                defer { i += 1 }
+                return i
+            }
+            if i == holdBefore { await go?.wait(for: 1) }
+            pulls?.increment()
+            do {
+                let event = try await source.next()
+                if event == nil { ended?.increment() }
+                return event
+            } catch {
+                ended?.increment()
+                throw error
+            }
+        })
+    }
+}
+
+/// An iterator shared with the stream's request closure (one consumer, so one request at a time).
+private final class IteratorBox: @unchecked Sendable {
+    var iterator: AsyncThrowingStream<FeedEvent, any Error>.AsyncIterator
+    init(_ iterator: AsyncThrowingStream<FeedEvent, any Error>.AsyncIterator) { self.iterator = iterator }
+    func next() async throws -> FeedEvent? { try await iterator.next() }
+}
+
 private let vihti = RadarSite(id: "fivih", name: "Vihti", latitude: 60.556, longitude: 24.496, height: 181)
 private let isen = RadarSite(id: "deisn", name: "Isen", latitude: 48.17, longitude: 12.10, height: 678)
 
@@ -101,20 +156,33 @@ private func reference(_ source: String, _ time: Date, site: String = "fivih", l
         #expect(statuses.value[0].text.contains("stopped"))
     }
 
-    @Test func oneFailingFeedDoesNotStopTheVirtualVolume() async throws {
+    /// Event-based (before: a 200 ms sleep and `!runner.isCancelled`, true whatever the run did): the failing feed has
+    /// ended in the run, and after that the run still asks the healthy feed for its next event, uncancelled.
+    @Test(.timeLimit(.minutes(2))) func oneFailingFeedDoesNotStopTheVirtualVolume() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let virtual = VirtualVolume(site: vihti, store: VolumeStore(cacheDirectory: directory))
-        let failing = TappedFeed(ScriptedFeed(sourceID: "meteogate", events: [], failure: URLError(.cannotFindHost))) { _ in }
-        let healthy = TappedFeed(ScriptedFeed(sourceID: "fmi", events: [.status(.waiting(until: utcDate(2026, 12, 9, 12, 6)))])) { _ in }
+        let statuses = Box<[FeedStatus]>([])
+        let failingEnded = AsyncCounter()
+        let failing = PulledFeed(TappedFeed(ScriptedFeed(sourceID: "meteogate", events: [], failure: URLError(.cannotFindHost))) { event in
+            if case .status(let status) = event { statuses.update { $0.append(status) } }
+        }, ended: failingEnded)
+        let go = AsyncCounter(), healthyPulls = AsyncCounter(), cancelledPulls = Box(0)
+        let healthy = PulledFeed(ScriptedFeed(sourceID: "fmi", events: [.status(.waiting(until: utcDate(2026, 12, 9, 12, 6))),
+                                                                         .status(.connected("s3"))]),
+                                 holdBefore: 1, go: go, pulls: healthyPulls, cancelledPulls: cancelledPulls)
         let runner = Task { try await virtual.run([failing, healthy]) }
         defer { runner.cancel() }
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(!runner.isCancelled)
-        // The run is still going: cancelling ends it with a cancellation, not the DNS error.
+        await failingEnded.wait(for: 1)   // the run has read the failing feed to its end
+        #expect(statuses.value.count == 1 && statuses.value.first?.isInterrupted == true)
+        go.increment()
+        // Pull 1: the first event; 2: the second, held until now; 3: the run asks for more after handling it.
+        await healthyPulls.wait(for: 3)
+        #expect(cancelledPulls.value == 0, "the run was cancelled when the failing feed ended")
+        // The run is still going: cancelling ends it with a cancellation (or nothing), not the DNS error.
         runner.cancel()
         let result = await runner.result
-        if case .failure(let error) = result { #expect(error is CancellationError) }
+        if case .failure(let error) = result { #expect(error is CancellationError, "\(error)") }
     }
 }
 

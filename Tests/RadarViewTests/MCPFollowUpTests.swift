@@ -56,8 +56,9 @@ struct MCPFollowUpTests {
         #expect(MCPToolbox.rankCouplets(tie, by: "reliability") == [1, 0])
     }
 
-    @Test func coupletArgumentsAreInTheSchema() throws {
-        guard let (box, _) = try Self.makeBox() else { return }
+    @Test(.requiresMetal)
+    func coupletArgumentsAreInTheSchema() throws {
+        let (box, _) = try #require(try Self.makeBox())
         let tool = try #require(box.tools().first { $0.name == "find_couplets" }?.inputSchema)
         let good = try json(#"{"lat": 61.38, "lon": 23.45, "group_by": "time", "per_time": 2, "rank_by": "vrot", "sense": "rotation"}"#)
         #expect(SchemaValidator.validate(good, against: tool, path: "arguments").isEmpty)
@@ -155,8 +156,9 @@ struct MCPFollowUpTests {
 
     /// While a loop plays, every frame keeps the loop's range (the largest of ±8, ±16, ±32); stopped, each frame has
     /// its own again. A loop being rendered (renderLoopKeys) does the same.
-    @Test func playingLoopKeepsOneVelocityRange() throws {
-        guard let model = try Self.velocityModel() else { return }
+    @Test(.requiresMetal)
+    func playingLoopKeepsOneVelocityRange() throws {
+        let model = try #require(try Self.velocityModel())
         func limit() -> Double? { model.derived[0].scale?.range.upperBound }
         model.showVolume(at: 0)
         #expect(limit() == 8)
@@ -226,9 +228,10 @@ struct MCPFollowUpTests {
 
     /// overlays.lightning turns the overlay on with its window and age colours; once the fetch has settled the view
     /// document reports it and the caption credits the provider beside the data credit, also in a rendered image.
-    @Test func lightningInTheViewAndTheCaption() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func lightningInTheViewAndTheCaption() async throws {
         let fixture = LightningOverlayModelTests.fixture
-        guard FileManager.default.fileExists(atPath: fixture.path), let (box, model) = try Self.makeBox() else { return }
+        let (box, model) = try #require(try Self.makeBox())
         let volume = try ODIMReader.read(url: fixture)
         model.add(LoadedVolume(key: fixture.path, reference: .local(fixture), gpu: try GPUVolume.upload(volume, context: model.context),
                                timings: LoadTimings(download: nil, read: 0, upload: 0), attribution: nil), select: true)

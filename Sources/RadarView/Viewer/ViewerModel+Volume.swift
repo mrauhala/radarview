@@ -108,6 +108,7 @@ extension ViewerModel {
             content = .verticalSection(.eastWest(through: centre, length: 200_000))
         case .volume3D: content = .volume3D(Volume3DParameters())
         case .hail: content = .hail(HailParameters())
+        case .hodograph: content = .hodograph
         }
         if kind.isVolumeView { content.sweepSelection = selection }
         viewports[i].savedContent = nil
@@ -648,7 +649,7 @@ extension ViewerModel {
                 if (z ?? -.infinity) < threshold { context.append(String(format: "hidden: %@ below %.0f dBZ", m.quantity.name, threshold)) }
             }
             return (text(s.state, s.value), join(context), s.state == .value)
-        case .ppi, .hail:
+        case .ppi, .hail, .hodograph:
             return nil
         }
     }

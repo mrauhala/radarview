@@ -275,7 +275,10 @@ struct SavedViewRoundTripTests {
         Set(leaves.compactMap { path, leaf in reference[path].map { leaf.matches($0) } == true ? nil : normalized(path) })
     }
 
-    @Test func everyViewSettingRoundTrips() throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"))
+    func everyViewSettingRoundTrips() throws {
         guard let s = try Self.session() else { return }
         var present = Set<String>(), set = Set<String>()
         var values: [String: [Leaf]] = [:]
@@ -286,6 +289,9 @@ struct SavedViewRoundTripTests {
             ("echo top, VIL, 3D, hail", Self.showing([.echoTop, .vil, .volume3D, .hail]), Self.setPassB),
             ("interrogation protocol", { $0.applyProtocol(4) }, { _, _ in }),
             ("multi-radar protocol", { $0.applyProtocol(9) }, { _, _ in }),
+            // A hodograph in a slot; and two sweeps compared (1 × 2, B one elevation up, elevation unlinked).
+            ("hodograph", Self.showing([.hodograph, .ppi, .cappi, .hodograph]), { _, _ in }),
+            ("compare sweeps", { $0.compareSweeps() }, { _, _ in }),
         ]
         for pass in passes {
             let (box, model) = Self.model(s)
@@ -322,7 +328,10 @@ struct SavedViewRoundTripTests {
 
     /// volume3d.floor_dbz is the lowest value shown: it moves the opacity ramp, get_view_state reports the same value,
     /// and the 3D floor height (settings.volume3d.floor_m) is untouched.
-    @Test func floorDBZIsTheLowestValueShown() throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"))
+    func floorDBZIsTheLowestValueShown() throws {
         guard let s = try Self.session() else { return }
         let (box, model) = Self.model(s)
         model.showContent(.volume3D, viewport: 0)
@@ -342,7 +351,10 @@ struct SavedViewRoundTripTests {
 
     /// Hostile or newer settings: a bad value is left out with a note naming its path and the rest of its block
     /// applies; an unknown key is a note.
-    @Test func settingsAreChecked() throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"))
+    func settingsAreChecked() throws {
         guard let s = try Self.session() else { return }
         let (box, model) = Self.model(s)
         model.showContent(.verticalSection, viewport: 0)
@@ -376,7 +388,10 @@ struct SavedViewRoundTripTests {
     }
 
     /// One bad value in a viewport's block (or one bad part of it) is left out with a note; the rest applies.
-    @Test func oneBadValueLeavesTheRestOfTheBlock() throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"))
+    func oneBadValueLeavesTheRestOfTheBlock() throws {
         guard let s = try Self.session() else { return }
         let (box, model) = Self.model(s)
         model.showContent(.volume3D, viewport: 0)
@@ -398,7 +413,10 @@ struct SavedViewRoundTripTests {
     /// Numbers where a whole number is needed (radar indices, sweeps, the protocol, a track, the cursor's viewport):
     /// 1e19, −1e19, 2.5 and NaN are refused with a note, never converted. `Int(1e19)` trapped: set_view_state with
     /// {"settings":{"composite":{"diagnostic":[1e19,0]}}}, or a saved event holding it, ended the app.
-    @Test func hostileNumbersAreRefusedNotConverted() throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"))
+    func hostileNumbersAreRefusedNotConverted() throws {
         guard let s = try Self.session() else { return }
         let (box, model) = Self.model(s)
         let diagnostic = model.compositeSettings.diagnostic
@@ -507,7 +525,10 @@ struct SavedViewRoundTripTests {
     /// has one. Before, a saved view refused the 3D view's ×0.5 exaggeration and its opacity window beyond ±100
     /// (dropping the whole 3D block), the slab's 25 km step, a freezing level below 0 or above 6 km, an elevation of
     /// 89.5° (reported as 90), a camera range under 1 km and more.
-    @Test(arguments: [true, false]) func reachableExtremesRoundTrip(low: Bool) throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221405_fiuta_PVOL.h5",
+                            "fmi-convective/202106221400_finur_PVOL.h5"), arguments: [true, false])
+    func reachableExtremesRoundTrip(low: Bool) throws {
         guard let s = try Self.session() else { return }
         var failures: [String] = []
         for extreme in Self.extremes(low: low) {

@@ -25,6 +25,8 @@ public struct LightningLayer: Sendable {
     public let groups: [(cloudToGround: Bool, ageClass: Int, range: Range<Int>)]
     public let ageColours: Bool
     public var legend: String
+    /// Shorter legends for small maps, most compact last (`Renderer.legendPanel(forms:)` takes the first that fits).
+    public var compactLegends: [String] = []
 
     /// Colours by age class, oldest first (dark red → white); without age colours every stroke is white.
     public static let agePalette: [RGBA8] = [

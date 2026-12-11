@@ -81,9 +81,10 @@ struct MCPQueueTests {
     /// environment does not wait for the load and holds nothing while it fetches. Before, column_history and
     /// environment waited for the whole load holding the one-at-a-time gate, and every other call queued behind them.
     /// No wall-clock bounds: the target runs on the main actor, which the full parallel suite can block for a minute.
-    @Test(.timeLimit(.minutes(6))) func singleVolumeCallsRunWhileALoadRuns() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"), .timeLimit(.minutes(6)))
+    func singleVolumeCallsRunWhileALoadRuns() async throws {
         let fixture = LightningOverlayModelTests.fixture
-        guard FileManager.default.fileExists(atPath: fixture.path), let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         let volume = try Self.load(fixture, into: model)
         let t0 = volume.nominalTime
         let site = AnalysisStore.siteID(volume)
@@ -154,11 +155,13 @@ struct MCPQueueTests {
     /// one-volume window no longer makes its couplets "isolated". With no other volume loaded it says so and does
     /// not count it against the reliability.
     /// Two volumes analysed in a debug build: about 30 s alone, minutes beside a full parallel suite.
-    @Test func coupletContinuityLooksOutsideTheWindow() async throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5", "fmi-supercell-2009/200906281500_fikuo_PVOL.h5"))
+    func coupletContinuityLooksOutsideTheWindow() async throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/fmi-supercell-2009")
         let urls = ["200906281455", "200906281500"].map { directory.appendingPathComponent("\($0)_fikuo_PVOL.h5") }
-        guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }), let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         box.waitLimit = 900   // the analysis in a debug build
         let arguments: JSONValue = ["lat": 63.351, "lon": 27.336, "radius_km": 30, "min_vrot_ms": 5, "group_by": "none", "max_results": 40,
                                     "start": "2009-06-28T14:55Z", "end": "2009-06-28T14:55Z"]

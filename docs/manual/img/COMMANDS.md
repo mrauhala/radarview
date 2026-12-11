@@ -7,7 +7,8 @@ window, and none was edited afterwards. This file lists the exact command for ea
   (`swift build -c release --product RadarView`). Replace `RadarView` with the path to your binary.
 - The images were made with builds from 9 and 10 December 2026. The commands marked "build of 10 December" in the
   table were run, or re-run, with the build of 10 December 2026, together with the panel images they write (32
-  images); the other 25 images come from 9 December. A current build gives the current labels.
+  images); the other 25 images come from 9 December. `03-compare-sweeps` (with `03-compare-probe.png`) and
+  `03-hodograph` come from the build of 11 December 2026. A current build gives the current labels.
 - `Fixtures/…` paths are the repository's test data. Paths under `~/Library/Caches/RadarView/volumes/` are
   public FMI data that RadarView downloads when the event is opened once (**File ▸ Open Event…**, or
   `RadarView --fetch fmi fikan 202608161245 202608161530 DIR` to download into a directory of your choice).
@@ -17,9 +18,11 @@ window, and none was edited afterwards. This file lists the exact command for ea
 - `06-isotherms-section` fetches the environment (`--environment`): ERA5 for 28 June 2009 14 and 15 UTC from
   Google's public ARCO-ERA5 store (about 55 MB and 25 s per hour, anonymous) and the Jyvaskyla Airport sounding
   from IGRA v2, both kept in `~/Library/Caches/RadarView/environment/` and read from there afterwards.
-  `06-poh-reliability` fetches the same hours; `06-mesh` fetches ERA5 for 20 May 2013 20 and 21 UTC.
-- Four panel images come from options of another command, not from a command of their own:
-  `06-dealias-panel.png` (from `06-vconf`), `06-cell-panel.png` (from `06-cells`),
+  `06-poh-reliability` fetches the same hours; `06-mesh` and `03-hodograph` fetch ERA5 for 20 May 2013 20 and 21
+  UTC.
+- Five panel images come from options of another command, not from a command of their own:
+  `03-compare-probe.png` (from `03-compare-sweeps`), `06-dealias-panel.png` (from `06-vconf`), `06-cell-panel.png`
+  (from `06-cells`),
   `06-environment-panel.png` (from `06-isotherms-section`) and `11c-ahti-cell-panel.png` (from `11c-ahti-cells`).
 - Two maps come from `--hail-maps DIR`, which writes several maps named after the radar and the volume time:
   `06-poh-reliability.png` is `DIR/fikuo_200906281455_poh.png` and `06-mesh.png` is
@@ -33,6 +36,8 @@ window, and none was edited afterwards. This file lists the exact command for ea
 | [01-first-ppi](#01-first-ppi) |  |
 | [01-first-velocity](#01-first-velocity) | build of 10 December |
 | [02-open-event-oulu](#02-open-event-oulu) |  |
+| [03-compare-sweeps](#03-compare-sweeps) | build of 11 December; also writes `03-compare-probe.png` (`--probe-panel`) |
+| [03-hodograph](#03-hodograph) | build of 11 December; fetches the environment (`--environment`) |
 | [03-interrogation](#03-interrogation) |  |
 | [03-loupe](#03-loupe) |  |
 | [03-loupe-confidence](#03-loupe-confidence) | build of 10 December; `--analysis dim` |
@@ -103,6 +108,25 @@ RadarView --render-png docs/manual/img/01-first-velocity.png --size 1600x1100 --
 ```sh
 RadarView --render-png docs/manual/img/02-open-event-oulu.png --size 1600x1100 --open-event \
   fmi,Oulu,2021-06-21T11:30Z,11:50
+```
+
+## 03-compare-sweeps
+
+Also writes `03-compare-probe.png` (`--probe-panel`).
+
+```sh
+RadarView --render-png docs/manual/img/03-compare-sweeps.png --size 1600x800 --quantity VRADDH --compare-sweeps 1 \
+  --zoom 25 --centre 35.32,-97.55 --cursor 35.3183,-97.5645 --probe-panel docs/manual/img/03-compare-probe.png \
+  Fixtures/nexrad/KTLX20130520_200356_V06.gz Fixtures/nexrad/KTLX20130520_200811_V06.gz
+```
+
+## 03-hodograph
+
+`--environment` reads ERA5 for 20 May 2013 20 and 21 UTC (fetched once, as for `06-mesh`).
+
+```sh
+RadarView --render-png docs/manual/img/03-hodograph.png --size 1600x900 --layout 5 --focus 2 --plan hodograph \
+  --zoom 120 --environment Fixtures/nexrad/KTLX20130520_200356_V06.gz Fixtures/nexrad/KTLX20130520_200811_V06.gz
 ```
 
 ## 03-interrogation

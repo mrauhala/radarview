@@ -196,14 +196,24 @@ import Testing
 
 /// The lightning and station legends in the lower right keep clear of the colour bar: left of it where they share
 /// rows (a short map's bar reaches the corner; the lightning legend was cut off under it), wrapped to the room left.
+/// On small maps they take their compact forms, and neither covers more than `legendMaximumFraction` of the map.
 @Suite struct LegendLayoutTests {
-    static func viewport(width: Double, height: Double) throws -> Viewport {
+    static let lightningCompact = ["Lightning ±15 min: 12 ×, 140 +", "Lightning ±15 min"]
+    static let stationsCompact = [["Stations ±10 min: 31 (thinned)", "barb G m/s · T Td °C · mm/h"], ["Stations ±10 min: 31 (thinned)"],
+                                  ["Stations ±10 min"]]
+
+    static func viewport(width: Double, height: Double, compact: Bool = true) throws -> Viewport {
         var v = try StationPlotTests.viewport(stations: false)
         v.rect = CGRect(x: 0, y: 0, width: width, height: height)
-        v.lightning = LightningLayer(marks: [], ageColours: true, legend: "Lightning ±15 min: 12 × ground, 140 + cloud in view")
-        v.stations = StationLayer(plots: [], legend: ["Stations ±10 min: 31 in view (thinned)", "barb m/s (full 5) · G gust m/s · T Td °C · precip mm/h"])
+        var lightning = LightningLayer(marks: [], ageColours: true, legend: "Lightning ±15 min: 12 × ground, 140 + cloud in view")
+        if compact { lightning.compactLegends = lightningCompact }
+        v.lightning = lightning
+        v.stations = StationLayer(plots: [], legend: ["Stations ±10 min: 31 in view (thinned)", "barb m/s (full 5) · G gust m/s · T Td °C · precip mm/h"],
+                                  compactLegends: compact ? stationsCompact : [])
         return v
     }
+
+    static func area(_ box: SIMD4<Float>) -> Float { (box.z - box.x) * (box.w - box.y) }
 
     @Test(arguments: [(395.0, 465.0), (545.0, 600.0), (800.0, 600.0), (1600.0, 1000.0), (260.0, 300.0), (150.0, 300.0)])
     func legendsKeepClearOfTheColourBar(size: (Double, Double)) throws {
@@ -215,12 +225,16 @@ import Testing
         let stations = renderer.stationLegendPanel(v, clip: v.rect, uiScale: 1)
         print("[legends] \(size): bar \(bar) lightning \(lightning.map { "\($0.box) \($0.lines.map(\.text))" } ?? "none") "
               + "stations \(stations.map { "\($0.box) \($0.lines.map(\.text))" } ?? "none")")
+        let map = v.mapRect
+        for panel in [lightning, stations].compactMap({ $0 }) {
+            #expect(Self.area(panel.box) <= Float(map.width * map.height) * Renderer.legendMaximumFraction, "\(panel.box) in \(map)")
+        }
         if size.0 >= 260 {
             let l = try #require(lightning), s = try #require(stations)
             #expect(!Renderer.overlaps(l.box, bar) && !Renderer.overlaps(s.box, bar) && !Renderer.overlaps(l.box, s.box))
             #expect(l.box.x >= 4 && s.box.x >= 4 && l.box.w <= Float(size.1) - 8)
-            // A count stays with what it counts.
-            #expect(!l.lines.contains { $0.text.hasSuffix("×") || $0.text.hasSuffix("+") || $0.text.hasSuffix("±15") }, "\(l.lines.map(\.text))")
+            // A count stays with what it counts: no line starts with what was split from its number.
+            #expect(!l.lines.contains { line in ["×", "+", "ground", "cloud", "min"].contains { line.text.hasPrefix($0) } }, "\(l.lines.map(\.text))")
             // Every line fits its box.
             for panel in [l, s] {
                 for line in panel.lines {
@@ -232,5 +246,29 @@ import Testing
             // Too narrow left of the bar: left out rather than drawn under it.
             for panel in [lightning, stations].compactMap({ $0 }) { #expect(!Renderer.overlaps(panel.box, bar)) }
         }
+    }
+
+    /// The form taken: the full legend on a wide map; below `legendCompactWidth` the shortened one, then without the
+    /// units line, then without the count.
+    @Test func smallMapsTakeTheCompactForms() throws {
+        let context = try #require(PPIRenderTests.context)
+        let renderer = try Renderer(context: context, uiScale: 1)
+        func forms(_ width: Double, _ height: Double, compact: Bool = true) throws -> (lightning: [String]?, stations: [String]?) {
+            let v = try Self.viewport(width: width, height: height, compact: compact)
+            return (renderer.lightningLegendPanel(v, clip: v.rect, uiScale: 1)?.lines.map(\.text),
+                    renderer.stationLegendPanel(v, clip: v.rect, uiScale: 1)?.lines.map(\.text))
+        }
+        let wide = try forms(800, 600)
+        #expect(wide.lightning == ["Lightning ±15 min: 12 × ground, 140 + cloud in view"])
+        #expect(wide.stations == ["Stations ±10 min: 31 in view (thinned)", "barb m/s (full 5) · G gust m/s · T Td °C · precip mm/h"])
+        let quad = try forms(500, 420)
+        print("[legends] 500 × 420: \(quad)")
+        #expect(quad.lightning == [Self.lightningCompact[0]] && quad.stations == Self.stationsCompact[0], "\(quad)")
+        let small = try forms(300, 260)
+        print("[legends] 300 × 260: \(small)")
+        #expect(small.lightning == [Self.lightningCompact[1]] && small.stations == Self.stationsCompact[1], "\(small)")
+        // Without compact forms a small map wraps the full legend, and leaves it out when that covers too much.
+        let none = try forms(300, 260, compact: false)
+        #expect(none.lightning == nil && none.stations == nil, "\(none)")
     }
 }

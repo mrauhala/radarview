@@ -179,6 +179,8 @@ enum Presentation {
             return "3D volume"
         case .hail(let p):
             return p.product == .poh ? "POH (Holleman 2001)" : "MESH (Witt et al. 1998)"
+        case .hodograph:
+            return "Hodograph"
         }
         if content.sweepSelection != .all { parts.append(content.sweepSelection.title) }
         return parts.joined(separator: " · ")

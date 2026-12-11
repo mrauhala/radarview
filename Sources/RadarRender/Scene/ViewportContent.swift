@@ -15,6 +15,8 @@ public enum ViewportContent: Hashable, Sendable {
     case vil(VILParameters)
     case volume3D(Volume3DParameters)
     case hail(HailParameters)
+    /// A chart of the shown volume's wind profile (`Viewport.chart`, drawn by the app): no map, no sweep.
+    case hodograph
 
     public var kind: ViewportContentKind {
         switch self {
@@ -26,6 +28,7 @@ public enum ViewportContent: Hashable, Sendable {
         case .vil: .vil
         case .volume3D: .volume3D
         case .hail: .hail
+        case .hodograph: .hodograph
         }
     }
 
@@ -36,7 +39,7 @@ public enum ViewportContent: Hashable, Sendable {
     public var sweepSelection: SweepSelection {
         get {
             switch self {
-            case .ppi, .volume3D, .hail: .all
+            case .ppi, .volume3D, .hail, .hodograph: .all
             case .verticalSection(let p): p.selection
             case .cappi(let p): p.selection
             case .max(let p): p.selection
@@ -46,7 +49,7 @@ public enum ViewportContent: Hashable, Sendable {
         }
         set {
             switch self {
-            case .ppi, .volume3D, .hail: break
+            case .ppi, .volume3D, .hail, .hodograph: break
             case .verticalSection(var p): p.selection = newValue; self = .verticalSection(p)
             case .cappi(var p): p.selection = newValue; self = .cappi(p)
             case .max(var p): p.selection = newValue; self = .max(p)
@@ -79,18 +82,19 @@ public enum ViewportContent: Hashable, Sendable {
 }
 
 public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
-    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D, hail
+    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D, hail, hodograph
 
     public var isPlanView: Bool {
         switch self {
         case .ppi, .cappi, .max, .echoTop, .vil, .hail: true
-        case .verticalSection, .volume3D: false
+        case .verticalSection, .volume3D, .hodograph: false
         }
     }
 
     /// Content cut from the whole volume (drawn from `Viewport.volumeLayers`). A hail map is computed from the
-    /// whole volume too, but on the CPU and drawn as a product grid: no sweep set, no volume layer.
-    public var isVolumeView: Bool { self != .ppi && self != .hail }
+    /// whole volume too, but on the CPU and drawn as a product grid: no sweep set, no volume layer. A hodograph is a
+    /// chart (`Viewport.chart`).
+    public var isVolumeView: Bool { self != .ppi && self != .hail && self != .hodograph }
 
     /// Column products computed from reflectivity whatever the viewport's quantity.
     public var needsReflectivity: Bool { self == .echoTop || self == .vil || self == .hail }
@@ -105,6 +109,7 @@ public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
         case .vil: "VIL"
         case .volume3D: "3D"
         case .hail: "Hail map (POH, MESH)"
+        case .hodograph: "Hodograph"
         }
     }
 }

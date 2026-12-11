@@ -60,10 +60,13 @@ public struct StationPlot: Sendable, Hashable {
 public struct StationLayer: Sendable {
     public let plots: [StationPlot]
     public var legend: [String]
+    /// Shorter legends for small maps, most compact last (`Renderer.legendPanel(forms:)` takes the first that fits).
+    public var compactLegends: [[String]]
 
-    public init(plots: [StationPlot], legend: [String]) {
+    public init(plots: [StationPlot], legend: [String], compactLegends: [[String]] = []) {
         self.plots = plots
         self.legend = legend
+        self.compactLegends = compactLegends
     }
 
     /// The least distance between two plotted stations (points, in x and in y): a plot (barb, numbers) reaches
@@ -120,6 +123,18 @@ public struct StationLayer: Sendable {
         if t || td { parts.append((t && td ? "T Td" : t ? "T" : "Td") + " °C") }
         if plots.contains(where: \.showsPrecipitation) { parts.append("precip mm/h") }
         if plots.contains(where: { $0.offset != 0 }) { parts.append("grey: obs − volume time") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// `units` for a small map: "barb G m/s · T Td °C" (and "mm/h", "grey: Δt" when drawn).
+    public static func shortUnits(_ plots: [StationPlot]) -> String? {
+        var parts: [String] = []
+        let wind = plots.contains(where: \.showsWind), gust = plots.contains(where: \.showsGust)
+        if wind || gust { parts.append((wind && gust ? "barb G" : wind ? "barb" : "G") + " m/s") }
+        let t = plots.contains { $0.temperature != nil }, td = plots.contains { $0.dewPoint != nil }
+        if t || td { parts.append((t && td ? "T Td" : t ? "T" : "Td") + " °C") }
+        if plots.contains(where: \.showsPrecipitation) { parts.append("mm/h") }
+        if plots.contains(where: { $0.offset != 0 }) { parts.append("grey: Δt") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

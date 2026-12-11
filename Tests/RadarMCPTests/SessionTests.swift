@@ -9,39 +9,69 @@ struct TimedOut: Error, CustomStringConvertible {
     var description: String { "timed out waiting for \(what)" }
 }
 
-/// Runs `body`, failing with `TimedOut` after `seconds`. The body runs in a task of its own that is cancelled on
-/// timeout and then abandoned, so even an await that ignores cancellation (a task's `value`) cannot hang the test.
-func bounded<T: Sendable>(_ seconds: Double = 10, _ what: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
-    let once = Once()
-    return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
-        let work = Task {
-            do {
-                let value = try await body()
-                if once.claim() { continuation.resume(returning: value) }
-            } catch {
-                if once.claim() { continuation.resume(throwing: error) }
-            }
-        }
-        Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            if once.claim() {
-                work.cancel()
+/// Runs `body` and returns what it returns, however long that takes: no clock of its own (a fixed limit failed on a
+/// slow runner while the event was certain), the suite's `.timeLimit` is the hang guard. When the test is cancelled
+/// (that limit) it fails with `TimedOut`, and the body, which runs in a task of its own, is cancelled and abandoned, so
+/// even an await that ignores cancellation (a task's `value`) cannot hang the test.
+func bounded<T: Sendable>(_ what: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+    let wait = BoundedWait<T>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+            guard wait.start(continuation) else {
                 continuation.resume(throwing: TimedOut(what: what))
+                return
             }
+            wait.run(Task {
+                let result: Result<T, any Error>
+                do { result = .success(try await body()) } catch { result = .failure(error) }
+                wait.finish()?.resume(with: result)
+            })
         }
+    } onCancel: {
+        wait.finish(cancelling: true)?.resume(throwing: TimedOut(what: what))
     }
 }
 
-/// True for the first caller only.
-final class Once: Sendable {
-    private let state = Mutex(false)
-    func claim() -> Bool {
-        state.withLock { done in
-            defer { done = true }
-            return !done
+/// The state of one `bounded` wait: its continuation (resumed once) and the body's task.
+final class BoundedWait<T: Sendable>: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<T, any Error>?
+        var work: Task<Void, Never>?
+        var done = false
+    }
+    private let state = Mutex(State())
+
+    /// False when the wait was cancelled before it started.
+    func start(_ continuation: CheckedContinuation<T, any Error>) -> Bool {
+        state.withLock { s in
+            if s.done { return false }
+            s.continuation = continuation
+            return true
         }
     }
+
+    func run(_ work: Task<Void, Never>) {
+        let cancel = state.withLock { s -> Bool in
+            s.work = work
+            return s.done
+        }
+        if cancel { work.cancel() }
+    }
+
+    /// The continuation to resume, the first time only; `cancelling` also cancels the body.
+    func finish(cancelling: Bool = false) -> CheckedContinuation<T, any Error>? {
+        let (continuation, work) = state.withLock { s -> (CheckedContinuation<T, any Error>?, Task<Void, Never>?) in
+            defer {
+                s.continuation = nil
+                s.done = true
+            }
+            return (s.continuation, s.work)
+        }
+        if cancelling { work?.cancel() }
+        return continuation
+    }
 }
+
 
 /// A fresh directory for a socket, short enough for `sun_path` (104 bytes) and never the app's real
 /// `~/Library/Application Support/RadarView/mcp.sock`, which a running RadarView may be serving.
@@ -72,10 +102,10 @@ private final class Harness: @unchecked Sendable {
 
     func send(_ message: JSONValue) { transport.deliver(message) }
 
-    /// The next message the server wrote; fails after 10 s instead of waiting for ever.
+    /// The next message the server wrote; fails at the time limit instead of waiting for ever.
     func next() async throws -> JSONValue {
         let box = IteratorBox(iterator)
-        let data = try await bounded(10, "a server message") { await box.next() }
+        let data = try await bounded("a server message") { await box.next() }
         iterator = box.iterator
         guard let data else { throw TimedOut(what: "a server message (the server closed its output)") }
         return try JSONValue.parse(data)
@@ -85,7 +115,7 @@ private final class Harness: @unchecked Sendable {
     func finish() async throws {
         transport.finishInput()
         let task = runTask
-        try await bounded(10, "the server to finish") { await task.value }
+        try await bounded("the server to finish") { await task.value }
     }
 
     /// Reads messages until the response to `id`, returning it and the notifications before it.
@@ -306,7 +336,7 @@ struct SessionTests {
         let h = Harness(tools: [stubborn.tool])
         _ = try await h.initialize()
         h.call(1, "stubborn", [:])
-        try await bounded(5, "the call to start") {
+        try await bounded("the call to start") {
             while stubborn.started.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
         }
         // Before: finish() timed out, the server waiting for a call that only ends when cancelled.
@@ -323,12 +353,12 @@ struct SessionTests {
         h.call(1, "stubborn", [:])
         h.call(2, "echo", ["word": "queued"])
         let server = h.server
-        try await bounded(5, "the calls to start") {
+        try await bounded("the calls to start") {
             while await server.callsInFlight < 2 || stubborn.started.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
         }
         await server.shutdown(reason: "test")
         let run = h.runTask
-        try await bounded(10, "the session to end") { await run.value }
+        try await bounded("the session to end") { await run.value }
         #expect(await server.callsInFlight == 0)
         #expect(stubborn.cancelled.withLock { $0 } == 1)
         // Nothing was answered: the output ended without a response to either call.
@@ -401,7 +431,7 @@ struct SessionTests {
         _ = try await h.initialize()
         let other = MemoryTransport()
         let server = h.server
-        try await bounded(5, "the refused run to return") { await server.run(other) }
+        try await bounded("the refused run to return") { await server.run(other) }
         h.call(1, "echo", ["word": "still"])
         let (r, _) = try await h.response(to: 1)
         #expect(r["result"]?["structuredContent"]?["word"] == "still")
@@ -473,6 +503,8 @@ struct SessionTests {
     }
 }
 
+/// The waits for the listener and the reader to stop are for the event itself (a semaphore); their 50 s only guards
+/// against a hang, inside the suite's one-minute limit (5 s could run out on a slow runner).
 @Suite("Unix socket transport", .timeLimit(.minutes(1)))
 struct SocketTests {
     /// A server per connection (as the app does), on a socket in a fresh temporary directory.
@@ -503,14 +535,14 @@ struct SocketTests {
         await client.send(try (["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [
             "protocolVersion": "2025-06-18", "clientInfo": ["name": "socket-test", "version": "1"],
         ]] as JSONValue).encoded())
-        guard case .line(let first)? = try await bounded(10, "the initialize reply", { await lines.next() }) else {
+        guard case .line(let first)? = try await bounded("the initialize reply", { await lines.next() }) else {
             Issue.record("no reply"); return
         }
         #expect(try JSONValue.parse(first)["result"]?["serverInfo"]?["name"] == "sock")
         await client.send(try (["jsonrpc": "2.0", "method": "notifications/initialized"] as JSONValue).encoded())
         await client.send(try (["jsonrpc": "2.0", "id": 2, "method": "tools/call",
                                          "params": ["name": "echo", "arguments": ["word": "sock"]]] as JSONValue).encoded())
-        guard case .line(let second)? = try await bounded(10, "the tools/call reply", { await lines.next() }) else {
+        guard case .line(let second)? = try await bounded("the tools/call reply", { await lines.next() }) else {
             Issue.record("no reply"); return
         }
         #expect(try JSONValue.parse(second)["result"]?["structuredContent"]?["word"] == "sock")
@@ -523,14 +555,14 @@ struct SocketTests {
         let path = dir.appendingPathComponent("s.sock").path
         let listener = try UnixSocketServer(path: path) { fd in Darwin.close(fd) }
         listener.stop()
-        #expect(listener.waitUntilStopped(timeout: 5))
+        #expect(listener.waitUntilStopped(timeout: 50))
         var info = stat()
         #expect(lstat(path, &info) != 0)
         #expect(try UnixSocket.connect(path) == nil)
         // The path can be served again at once.
         let again = try UnixSocketServer(path: path) { fd in Darwin.close(fd) }
         again.stop()
-        #expect(again.waitUntilStopped(timeout: 5))
+        #expect(again.waitUntilStopped(timeout: 50))
     }
 
     /// `close()` ends the reader also on a pipe (no shutdown(2) there) and on stdio-like descriptors it leaves open.
@@ -540,9 +572,9 @@ struct SocketTests {
         defer { Darwin.close(fds[0]); Darwin.close(fds[1]) }
         let transport = FileDescriptorTransport(readFD: fds[0], writeFD: fds[1], closesDescriptors: false)
         transport.close()
-        #expect(transport.waitUntilReaderEnded(timeout: 5))
+        #expect(transport.waitUntilReaderEnded(timeout: 50))
         let stream = transport.incoming
-        let count = try await bounded(5, "the stream to finish") {
+        let count = try await bounded("the stream to finish") {
             var n = 0
             for await _ in stream { n += 1 }
             return n
@@ -559,13 +591,13 @@ struct SocketTests {
         _ = FileDescriptorTransport.writeAll(fds[1], Data("{\"a\":1}\n".utf8))
         Darwin.close(fds[1])
         let stream = transport.incoming
-        let count = try await bounded(5, "the stream to finish") {
+        let count = try await bounded("the stream to finish") {
             var n = 0
             for await _ in stream { n += 1 }
             return n
         }
         #expect(count == 1)
-        #expect(transport.waitUntilReaderEnded(timeout: 5))
+        #expect(transport.waitUntilReaderEnded(timeout: 50))
     }
 
     @Test func connectToMissingSocketIsNil() throws {

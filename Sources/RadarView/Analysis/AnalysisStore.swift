@@ -184,10 +184,13 @@ final class AnalysisStore {
     var cellAnnotations: [CellAnnotationKey: [MapAnnotation]] = [:]
     private var cellCache: [String: CellFrame] = [:]
     private var cellsBusy = false
-    /// The volumes of the cell analysis running in the background and the flag that stops it.
-    private var cellsRunning: (keys: Set<String>, flag: CancellationFlag)?
+    /// The volumes and signature of the cell analysis running in the background and the flag that stops it.
+    private var cellsRunning: (keys: Set<String>, signature: String, flag: CancellationFlag)?
     private var cellInputs: (signature: String, volumes: [(key: String, volume: RadarVolume)])?
     private var cellSignature = ""
+    /// Tests only: awaited by each cell run before it computes, so a test can change the series while a run is known
+    /// to have started and not finished.
+    var cellsRunGate: (@Sendable () async -> Void)?
 
     /// The user's freezing level (m MSL) for POH: for this session only (a freezing level is a fact of one day;
     /// it is not saved with the settings). Nil: the environment's, else each volume's bright-band estimate.
@@ -533,7 +536,20 @@ final class AnalysisStore {
         guard cellsWanted else { return }
         let series = volumes.filter { v in site == nil || Self.siteID(v.volume) == site }
         let signature = cellsSignature(series)
-        guard signature != cellSignature || cells == nil else { return }
+        // A run for another series (or threshold, mode, freezing level) would publish cells nobody shows: stop it (the
+        // frames it finished stay cached). A run for this one is left to finish, not queued again.
+        if let running = cellsRunning {
+            if running.signature != signature {
+                running.flag.set()
+            } else if !running.flag.isSet {
+                cellInputs = nil
+                return
+            }
+        }
+        guard signature != cellSignature || cells == nil else {
+            cellInputs = nil
+            return
+        }
         cellInputs = (signature, series.map { ($0.key, $0.volume) })
         pumpCells()
     }
@@ -548,25 +564,28 @@ final class AnalysisStore {
         let volumes = inputs.volumes
         let levels = freezingLevels(volumes.map(\.key)), fields = freezingFields(volumes.map(\.key))
         let minus20 = minus20Levels(volumes.map(\.key))
-        let flag = CancellationFlag(), work = work
-        cellsRunning = (Set(volumes.map(\.key)), flag)
+        let flag = CancellationFlag(), work = work, gate = cellsRunGate
+        cellsRunning = (Set(volumes.map(\.key)), inputs.signature, flag)
         work.begin(flag)
         Task.detached(priority: .utility) { [weak self] in
+            await gate?()
             let result = CellAnalyzer.run(volumes: volumes, threshold: threshold, likeWithLike: like, freezingLevels: levels,
                                           freezingFields: fields, minus20: minus20, cache: cache, isCancelled: { flag.isSet })
-            let cancelled = flag.isSet
+            await self?.finishCells(result, signature: inputs.signature, flag: flag)
+            // After `finishCells`, which decides on the flag whether the result is discarded: counted as cancelled then.
             work.returned(flag)
-            await self?.finishCells(result, signature: inputs.signature, cancelled: cancelled)
             work.end(flag)
         }
     }
 
-    private func finishCells(_ result: (analysis: CellAnalysis, computed: [String: CellFrame]), signature: String, cancelled: Bool = false) {
+    private func finishCells(_ result: (analysis: CellAnalysis, computed: [String: CellFrame]), signature: String,
+                             flag: CancellationFlag) {
         cellsBusy = false
         cellsRunning = nil
         // The frames finished before a cancellation are valid: they stay cached; the rest is discarded.
         cellCache.merge(result.computed) { _, new in new }
-        guard !cancelled else {
+        // Stopped, or its series changed after the run returned and before its result got here: discarded either way.
+        guard !flag.isSet else {
             pumpCells()
             return
         }
@@ -746,7 +765,8 @@ nonisolated final class AnalysisWork: Sendable {
         for w in waiters { w.resume() }
     }
 
-    /// The computation returned (its result is about to be installed or discarded).
+    /// The computation returned; counted as cancelled when its flag is set. Called before the result is installed or
+    /// discarded (volume analysis), or after, where the store decides on the flag then (cells).
     func returned(_ flag: CancellationFlag) {
         if flag.isSet { state.withLock { $0.cancelled += 1 } }
     }

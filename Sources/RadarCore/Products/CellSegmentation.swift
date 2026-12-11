@@ -26,6 +26,9 @@ public struct StormCell: Sendable, Identifiable {
     /// out (22 dB above 0.5° 500 m)"), largest first, at most 3; `maxLeftOutCount` counts them all.
     public var maxLeftOut: [String] = []
     public var maxLeftOutCount = 0
+    /// Every member gate a point target (a cell of clutter, at most 64 such gates per sweep): `maxReflectivity` is the
+    /// largest of them, not weather.
+    public var maxIsPointTarget = false
     /// The maximum of each sweep with member gates (elevation order), point targets left out.
     public var sweepMaxima: [SweepMaximum] = []
     /// Mass-weighted centroid (weights: gate volume × Z^(4/7), i.e. liquid water content, as SCIT).
@@ -791,12 +794,14 @@ public struct CellSegmentation: Sendable {
             start = end
         }
         sweepMaxima.sort { ($0.elevation, $0.sweepIndex) < ($1.elevation, $1.sweepIndex) }
-        let leftOut = rejected.filter { $0.value > maxZ }.sorted { $0.value > $1.value }
+        var maxIsPointTarget = false
         if maxZ == -.infinity, let first = layerMax.indices.max(by: { layerMax[$0].value < layerMax[$1].value }) {
-            // Every gate a point target (a cell of clutter): its largest value stands.
+            // Every gate a point target (a cell of clutter): its largest value stands, flagged, and is not also listed as left out.
             maxZ = layerMax[first].value
             maxPoint = cellPoint(gate: Int(layerMax[first].gate), layer: first)
+            maxIsPointTarget = true
         }
+        let leftOut = rejected.filter { $0.value > maxZ }.sorted { $0.value > $1.value }
         // Bounding box from the plane extremes (corners).
         for (x, y) in [(minX, minY), (minX, maxY), (maxX, minY), (maxX, maxY)] where x.isFinite && y.isFinite {
             let p = origin.point(x: x, y: y)
@@ -938,7 +943,7 @@ public struct CellSegmentation: Sendable {
                          footprintArea: Double(footprintPoints.count) * spacing * spacing / 1e6,
                          maxReflectivity: maxZ, maxLocation: maxPoint,
                          maxLeftOut: Array(leftOut.prefix(3).map(\.text)), maxLeftOutCount: leftOut.count,
-                         sweepMaxima: sweepMaxima, centroid: centroid, echoTops: tops,
+                         maxIsPointTarget: maxIsPointTarget, sweepMaxima: sweepMaxima, centroid: centroid, echoTops: tops,
                          echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh, freezingLevel: freezingLevel,
                          pohEchoTop: poh == nil ? nil : pohTop, pohRange: pohRange, pohReliability: pohReliability, hail: hail,
                          hhi: hhi, hhiRange: hhiRange, hhiFreezingLevel: hhiH0, thi: thi, thiRange: thiRange, openTop45: openTop,

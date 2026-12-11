@@ -313,7 +313,7 @@ the loupe.*
 range ring a sine fit to the dealiased velocity, aggregated into 200 m layers. Rings with too few gates or too
 large azimuth gaps are rejected. From the profile comes the mean wind over 0–6 km above the radar, labelled with
 the layer it actually covers. Claude's `vad_profile` tool (chapter 10) also gives the bulk shear from the lowest
-level to 1, 3 and 6 km AGL; the window does not show shear.
+level to 1, 3 and 6 km AGL; in the window the hodograph viewport shows it (chapter 3).
 
 **How to use it.** **⇧H** opens the wind profile panel: a hodograph of the current volume (dots at 1, 3, 6 and 9
 km AGL; × the storm motion; the speed rings are labelled on the diagonal the trace and the × leave free) and a
@@ -327,6 +327,9 @@ column that ends there ends because of the scan strategy, not the wind: at Utaj�
 
 *Figure 6.8. Paula, 14:00–14:10 UTC: the hodograph at 14:10 (32 levels) and the barbs. The storm motion line at
 the bottom says where the motion came from; here it was entered by hand (`from 230° at 21.0 m/s (entered)`).*
+
+The hodograph can also fill a viewport, with the model's beside it, shear and SRH under both and the Bunkers
+movers marked: **View ▸ Viewport Content ▸ Hodograph** (chapter 3, Figure 3.9).
 
 **Reading its reliability.** The number of levels and their height range are the first check: a profile with
 levels only below 2 km says nothing about deep-layer shear, and its mean is not used as a storm motion. In
@@ -487,13 +490,15 @@ inside it, and its motion. Cells are tracked from volume to
 volume by footprint overlap after extrapolating their motion, with merges and splits. Motion is a least-squares
 fit of the centroid track since the last merge or split.
 
-The maximum leaves out point targets (ships, masts, clutter): a gate of a 125 m sweep more than 12 dB above the
-500 m sweeps at the same place (averaging four 125 m gates into one 500 m gate can lower a weather peak by at most
-6 dB), or a spot of one or two gates with ZDR above 6 dB or RHOHV below 0.9. The next largest gate then stands, and
-Claude's `list_cells` and `cell_track` name what was left out (`0.4° 125 m point target of 65.5 dBZ left out (19 dB
-above 0.5° 500 m, 4 min apart)`; hover the max Z value in the table). FMI scans its 125 m sweeps about 4 minutes after
-the 500 m ones, so on the leading edge of a fast storm a weather gate can also be passed over; the next gate is then
-usually within 1 dB (Ahti, 2021). The Kuopio 2009 and Moore 2013 cell maxima are unchanged.
+The maximum leaves out point targets (ships, masts, clutter): a gate of a 125 m sweep more than 12 dB above the 500 m
+sweeps at the same place (averaging four 125 m gates into one 500 m gate can lower a weather peak by at most 6 dB),
+or a spot of one or two gates with ZDR above 6 dB or RHOHV below 0.9. The next largest gate then stands, and Claude's
+`list_cells` and `cell_track` name what was left out (`0.4° 125 m point target of 65.5 dBZ left out (19 dB above 0.5°
+500 m, 4 min apart)`; hover the max Z value in the table). FMI scans its 125 m sweeps about 4 minutes after the 500 m
+ones, so on the leading edge of a fast storm a weather gate can also be passed over; the next gate is then usually
+within 1 dB (Ahti, 2021). The Kuopio 2009 and Moore 2013 cell maxima are unchanged. A cell made only of point targets
+(every gate one, sea clutter for example) keeps its largest value as its maximum, and Claude's tools mark it
+`max_is_point_target`.
 
 **How to use it.**
 

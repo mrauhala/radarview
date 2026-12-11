@@ -144,7 +144,7 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
     private let primary = URL(string: "wss://primary.test/ordmqtt") ?? URL(fileURLWithPath: "/")
     private let backup = URL(string: "wss://backup.test/ordmqtt") ?? URL(fileURLWithPath: "/")
 
-    @Test func connectsSubscribesAndDeliversMessages() async throws {
+    @Test(.timeLimit(.minutes(2))) func connectsSubscribesAndDeliversMessages() async throws {
         let broker = Box<FakeBroker?>(nil)
         let client = MQTTClient(configuration: MQTTConfiguration(endpoints: [primary], username: "everyone", password: "everyone",
                                                                  clientID: "test", keepAlive: 30),
@@ -170,7 +170,8 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
             if case .message(let message)? = await iterator.next() { topics.append(message.topic) }
         }
         #expect(topics == ["ORD/x/0-246-0-fivih/DBZH", "ORD/x/0-246-0-fivih/TH", "ORD/x/0-246-0-fivih/VRADH"])
-        #expect(await waitUntil { fake.sent.contains([0x40, 2, 0, 9]) })   // PUBACK for QoS 1
+        await until { fake.sent.contains([0x40, 2, 0, 9]) }   // PUBACK for QoS 1: certain once the message is delivered
+        #expect(fake.sent.contains([0x40, 2, 0, 9]))
     }
 
     @Test func refusedConnectionFailsOverToTheBackup() async throws {
@@ -191,7 +192,12 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
         #expect(attempts.value == [primary, backup])
     }
 
-    @Test func keepAlivePingsAndDetectsADeadConnection() async throws {
+    /// The fake broker never answers PINGREQ: after 1.5 × keepAlive without any packet from it the client drops the
+    /// connection as dead (a timeout waiting for PINGRESP), says so, and connects again. The silence is measured on
+    /// the wall clock (the client's `ActivityClock`), so this takes 7.5 s, the shortest allowed (keepAlive is at least
+    /// 5 s); the injected sleep only makes the pings and the reconnection's backoff quick. Each step is awaited as an
+    /// event; the time limit is the hang guard.
+    @Test(.timeLimit(.minutes(2))) func keepAlivePingsAndDetectsADeadConnection() async throws {
         let brokers = Box<[FakeBroker]>([])
         let client = MQTTClient(configuration: MQTTConfiguration(endpoints: [primary], keepAlive: 5),
                                 transport: { url in
@@ -203,10 +209,20 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
         var iterator = client.events(subscribing: ["t/#"]).makeAsyncIterator()
         #expect(await iterator.next() == .connected(endpoint: primary))
         let fake = try #require(brokers.value.first)
-        #expect(await waitUntil { fake.sent.contains(MQTTPacket.pingRequest) })
+        await until { fake.sent.contains(MQTTPacket.pingRequest) }   // the keep-alive sleep is 20 ms here
+        #expect(fake.sent.contains(MQTTPacket.pingRequest))
+        // No PINGRESP (nor anything else) comes back: the connection is declared dead and closed.
+        #expect(await iterator.next() == .disconnected(endpoint: primary, reason: MQTTError.timeout("PINGRESP").description))
+        #expect(fake.state.withLock { $0.closed })
+        // Then it reconnects (one endpoint, a short backoff) on a new connection, and subscribes again.
+        #expect(await iterator.next() == .connected(endpoint: primary))
+        #expect(brokers.value.count == 2)
+        let second = try #require(brokers.value.last)
+        #expect(second !== fake && second.sent.count >= 2 && second.sent[0].first == 0x10 && second.sent[1].first == 0x82,
+                "CONNECT and SUBSCRIBE again")
     }
 
-    @Test func stopsWhenTheConsumerGoesAway() async throws {
+    @Test(.timeLimit(.minutes(2))) func stopsWhenTheConsumerGoesAway() async throws {
         let brokers = Box<[FakeBroker]>([])
         let client = MQTTClient(configuration: MQTTConfiguration(endpoints: [primary], keepAlive: 30),
                                 transport: { url in
@@ -220,7 +236,8 @@ private final class FakeBroker: MQTTTransport, @unchecked Sendable {
             #expect(await iterator.next() == .connected(endpoint: primary))
         }
         let fake = try #require(brokers.value.first)
-        #expect(await waitUntil { fake.state.withLock { $0.closed } })
+        await until { fake.state.withLock { $0.closed } }   // certain once the iterator is gone
+        #expect(fake.state.withLock { $0.closed })
         #expect(brokers.value.count == 1)
     }
 }

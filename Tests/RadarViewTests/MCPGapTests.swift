@@ -55,11 +55,14 @@ struct MCPGapTests {
     /// detail "table" (the default) keeps the summary, the time × elevation table, first_echo_aloft and the edge values
     /// and drops the per-sweep records (the waterspout case's call returned over 25 000 tokens); "full" keeps them;
     /// "summary" drops the table and the edge values too.
-    @Test func columnHistoryDetailLevels() async throws {
+    @Test(.requiresMetal,
+          .requiresFixtures("fmi-supercell-2009/200906281440_fikuo_PVOL.h5", "fmi-supercell-2009/200906281445_fikuo_PVOL.h5",
+                            "fmi-supercell-2009/200906281450_fikuo_PVOL.h5"))
+    func columnHistoryDetailLevels() async throws {
         let urls = ["200906281440", "200906281445", "200906281450"].map {
             Self.fixtures.appendingPathComponent("fmi-supercell-2009/\($0)_fikuo_PVOL.h5")
         }
-        guard urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }), let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         for url in urls { _ = try MCPQueueTests.load(url, into: model) }
         func run(_ detail: String?) async throws -> (JSONValue, Int) {
             var o: [String: JSONValue] = ["lat": 63.30, "lon": 27.25, "radius_km": 5]
@@ -94,9 +97,10 @@ struct MCPGapTests {
 
     /// The legend's "(partial coverage)" is about the map shown, by the test lightning_summary makes for its area:
     /// Vihti's fetched area (300 km) reaches south of FMI's core network (58.5 N), a view of Helsinki does not.
-    @Test func lightningLegendCoverageIsTheViewsCoverage() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi/202612081800_fivih_PVOL.h5"))
+    func lightningLegendCoverageIsTheViewsCoverage() async throws {
         let url = Self.fixtures.appendingPathComponent("fmi/202612081800_fivih_PVOL.h5")
-        guard FileManager.default.fileExists(atPath: url.path), let context = try? RenderContext() else { return }
+        let context = try RenderContext()
         let model = ViewerModel(context: context, persists: false)
         model.setDrawable(size: SIMD2(1200, 900), scale: 1)
         _ = try MCPQueueTests.load(url, into: model)

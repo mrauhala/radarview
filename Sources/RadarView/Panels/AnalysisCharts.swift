@@ -117,11 +117,11 @@ enum AnalysisCharts {
         ctx.strokePath()
     }
 
-    static func dot(_ ctx: CGContext, _ p: CGPoint, _ color: CGColor, radius: CGFloat = 2.2, hollow: Bool = false) {
+    static func dot(_ ctx: CGContext, _ p: CGPoint, _ color: CGColor, radius: CGFloat = 2.2, hollow: Bool = false, width: CGFloat = 1) {
         let r = CGRect(x: p.x - radius, y: p.y - radius, width: 2 * radius, height: 2 * radius)
         if hollow {
             ctx.setStrokeColor(color)
-            ctx.setLineWidth(1)
+            ctx.setLineWidth(width)
             ctx.strokeEllipse(in: r)
         } else {
             ctx.setFillColor(color)

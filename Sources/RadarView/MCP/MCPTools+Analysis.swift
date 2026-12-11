@@ -204,6 +204,8 @@ nonisolated struct CoupletRankKey: Sendable, Equatable {
     var halfDeltaV: Double
     var rotational: Bool
     var shear: Double = 0
+    /// Likely one jet (`CoupletJetNote.capped`): of equal reliability (moderate or higher), it ranks after the others.
+    var jet = false
 }
 
 /// A couplet that shares an extreme gate (within 2 gates) with an opposite-sense pair on the same sweep: likely one jet,
@@ -244,47 +246,53 @@ nonisolated enum CoupletPreset: String, Sendable {
 }
 
 extension MCPToolbox {
+    /// A time argument of the analysis tools. The server instructions give the format with an example once (as for
+    /// lat/lon), so the property says only UTC ISO-8601.
+    static func utcTime(_ description: String) -> JSONValue {
+        Schema.string(description + " UTC ISO-8601.", maxLength: 40)
+    }
+
     func analysisTools() -> [MCPTool] {
         let at = { (what: String) -> [String: JSONValue] in
             [
-                "radar": Schema.string("Radar id (default: the focused viewport's radar)", maxLength: 40),
-                "time": Schema.time("Volume nearest this time (default: the one shown). \(what)"),
+                "radar": Schema.string("Radar id (default: the focused viewport's)", maxLength: 40),
+                "time": Self.utcTime("Nearest volume (default: the one shown)." + (what.isEmpty ? "" : " " + what)),
             ]
         }
         let point: [String: JSONValue] = ["lat": Schema.latitude(), "lon": Schema.longitude()]
+        // The array says what its items are.
+        let quantity: JSONValue = ["type": "string", "maxLength": .number(20)]
         return [
             tool("probe", "Values at a point",
                  """
-                 Reads every quantity at a point on each PPI sweep (or one sweep / elevation): the gate values, the \
-                 beam centre/bottom/top height (km above sea level) and beam width there, and caveats (dealiasing, \
-                 dual-PRF, range). States other than a value are words: "no echo" (measured, below the noise), \
+                 Every quantity at a point on each PPI sweep: the gate values, the beam centre/bottom/top height \
+                 (km MSL) and beam width there, and caveats (dealiasing, dual-PRF, range). States other than a value are words: "no echo" (measured, below the noise), \
                  "no data", "outside" (beyond the sweep).
                  """,
                  input: Schema.object(at("").merging(point) { a, _ in a }.merging([
                     "sweep": Schema.integer("Only this sweep (file order)", minimum: 0, maximum: 60),
-                    "elevation": Schema.number("Only the sweep nearest this elevation (degrees)", minimum: -2, maximum: 90),
-                    "quantities": Schema.array(Schema.string("Quantity", maxLength: 20), "Only these quantities", maxItems: 20),
+                    "elevation": Schema.number("Only the sweep nearest this elevation", minimum: -2, maximum: 90),
+                    "quantities": Schema.array(quantity, "Only these quantities", maxItems: 20),
                  ]) { a, _ in a }, required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.probe(args, ctx)
             },
             tool("vertical_profile", "Column above a point",
                  """
-                 The column above a point, one gate per elevation (lowest first): beam centre/bottom/top heights (km \
-                 MSL) and the value of each quantity, plus echo tops (18/30/45/50 dBZ) and VIL there. Shows what the \
-                 radar sees aloft (cores, BWER, ZDR/KDP columns) and the gaps between beams that it cannot see.
+                 One gate per elevation above a point (lowest first): beam centre/bottom/top heights (km MSL) and \
+                 the value of each quantity, plus echo tops (18/30/45/50 dBZ) and VIL there. For cores, BWER \
+                 and ZDR/KDP columns aloft, and the gaps between beams.
                  """,
                  input: Schema.object(at("").merging(point) { a, _ in a }.merging([
-                    "quantities": Schema.array(Schema.string("Quantity", maxLength: 20),
-                                               "Quantities (default reflectivity, ZDR, RHOHV, KDP, dealiased velocity, width)", maxItems: 12),
+                    "quantities": Schema.array(quantity, "Quantities (default reflectivity, ZDR, RHOHV, KDP, dealiased velocity, "
+                                               + "width)", maxItems: 12),
                  ]) { a, _ in a }, required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.verticalProfile(args, ctx)
             },
             tool("cross_section_data", "Vertical section as numbers",
                  """
-                 Samples a vertical section between two points (or through a point along a bearing) into a grid: \
-                 distances (km from start), heights (km MSL, bottom first) and values[height][distance]. A number is a \
+                 Samples a vertical section along a line into a grid: distances (km from start), heights (km MSL, bottom first) and values[height][distance]. A number is a \
                  value; "-" is no echo (measured, below noise); "x" is not sampled (between or outside beams, no data). \
                  Use render_image with a section viewport to look at it.
                  """,
@@ -307,22 +315,20 @@ extension MCPToolbox {
             },
             tool("list_cells", "Storm cells",
                  """
-                 Segments 3D reflectivity cells (≥ threshold) in every loaded volume of a radar, tracks them, and \
-                 lists the cells at one time ranked by VIL: max reflectivity and its height, echo tops, VIL, VIL \
-                 density, POH (only with a freezing level: argument, or estimated from a dual-pol melting layer), \
-                 MESH/POSH (Witt 1998; need the environment's -20 C height), FMI's HHI/THI, ranges the beams allow, \
-                 dual-pol statistics, area, motion and track id (for cell_track), and new_updraft when echo appeared \
-                 aloft before it reached the lowest beam at the start of the track (rule in new_updraft_rule). \
-                 Like-with-like: only the elevations every volume shares are used, so alternating scan strategies do \
-                 not create false trends. Decision support, not a warning product.
+                 Segments 3D reflectivity cells in every loaded volume of a radar, tracks them, and lists the cells \
+                 at one time ranked by VIL: max reflectivity and its height, echo tops, VIL, VIL density, POH (needs \
+                 freezing_level_km or a dual-pol melting layer), MESH/POSH (Witt 1998; need the environment's -20 C \
+                 height), FMI's HHI/THI, ranges the beams allow, dual-pol statistics, area, motion, track id (for \
+                 cell_track), and new_updraft (echo aloft first; rule in new_updraft_rule). Only the elevations \
+                 every volume shares are used, so alternating scan strategies make no false trends.
                  """,
                  input: Schema.object(at("").merging([
                     "threshold_dbz": Schema.number("Cell threshold", minimum: 25, maximum: 60, default: 35),
-                    "freezing_level_km": Schema.number("Freezing level (km MSL) from a sounding or model, for POH", minimum: 0, maximum: 6),
+                    "freezing_level_km": Schema.number("Freezing level (km MSL) from a sounding or model", minimum: 0, maximum: 6),
                     "max_cells": Schema.integer("Cells to list", minimum: 1, maximum: 30, default: 8),
                     "lightning": Schema.boolean("Add lightning counts per cell (FMI open data; needs the network)", default: true),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
-                    "radius_km": Schema.number("Only cells within this distance of lat/lon", minimum: 1, maximum: 300, default: 50),
+                    "radius_km": Schema.number("Only cells this near lat/lon", minimum: 1, maximum: 300, default: 50),
                     "per_sweep": Schema.boolean("Max dBZ per elevation"),
                  ]) { a, _ in a }),
                  annotations: .reading) { box, args, ctx in
@@ -330,17 +336,17 @@ extension MCPToolbox {
             },
             tool("cell_track", "One cell over time",
                  """
-                 The history of one tracked cell (track_id from list_cells, or the cell nearest lat/lon at a time): \
-                 per volume the max reflectivity and its height, echo tops, VIL, VIL density, POH, MESH, HHI/THI (and their \
-                 persistence), area, position and \
-                 motion, then trends: a new updraft (first echo aloft, then at the lowest beam), core descent (the \
-                 height of the max reflectivity falling), VIL or echo-top collapse, splits and mergers. Heights come from discrete elevations: steps of one sweep are not trends.
+                 One tracked cell (track_id, or the cell nearest lat/lon at time) per volume: max reflectivity and its \
+                 height, echo tops, VIL, VIL density, POH, MESH, HHI/THI (and their persistence), area, position and \
+                 motion; then trends: a new updraft (first echo aloft, then at the lowest beam), core descent (the \
+                 height of the max reflectivity falling), VIL or echo-top collapse, splits and mergers. Heights come \
+                 from discrete elevations: steps of one sweep are not trends.
                  """,
                  input: Schema.object([
                     "radar": Schema.string("Radar id", maxLength: 40),
-                    "track_id": Schema.integer("Track id from list_cells", minimum: 0, maximum: 100_000),
+                    "track_id": Schema.integer("From list_cells", minimum: 0, maximum: 100_000),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
-                    "time": Schema.time("With lat/lon: the time at which to pick the cell."),
+                    "time": Self.utcTime("With lat/lon: when to pick the cell."),
                     "threshold_dbz": Schema.number("Cell threshold (as in list_cells)", minimum: 25, maximum: 60, default: 35),
                     "freezing_level_km": Schema.number("Freezing level (km MSL), for POH", minimum: 0, maximum: 6),
                     "lightning": Schema.boolean("Add lightning per volume and the lightning-jump cue (FMI open data; needs the network)",
@@ -356,14 +362,14 @@ extension MCPToolbox {
                  returns it unchanged. Per couplet: Vrot (rotation only; convergent/divergent are radial shear), ΔV, \
                  separation, shear, height, range, the extremes' dBZ and RHOHV, a high-Nyquist cross-check, the \
                  dealiasing grade, continuity, reliability and flags. Per time step: the best by rank_by and the \
-                 strongest rotation; top_overall ranks the window; group_by "track": tracks with path, depth, motion and \
-                 reliability. Candidates for a human to check, not detections.
+                 strongest rotation; top_overall ranks the window. Candidates for a human to check, not detections.
                  """,
                  input: Schema.object([
                     "radar": Schema.string("Radar id", maxLength: 40),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "radius_km": Schema.number("Radius around lat/lon (or the radar)", minimum: 2, maximum: 150, default: 25),
-                    "start": Schema.time("First time (default: all loaded)."), "end": Schema.time("Last time."),
+                    "start": Self.utcTime("First time (default: all loaded)."),
+                    "end": Schema.string("Last time, as start", maxLength: 40),
                     "max_elevation_deg": Schema.number("Sweeps up to this elevation", minimum: 0, maximum: 10, default: 2.5),
                     "sweep": Schema.integer("Only this sweep", minimum: 0, maximum: 60),
                     "min_vrot_ms": Schema.number("Smallest Vrot to report", minimum: 3, maximum: 50, default: 10),
@@ -379,7 +385,8 @@ extension MCPToolbox {
                     "broad_shear": Schema.boolean("Also list broad shear", default: false),
                     "preset": Schema.string("waterspout: 10 km, to 3° but 125 m dual-PRF, Vrot 3, min_dbz 5, 2.5 km apart",
                                             enum: ["waterspout"]),
-                    "group_by": Schema.string("time: per time step; none: the window's best; track: linked over sweeps and volumes",
+                    "group_by": Schema.string("time: per time step; none: the window's best; track: tracks over sweeps and volumes "
+                                              + "(path, depth, motion, reliability)",
                                               enum: ["time", "none", "track"], default: "time"),
                     "per_time": Schema.integer("Couplets per time step", minimum: 1, maximum: 10, default: 1),
                     "max_results": Schema.integer("Couplets (group_by none), in top_overall, or tracks", minimum: 1, maximum: 40, default: 10),
@@ -388,20 +395,20 @@ extension MCPToolbox {
                 try await box.findCouplets(args, ctx)
             },
             tool("vad_profile", "Wind profile (VAD)",
-                 "The VAD wind profile of a volume: wind (from) and speed per height (km MSL) with fit quality; mean_wind (thickness-weighted, levels 0–6 km AGL, with the layer it covers); bulk shear from the lowest level to 1, 3, 6 km AGL (null if that is above 0.5 km AGL); the storm motion for SRV (the VAD mean only if its levels reach 4 km AGL). image: the hodograph panel. mean_wind_0_6_km: deprecated.",
+                 "The VAD wind profile of a volume: wind (from) and speed per height (km MSL) with fit quality; mean_wind (thickness-weighted, levels 0–6 km AGL, with the layer it covers); bulk shear from the lowest level to 1, 3, 6 km AGL (null if that is above 0.5 km AGL); the storm motion for SRV (the VAD mean only if its levels reach 4 km AGL). mean_wind_0_6_km: deprecated.",
                  input: Schema.object(at("").merging(["image": Schema.boolean("Also the VAD panel image (hodograph, time–height)", default: false)]) { a, _ in a }),
                  annotations: .reading) { box, args, ctx in
                 try await box.vadProfile(args, ctx)
             },
             tool("sweep_summary", "Sweeps of a volume",
-                 "Every sweep of a volume: index, elevation, gate length, range, rays, Nyquist velocity, PRFs, quantities, start time, and how its velocity was dealiased: grade (good/fair/poor) with reasons, refinement against a high-Nyquist sweep, previous-volume check, confidence, unresolved gates, input quality; plus LLSD shear settings, the dealiasing chain and the freezing level. Sweep indices are what sweep arguments refer to.",
+                 "Every sweep of a volume: index (what sweep arguments take), elevation, gate length, range, rays, Nyquist velocity, PRFs, quantities, start time, and how its velocity was dealiased: grade (good/fair/poor) with reasons, refinement against a high-Nyquist sweep, previous-volume check, confidence, unresolved gates, input quality; plus LLSD shear settings, the dealiasing chain and the freezing level.",
                  input: Schema.object(at("")), annotations: .reading) { box, args, ctx in
                 try await box.sweepSummary(args, ctx)
             },
             tool("data_quality_notes", "Data quality and limits",
                  """
                  Caveats for an assessment: incomplete volumes, fair/poor dealiasing grades, dual-PRF noise, the scan \
-                 strategy, and at a point (optional) the beam heights, the lowest height seen, gaps between \
+                 strategy, and at lat/lon the beam heights, the lowest height seen, gaps between \
                  elevations and the cone of silence; plus what radar cannot show. Cite these in any write-up.
                  """,
                  input: Schema.object(at("").merging(point) { a, _ in a }), annotations: .reading) { box, args, ctx in
@@ -650,17 +657,7 @@ extension MCPToolbox {
             try Task.checkCancellation()
             return out
         }
-        var best: (v: Double, r: Int, c: Int)?
-        var measured = 0
-        let values: [JSONValue] = grid.enumerated().map { r, row in
-            .array(row.enumerated().map { c, v in
-                guard let v else { return "x" }
-                measured += 1
-                if v == -.infinity { return "-" }
-                if v.isFinite, v > (best?.v ?? -.infinity) { best = (v, r, c) }
-                return v.isFinite ? .rounded(v, 1) : "x"
-            })
-        }
+        let (values, measured, best) = Self.sectionValues(grid)
         let distances = (0..<columns).map { JSONValue.rounded(line.distance * Double($0) / Double(columns - 1) / 1000, 2) }
         let heights = (0..<rows).map { JSONValue.rounded((bottom + (top - bottom) * (Double($0) + 0.5) / Double(rows)) / 1000, 2) }
         var maximum: JSONValue = .null
@@ -671,7 +668,8 @@ extension MCPToolbox {
         }
         var flags: [String] = []
         let sampledFraction = Double(measured) / Double(rows * columns)
-        if mode == .beam { flags.append(String(format: "beam mode: %.0f %% of the grid lies inside a beam; \"x\" cells are not measured", sampledFraction * 100)) }
+        if mode == .beam { flags.append(String(format: "beam mode: %.0f %% of the grid is measured (a value, or \"-\": no echo); \"x\" cells are not "
+                                               + "(outside every beam, or no usable value)", sampledFraction * 100)) }
         if quantity.name.hasPrefix("VRAD") {
             flags.append("velocity is radial (toward/away from the radar), not the wind along the section")
             for i in Self.ppiSweeps(volume) {
@@ -688,6 +686,23 @@ extension MCPToolbox {
         return .data("\(quantity.name) section \(String(format: "%.0f km", line.distance / 1000)) long at \(ISOTime.string(loaded.time)), "
                      + "\(rows)×\(columns) samples" + (best.map { String(format: "; maximum %.1f at %.1f km height", $0.v, heights[$0.r].doubleValue ?? 0) } ?? "")
                      + ".", result)
+    }
+
+    /// cross_section_data's grid as printed: a value to 0.1, "-" for no echo, "x" outside every beam or without a
+    /// usable value (NaN, +inf); the cells measured (values and no echo: what the "x" cells are not) and the maximum.
+    nonisolated static func sectionValues(_ grid: [[Double?]]) -> (values: [JSONValue], measured: Int, best: (v: Double, r: Int, c: Int)?) {
+        var best: (v: Double, r: Int, c: Int)?
+        var measured = 0
+        let values: [JSONValue] = grid.enumerated().map { r, row in
+            .array(row.enumerated().map { c, v in
+                guard let v, v.isFinite || v == -.infinity else { return "x" }
+                measured += 1
+                if v == -.infinity { return "-" }
+                if v > (best?.v ?? -.infinity) { best = (v, r, c) }
+                return .rounded(v, 1)
+            })
+        }
+        return (values, measured, best)
     }
 
     // MARK: Cells
@@ -852,6 +867,7 @@ extension MCPToolbox {
         if !open.isEmpty { o["echo_tops_open"] = .array(open) }
         if let e = cell.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
         if let l = Self.leftOutJSON(cell) { o["max_dbz_left_out"] = l }
+        if cell.maxIsPointTarget { o["max_is_point_target"] = true }
         if perSweep { o["max_dbz_per_sweep"] = Self.sweepMaximaJSON(cell) }
         if let d = cell.dualPolarisation {
             o["dual_pol"] = ["max_zdr_db": .finite(d.maxZDR), "mean_zdr_db": .finite(d.meanZDR), "max_kdp_deg_km": .finite(d.maxKDP),
@@ -921,7 +937,7 @@ extension MCPToolbox {
             UpdraftProbe(key: index, time: target.time, centre: run.frames[frame][index].centroid.position,
                          area: run.frames[frame][index].footprintArea)
         }
-        let (updrafts, echo) = await newUpdrafts(run: run, probes: probes)
+        let (updrafts, echo) = try await newUpdrafts(run: run, probes: probes)
         for (n, index) in shown.enumerated() {
             guard let all = updrafts[index], let newest = all.last, case .object(var o) = cells[n] else { continue }
             let u = Self.updraftJSON(newest, threshold: echo)
@@ -964,9 +980,11 @@ extension MCPToolbox {
             "lightning_note": .string(lightningNote),
         ]
         let top = shown.first.map { run.frames[frame][$0] }
+        let clutter = shown.count { run.frames[frame][$0].maxIsPointTarget }
         return .data("\(run.frames[frame].count) cell(s) ≥ \(Int(threshold)) dBZ at \(ISOTime.string(target.time))"
                      + (top.map { String(format: "; strongest %.0f dBZ at %.1f km, VIL %.0f kg/m²", $0.maxReflectivity, $0.maxLocation.height / 1000, $0.vil)
                                   + ($0.maxLeftOut.first.map { " (" + $0 + ")" } ?? "") } ?? "")
+                     + (clutter > 0 ? "; \(clutter) listed of point targets only (max_is_point_target)" : "")
                      + ".", result)
     }
 
@@ -1018,12 +1036,13 @@ extension MCPToolbox {
             if let d = p.dualPolarisation { o["max_zdr_db"] = .finite(d.maxZDR); o["max_kdp_deg_km"] = .finite(d.maxKDP) }
             if let e = run.frames[safe: p.frame]?[safe: p.cellIndex]?.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
             if let l = Self.leftOutJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]) { o["max_dbz_left_out"] = l }
+            if run.frames[safe: p.frame]?[safe: p.cellIndex]?.maxIsPointTarget == true { o["max_is_point_target"] = true }
             if args.bool("per_sweep") == true { o["max_dbz_per_sweep"] = Self.sweepMaximaJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]) }
             return .object(o)
         }
         var trends = Self.trends(track)
         // New updrafts along the track (each point's footprint, the half hour before it); one per first-echo time.
-        let (found, echo) = await newUpdrafts(run: run, probes: track.points.enumerated().map { n, p in
+        let (found, echo) = try await newUpdrafts(run: run, probes: track.points.enumerated().map { n, p in
             UpdraftProbe(key: n, time: p.time, centre: p.centroid.position, area: p.footprintArea)
         })
         let all = found.values.reduce([UpdraftFinding]()) { Self.merge($0, $1) }
@@ -1072,8 +1091,10 @@ extension MCPToolbox {
         }
         if let s = track.splitFrom { result["split_from"] = .int(s) }
         if let m = track.mergedInto { result["merged_into"] = .int(m) }
+        let clutter = track.points.count { run.frames[safe: $0.frame]?[safe: $0.cellIndex]?.maxIsPointTarget == true }
         return .data("Track \(id): \(track.points.count) volumes \(ISOTime.string(track.start)) – \(ISOTime.string(track.end)). "
-                     + (trends.isEmpty ? "No marked trend." : trends.joined(separator: " ")), .object(result))
+                     + (trends.isEmpty ? "No marked trend." : trends.joined(separator: " "))
+                     + (clutter > 0 ? " Point targets only in \(clutter) volume(s) (max_is_point_target)." : ""), .object(result))
     }
 
     /// FMI's hail index (`FMIHailIndex`), once per result.
@@ -1370,6 +1391,12 @@ extension MCPToolbox {
         }
         let isRotation = { (c: MCPCouplet) in Self.isRotational(c.measurement) }
         let trusted = { (e: (couplet: MCPCouplet, assessment: CoupletAssessment)) in e.assessment.reliability != "low" }
+        func strongestTrusted(_ ordered: [(couplet: MCPCouplet, assessment: CoupletAssessment)],
+                              _ extra: (MCPCouplet) -> Bool = { _ in true })
+            -> (e: (couplet: MCPCouplet, assessment: CoupletAssessment), jetOnly: Bool)? {
+            Self.strongestTrusted(ordered, reliability: \.assessment.reliability, jet: \.assessment.jetCapped) { extra($0.couplet) }
+                .map { ($0.pick, $0.jetOnly) }
+        }
         let maxResults = args.int("max_results") ?? 10
         let rankBy = args.string("rank_by") ?? "reliability"
         let groupByTime = (args.string("group_by") ?? "time") == "time"
@@ -1382,11 +1409,13 @@ extension MCPToolbox {
         let keys = eligibleIndices.map { k in
             CoupletRankKey(time: evaluated[k].couplet.time, reliability: reliabilityOrder[evaluated[k].assessment.reliability] ?? 0,
                            halfDeltaV: evaluated[k].couplet.measurement.rotationalVelocity, rotational: isRotation(evaluated[k].couplet),
-                           shear: evaluated[k].couplet.shear)
+                           shear: evaluated[k].couplet.shear, jet: evaluated[k].assessment.jetCapped)
         }
         let ranking = Self.rankCouplets(keys, by: rankBy)
         var notes: [String] = []
         var picks: [(index: Int, reason: String)]
+        // The couplets listed per time step: per_time, or less when lowered to keep the list short.
+        var perTimeListed = max(1, args.int("per_time") ?? 1)
         if groupByTime {
             // Every time step's best (and its strongest rotation): weaker couplets of one time are not pushed out of
             // the list by stronger ones at another (the trombi case: 6–7.6 m/s cyclonic couplets at 13:25–13:35
@@ -1401,6 +1430,7 @@ extension MCPToolbox {
             if perTime < asked {
                 notes.append("per_time lowered to \(perTime) to keep the list within \(Self.maximumGroupedCouplets) couplets; ask a shorter window for more.")
             }
+            perTimeListed = max(1, perTime)
             if picks.count > Self.maximumGroupedCouplets {
                 notes.append("Only the first \(Self.maximumGroupedCouplets) of \(picks.count) couplets are listed; ask a shorter window (start/end).")
                 picks = Array(picks.prefix(Self.maximumGroupedCouplets))
@@ -1423,12 +1453,16 @@ extension MCPToolbox {
         }
         func brief(_ e: (couplet: MCPCouplet, assessment: CoupletAssessment)) -> JSONValue {
             let m = e.couplet.measurement
-            return ["time": Self.iso(e.couplet.time), "vrot_ms": Self.isRotational(m) ? .rounded(m.rotationalVelocity, 1) : .null,
-                    "half_delta_v_ms": .rounded(m.rotationalVelocity, 1), "separation_km": .rounded(m.separation / 1000, 2),
-                    "shear_per_s": .rounded(e.couplet.shear, 4),
-                    "sweep": .int(m.sweepIndex), "elevation_deg": .rounded(m.elevation, 1),
-                    "gate_length_m": .rounded(e.assessment.gateLength, 0), "sense": .string(m.sense.rawValue), "at": e.couplet.midpoint.json,
-                    "height_km_msl": .rounded(m.beamHeight / 1000, 2), "reliability": .string(e.assessment.reliability)]
+            var o: [String: JSONValue] = [
+                "time": Self.iso(e.couplet.time), "vrot_ms": Self.isRotational(m) ? .rounded(m.rotationalVelocity, 1) : .null,
+                "half_delta_v_ms": .rounded(m.rotationalVelocity, 1), "separation_km": .rounded(m.separation / 1000, 2),
+                "shear_per_s": .rounded(e.couplet.shear, 4),
+                "sweep": .int(m.sweepIndex), "elevation_deg": .rounded(m.elevation, 1),
+                "gate_length_m": .rounded(e.assessment.gateLength, 0), "sense": .string(m.sense.rawValue), "at": e.couplet.midpoint.json,
+                "height_km_msl": .rounded(m.beamHeight / 1000, 2), "reliability": .string(e.assessment.reliability)]
+            // These entries carry no flags: strongest and strongest_rotation go by Vrot alone and may be such a pair.
+            if e.assessment.jetCapped { o["note"] = "likely a single jet, not rotation (see its flags)" }
+            return .object(o)
         }
         // Per time: the candidates left after the filters, and the high-Nyquist low sweeps (an empty time is listed too).
         var perTimeJSON: [JSONValue] = []
@@ -1444,7 +1478,11 @@ extension MCPToolbox {
                 }
                 o["strongest"] = byVrot.first.map(brief) ?? .null
                 o["strongest_rotation"] = byVrot.first { isRotation($0.couplet) }.map(brief) ?? .null
-                o["strongest_moderate_or_higher"] = byVrot.first(where: trusted).map(brief) ?? .null
+                o["strongest_moderate_or_higher"] = strongestTrusted(byVrot).map { pick in
+                    guard pick.jetOnly, case .object(var b) = brief(pick.e) else { return brief(pick.e) }
+                    b["note"] = "likely a single jet: no unflagged pair of moderate or higher reliability at this time"
+                    return .object(b)
+                } ?? .null
             }
             perTimeJSON.append(.object(o))
         }
@@ -1515,7 +1553,7 @@ extension MCPToolbox {
         }
         if groupByTime {
             result["per_time"] = .array(perTimeJSON)
-            result["per_time_listed"] = .int(args.int("per_time") ?? 1)
+            result["per_time_listed"] = .int(perTimeListed)
             result["top_overall"] = .array(ranking.prefix(maxResults).map { brief(evaluated[eligibleIndices[$0]]) })
         } else {
             result["peak_per_time"] = .array(perTimeJSON)
@@ -1537,7 +1575,11 @@ extension MCPToolbox {
             : "\(found.count) couplet candidate(s) with ΔV/2 ≥ \(Int(minimumVrot)) m/s and echo ≥ \(Int(minimumDBZ)) dBZ"
                 + (eligible.count == found.count ? "." : "; \(eligible.count) after the filters\(filters).")
                 + line("Top (by \(rankBy))", ranking.first.map { evaluated[eligibleIndices[$0]] })
-                + line("Strongest rotation of moderate/higher reliability", byVrot.first { isRotation($0.couplet) && trusted($0) })
+                + { () -> String in
+                    let pick = strongestTrusted(byVrot, isRotation)
+                    return line("Strongest rotation of moderate/higher reliability", pick?.e)
+                        + (pick?.jetOnly == true ? " It is likely a single jet: no unflagged rotation of moderate or higher reliability." : "")
+                }()
                 + line("Strongest rotation of any reliability", byVrot.first { isRotation($0.couplet) })
         if groupByTime, !found.isEmpty {
             let times = Set(picks.map { keys[$0.index].time }).count
@@ -1709,6 +1751,8 @@ extension MCPToolbox {
         var json: JSONValue
         var reliability: String
         var gateLength: Double
+        /// Likely one jet, capped (`CoupletJetNote.capped`).
+        var jetCapped = false
     }
 
     /// The couplet as JSON with its reliability flags: "low" for POOR dealiasing or a low-confidence gate, 125 m dual-PRF noise,
@@ -1797,22 +1841,8 @@ extension MCPToolbox {
            let z = s.values.first(where: { $0.quantity == .dbzh || $0.quantity.name == "TH" }) {
             dbz = z.state == .value ? .finite(z.value) : .string(Self.gateWord(z.state))
         }
-        // The median of the extreme gates and the midpoint (what min_dbz drops on): flagged when weak but kept.
-        if let r = c.reflectivity, r.isFinite, r < 20, minimumDBZ < 20, r >= minimumDBZ {
-            // Weak echo asked for (min_dbz below 20, the waterspout preset): both extremes passed the per-gate noise test.
-            flags.append(String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ, kept by min_dbz %.0f): reliability at most moderate",
-                                r, minimumDBZ))
-        } else if let r = c.reflectivity, r < max(minimumDBZ, 20) {
-            flags.append(r.isFinite ? String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ): likely noise or clear air", r)
-                                    : "weak or no echo at the couplet: likely noise or clear air")
-        } else if c.reflectivity == nil {
-            flags.append("no reflectivity on this sweep: echo at the couplet not checked")
-        }
-        let severe = flags.contains {
-            $0.hasPrefix("dealiasing grade POOR") || $0.hasPrefix("an extreme gate has low") || $0.hasPrefix("125 m")
-                || $0.hasPrefix("isolated") || $0.hasPrefix("uncorroborated") || $0.hasPrefix("weak") || $0.hasPrefix("velocity not")
-                || $0.hasPrefix("noise at") || $0.hasPrefix("broad shear")
-        }
+        let echo = Self.coupletEchoFlag(reflectivity: c.reflectivity, minimumDBZ: minimumDBZ)
+        if let echo { flags.append(echo.text) }
         func gateJSON(_ g: CaliperGateCheck, _ check: CoupletCaliper.PeakCheck?, _ echo: CoupletGateEcho,
                       _ noise: CoupletCaliper.NoiseGate?) -> JSONValue {
             var o: [String: JSONValue] = ["fold": g.fold.map { .int($0) } ?? .null, "confidence_pct": g.confidence.map { .rounded($0, 0) } ?? .null]
@@ -1828,7 +1858,9 @@ extension MCPToolbox {
             return .object(o)
         }
         let grade = model.analysis.analysis(c.key)?.dealias[m.sweepIndex]
-        var level = severe ? 0 : flags.allSatisfy { $0.hasPrefix("continuity not checked") || informational.contains($0) } ? 2 : 1
+        let stacked = Self.stackedCaps(jetCapped: jet?.capped == true, echo: echo)
+        if let stacked { flags.append(stacked) }
+        var level = Self.coupletReliabilityLevel(flags: flags, informational: informational, severeEcho: echo?.severe == true || stacked != nil)
         if let highNyquistText {
             flags.append(highNyquistText)
             level = max(0, level - 1)
@@ -1864,7 +1896,7 @@ extension MCPToolbox {
             "high_nyquist_sweep": .bool((sweep.nyquistVelocity ?? 0) >= 20),
             "reliability": .string(reliability), "flags": .array(flags.map { .string($0) }),
         ]
-        return CoupletAssessment(json: json, reliability: reliability, gateLength: sweep.rangeStep)
+        return CoupletAssessment(json: json, reliability: reliability, gateLength: sweep.rangeStep, jetCapped: jet?.capped == true)
     }
 
     /// The longest list `find_couplets` gives when grouping by time (36 volumes of one radar, each with its best and
@@ -1888,6 +1920,8 @@ extension MCPToolbox {
     nonisolated static func rankCouplets(_ keys: [CoupletRankKey], by rank: String) -> [Int] {
         func byReliability(_ a: CoupletRankKey, _ b: CoupletRankKey) -> Bool? {
             if a.reliability != b.reliability { return a.reliability > b.reliability }
+            // A likely jet is never the best of moderate or higher reliability while an unflagged pair is.
+            if a.reliability >= 1, a.jet != b.jet { return !a.jet }
             if a.halfDeltaV != b.halfDeltaV { return a.halfDeltaV > b.halfDeltaV }
             if a.rotational != b.rotational { return a.rotational }
             return nil
@@ -1935,6 +1969,51 @@ extension MCPToolbox {
         guard !c.noiseLeftOut.isEmpty else { return nil }
         let inside = [c.outboundEcho.dbz, c.inboundEcho.dbz].allSatisfy { ($0 ?? -.infinity) >= CoupletGateEcho.strongEchoDBZ }
         return inside ? nil : "extreme at the echo edge, a stronger noise gate beside it was left out: reliability at most moderate"
+    }
+
+    /// The flag on the echo at a couplet (`MCPCouplet.reflectivity`: the median of the extreme gates and the midpoint,
+    /// what min_dbz drops on), and whether it makes the couplet low. Weak echo asked for (min_dbz below 20, as the
+    /// waterspout preset's 5; both extremes passed the per-gate noise test) caps it at moderate; weak echo not asked for
+    /// makes it low. Nil: echo of 20 dBZ or more.
+    nonisolated static func coupletEchoFlag(reflectivity r: Double?, minimumDBZ: Double) -> (text: String, severe: Bool, capped: Bool)? {
+        if let r, r.isFinite, r < 20, minimumDBZ < 20, r >= minimumDBZ {
+            return (String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ, kept by min_dbz %.0f): reliability at most moderate",
+                           r, minimumDBZ), false, true)
+        } else if let r, r < max(minimumDBZ, 20) {
+            return (r.isFinite ? String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ): likely noise or clear air", r)
+                               : "weak or no echo at the couplet: likely noise or clear air", true, false)
+        } else if r == nil {
+            return ("no reflectivity on this sweep: echo at the couplet not checked", false, false)
+        }
+        return nil
+    }
+
+    /// The first of `ordered` (strongest first) of moderate or higher reliability meeting `extra`: an unflagged one
+    /// before any likely jet (`jet`), so a likely jet is picked only when no unflagged pair qualifies (`jetOnly`).
+    nonisolated static func strongestTrusted<T>(_ ordered: [T], reliability: (T) -> String, jet: (T) -> Bool,
+                                                where extra: (T) -> Bool = { _ in true }) -> (pick: T, jetOnly: Bool)? {
+        if let e = ordered.first(where: { reliability($0) != "low" && extra($0) && !jet($0) }) { return (e, false) }
+        return ordered.first { reliability($0) != "low" && extra($0) }.map { ($0, true) }
+    }
+
+    /// Two independent caps stack once: a pair that is likely one jet and in weak echo kept by min_dbz is low (each
+    /// alone is "at most moderate"). The flag naming both, nil when they do not meet.
+    nonisolated static func stackedCaps(jetCapped: Bool, echo: (text: String, severe: Bool, capped: Bool)?) -> String? {
+        guard jetCapped, echo?.capped == true else { return nil }
+        return "two caps at once, likely a single jet and weak echo kept by min_dbz: reliability low"
+    }
+
+    /// A couplet's reliability before the high-Nyquist check: 0 low (a severe flag, or `severeEcho`), 2 higher (no flag
+    /// but informational ones and an unchecked continuity), else 1 moderate. The weak echo kept by min_dbz is not severe:
+    /// it starts "weak" like the noise one, and a prefix test once made every waterspout-preset couplet low.
+    nonisolated static func coupletReliabilityLevel(flags: [String], informational: Set<String>, severeEcho: Bool) -> Int {
+        let severe = severeEcho || flags.contains {
+            $0.hasPrefix("dealiasing grade POOR") || $0.hasPrefix("an extreme gate has low") || $0.hasPrefix("125 m")
+                || $0.hasPrefix("isolated") || $0.hasPrefix("uncorroborated") || $0.hasPrefix("velocity not")
+                || $0.hasPrefix("noise at") || $0.hasPrefix("broad shear")
+        }
+        if severe { return 0 }
+        return flags.allSatisfy { $0.hasPrefix("continuity not checked") || informational.contains($0) } ? 2 : 1
     }
 
     /// Couplets on one sweep of one volume whose extreme gate of one role (outbound or inbound) lies within 2 gates of an

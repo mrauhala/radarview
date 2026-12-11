@@ -35,6 +35,7 @@ public enum ViewerCommand: Hashable, Sendable {
     case hailMap
     case hailProduct(HailProduct)
     case showContent(ViewportContentKind)
+    case compareSweeps
     case sectionsFollowCursor
     case toggleSidePanels
     case maxLayer(Int)
@@ -283,6 +284,7 @@ public enum KeyBindings {
         for (i, p) in protocols.enumerated() {
             b.append(KeyBinding(.layoutPreset(i + 1), [.char(Character(String(i + 1)), .command)], p.name, .view))
         }
+        b.append(KeyBinding(.compareSweeps, [], "Compare sweeps: 1 × 2, B one elevation up, pan, zoom and time linked", .view))
         b.append(KeyBinding(.focusNext, [KeyChord(.tab)], "Focus the next viewport", .view))
         b.append(KeyBinding(.focusPrevious, [KeyChord(.tab, .shift)], "Focus the previous viewport", .view))
         b.append(KeyBinding(.resetView, [.char("0"), .char("0", .command)], "Reset view (fit the radar)", .view))

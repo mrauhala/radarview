@@ -159,13 +159,13 @@ struct SMHIReaderTests {
         #expect(volume.site.name == "Ängelholm")
     }
 
-    @Test func spotCheckWithH5dump() throws {
+    @Test(.enabled(if: H5dump.available, H5dump.missing)) func spotCheckWithH5dump() throws {
         let volume = try ODIMReader.read(url: Self.angelholm, quantities: [.th, .vradh])
         for (sweepIndex, quantity, start) in [(0, Quantity.th, (100, 0)), (4, .vradh, (200, 300)), (9, .th, (10, 20))] {
             let sweep = volume.sweeps[sweepIndex]
             let moment = try #require(sweep.moments[quantity])
             let path = try referencePath(url: Self.angelholm, sweep: sweep, moment: moment) + "/data"
-            guard let raw = try h5dumpSubset(url: Self.angelholm, dataset: path, start: start, count: (3, 40)) else { return }
+            let raw = try #require(try h5dumpSubset(url: Self.angelholm, dataset: path, start: start, count: (3, 40)))
             #expect(raw.count == 120)
             for (k, value) in raw.enumerated() {
                 let code = moment.plane[start.0 + k / 40, start.1 + k % 40]

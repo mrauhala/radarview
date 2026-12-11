@@ -59,8 +59,9 @@ struct CellSectionTests {
 
     static func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) }
 
-    @Test func throughTheCoreAlongTheRadial() async throws {
-        guard let (box, model) = try Self.load() else { return }
+    @Test(.requiresMetal)
+    func throughTheCoreAlongTheRadial() async throws {
+        let (box, model) = try #require(try Self.load())
         let doc = try Self.json(#"{"viewports": [{"index": 0, "content": "section", "section": {"through": {"cell": 0}}}]}"#)
         let (resolved, notes) = try await box.resolveSectionThrough(doc, context: .detached())
         let section = resolved["viewports"]?[0]?["section"]
@@ -83,8 +84,9 @@ struct CellSectionTests {
         #expect(Sphere.distanceAndBearing(from: p.start, to: start).distance < 50 && Sphere.distanceAndBearing(from: p.end, to: end).distance < 50)
     }
 
-    @Test func coreNearAPointAndFromAnObserver() async throws {
-        guard let (box, _) = try Self.load() else { return }
+    @Test(.requiresMetal)
+    func coreNearAPointAndFromAnObserver() async throws {
+        let (box, _) = try #require(try Self.load())
         let core = LatLon(latitude: Self.site.latitude, longitude: Self.site.longitude).destination(azimuth: atan2(23.0, 42.0) * 180 / .pi,
                                                                                                    distance: hypot(23_000.0, 42_000))
         let observer = LatLon(latitude: Self.site.latitude, longitude: Self.site.longitude).destination(azimuth: 90, distance: 40_000)
@@ -105,8 +107,9 @@ struct CellSectionTests {
         await #expect(throws: ToolFailure.self) { _ = try await box.resolveSectionThrough(far, context: .detached()) }
     }
 
-    @Test func trackMissingAtTheShownTimeIsNoted() async throws {
-        guard let (box, _) = try Self.load(later: true) else { return }
+    @Test(.requiresMetal)
+    func trackMissingAtTheShownTimeIsNoted() async throws {
+        let (box, _) = try #require(try Self.load(later: true))
         let doc = try Self.json(#"{"viewports": [{"index": 0, "content": "section", "section": {"through": {"cell": 0}}}]}"#)
         let (resolved, notes) = try await box.resolveSectionThrough(doc, context: .detached())
         #expect(Self.point(resolved["viewports"]?[0]?["section"]?["end"]) != nil)
@@ -146,8 +149,9 @@ struct AnimationSweepTests {
                            beamWidthH: 1, beamWidthV: 1)
     }
 
-    @Test func elevationAskedHoldsAcrossTimeSteps() throws {
-        guard let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+    @Test(.requiresMetal)
+    func elevationAskedHoldsAcrossTimeSteps() throws {
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         var keys: [String] = []
         for k in 0..<3 {
             let url = URL(fileURLWithPath: "/synthetic/uto-\(k).h5")

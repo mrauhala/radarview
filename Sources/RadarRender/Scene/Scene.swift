@@ -192,6 +192,8 @@ public struct Viewport {
     /// Products on a ground grid (POH, echo top…) drawn over a plan view's data, with their reliability; the
     /// colour bar shows the last one's scale and its note.
     public var productGrids: [ProductGridLayer] = []
+    /// A chart drawn by the app (`ViewportContent.hodograph`); nil: the placeholder says why.
+    public var chart: ViewportChart?
 
     public init(rect: CGRect, camera: Camera, content: ViewportContent = .ppi, layers: [PPILayer] = [],
                 volumeLayers: [VolumeLayer] = [], overlays: OverlayOptions = OverlayOptions(),

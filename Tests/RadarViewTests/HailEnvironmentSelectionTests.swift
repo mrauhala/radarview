@@ -17,8 +17,9 @@ struct HailEnvironmentSelectionTests {
                                      caveat: nil)
     }
 
-    @Test func freezingSurfaceAndMinus20Precedence() throws {
-        guard let context = try? RenderContext() else { return }
+    @Test(.requiresMetal)
+    func freezingSurfaceAndMinus20Precedence() throws {
+        let context = try RenderContext()
         let store = AnalysisStore(context: context)
         let surface0 = IsothermSurface(temperature: 0, latitudes: [60, 64], longitudes: [24, 28], heights: [2800, 2800, 3100, 3100])
         let surface20 = IsothermSurface(temperature: -20, latitudes: [60, 64], longitudes: [24, 28], heights: [5900, 5900, 6200, 6200])

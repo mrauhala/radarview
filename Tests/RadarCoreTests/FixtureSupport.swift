@@ -133,10 +133,18 @@ func checkMomentAgainstReference(url: URL, sweep: Sweep, moment: Moment) throws 
     return result
 }
 
+/// Homebrew's `h5dump` (hdf5), the independent reference of the reader spot checks. A test that compares with it is
+/// skipped without it (`.enabled(if: H5dump.available, H5dump.missing)`).
+enum H5dump {
+    static let path = "/opt/homebrew/bin/h5dump"
+    static let available = FileManager.default.isExecutableFile(atPath: path)
+    static let missing: Comment = "needs h5dump (brew install hdf5)"
+}
+
 /// Reads a hyperslab with the `h5dump` command-line tool (a separate process and code path).
-/// Returns nil when h5dump is not installed.
+/// Returns nil when h5dump is not installed, fails or prints no data.
 func h5dumpSubset(url: URL, dataset: String, start: (Int, Int), count: (Int, Int)) throws -> [Double]? {
-    let tool = "/opt/homebrew/bin/h5dump"
+    let tool = H5dump.path
     guard FileManager.default.isExecutableFile(atPath: tool) else { return nil }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: tool)

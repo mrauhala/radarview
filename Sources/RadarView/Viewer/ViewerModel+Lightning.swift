@@ -130,6 +130,13 @@ enum LightningPlanner {
         "Lightning " + window(minutes) + ": \(ground) × ground, \(cloud) + cloud" + (partial ? " (partial coverage)" : "")
     }
 
+    /// The legend's compact forms, for small maps (`Renderer.legendPanel(forms:)`): "Lightning ±2.5 min: 14 ×, 67 +",
+    /// then without the counts.
+    static func compactLegends(minutes: Double, ground: Int, cloud: Int, partial: Bool) -> [String] {
+        let rule = "Lightning " + window(minutes)
+        return [rule + ": \(ground) ×, \(cloud) +" + (partial ? " (partial)" : ""), rule]
+    }
+
     static func window(_ minutes: Double) -> String {
         minutes == minutes.rounded() ? String(format: "±%.0f min", minutes) : String(format: "±%.1f min", minutes)
     }
@@ -322,6 +329,7 @@ extension ViewerModel {
         var partial = false
         if case .partial = lightningCoverageInView(i, data: data) { partial = true }
         layer.legend = LightningPlanner.legend(minutes: minutes, ground: counts.ground, cloud: counts.cloud, partial: partial)
+        layer.compactLegends = LightningPlanner.compactLegends(minutes: minutes, ground: counts.ground, cloud: counts.cloud, partial: partial)
         return layer
     }
 

@@ -117,7 +117,16 @@ enum MCPPlaceLabels: String, Sendable, CaseIterable {
 
 extension MCPToolbox {
     /// Applies `annotations {clear, remove, add}`; returns notes.
-    func applyAnnotations(_ doc: JSONValue) throws -> [String] {
+    func applyAnnotations(_ given: JSONValue) throws -> [String] {
+        // A list (as get_view_state gives them): all of them, replacing those there. Its items are checked here.
+        var doc = given
+        if let items = given.arrayValue {
+            for (n, item) in items.enumerated() {
+                let problems = SchemaValidator.validate(item, against: MCPAnnotation.schema, path: "annotations[\(n)]")
+                if !problems.isEmpty { throw ToolFailure(problems.joined(separator: "; ") + ".") }
+            }
+            doc = ["clear": true, "add": .array(items)]
+        }
         var notes: [String] = []
         var list = model.userAnnotations
         if doc["clear"]?.boolValue == true { list.removeAll() }

@@ -422,6 +422,7 @@ extension ViewerWindowController {
         case .hailMap: model.cycleHailMap()
         case .hailProduct(let product): model.toggleHailMap(product)
         case .showContent(let kind): model.showContent(kind, viewport: f)
+        case .compareSweeps: model.compareSweeps()
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()
         case .toggleSidePanels: model.toggleSidePanels()
         case .maxLayer(let n): model.setMaxLayer(n)

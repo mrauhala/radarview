@@ -229,8 +229,7 @@ struct ORDMergeTests {
         #expect(merged.volume.nominalTime == utc(2026, 12, 8, 18, 16))
     }
 
-    @Test func finnishSweepMergesIntoTheFullVolume() throws {
-        guard Fixtures.hasFMI else { return }
+    @Test(.enabled(if: Fixtures.hasFMI, Fixtures.missing)) func finnishSweepMergesIntoTheFullVolume() throws {
         let scan = try Fixtures.ord("2026_12_08_FI_fivih_SCAN")
         let full = Fixtures.fmi("202612081810_fivih_PVOL.h5")
         let merged = try ODIMReader.readMerged(urls: [scan, full])

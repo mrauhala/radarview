@@ -243,8 +243,10 @@ struct LightningPlannerTests {
         return model
     }
 
-    @Test func fetchesOncePerLoadedSpanAndDrawsTheWindow() async throws {
-        guard let model = try model(), let time = model.current?.time else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func fetchesOncePerLoadedSpanAndDrawsTheWindow() async throws {
+        let model = try #require(try self.model())
+        let time = try #require(model.current?.time)
         let site = model.current!.volume.site
         let strokes = [-4.0, -2, 0, 1, 2, 3].enumerated().map { k, m in
             LightningStroke(time: time.addingTimeInterval(m * 60), latitude: site.latitude + 0.1, longitude: site.longitude,
@@ -274,8 +276,9 @@ struct LightningPlannerTests {
         #expect(model.overlayCredits.isEmpty)
     }
 
-    @Test func outsideCoverageSaysSo() async throws {
-        guard let model = try model() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func outsideCoverageSaysSo() async throws {
+        let model = try #require(try self.model())
         let source = FakeSource(strokes: [], covered: false)
         model.lightning.source = source
         model.toggleLightning()

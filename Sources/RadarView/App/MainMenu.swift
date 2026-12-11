@@ -145,6 +145,7 @@ enum MainMenu {
             link.addItem(entry)
         }
         menu.addItem(submenu(link))
+        menu.addItem(command(.compareSweeps, title: "Compare Sweeps"))
         menu.addItem(command(.focusNext, title: "Next Viewport"))
         menu.addItem(command(.focusPrevious, title: "Previous Viewport"))
         menu.addItem(.separator())

@@ -108,6 +108,17 @@ enum RenderPNGCommand {
                 }
                 model.applySweep(sweep, viewport: focus)
             }
+            if let compare = options.compareSweeps {
+                guard focus == 0 else {
+                    printError("--compare-sweeps compares the first viewport (leave out --focus)")
+                    return 1
+                }
+                if let q = compare.quantity, !volume.quantities.contains(q) {
+                    printError("\(q.name) is not in the volume")
+                    return 1
+                }
+                model.compareSweeps(step: compare.step, quantity: compare.quantity)
+            }
             if options.smoothing { model.toggleSmoothing() }
             if let preset = options.rangePreset { model.applyRangePreset(preset) }
             if !options.colourRanges.isEmpty {
@@ -171,6 +182,7 @@ enum RenderPNGCommand {
                 print(String(format: "probe at %.4f, %.4f", c.point.latitude, c.point.longitude)
                       + (c.height.map { String(format: ", %.2f km", $0 / 1000) } ?? ""))
                 for line in report.lines { print("  \(line.letter) \(line.quantity): \(line.value) · \(line.context)") }
+                for line in report.differences { print("  " + line) }
                 for line in report.column { print("    " + line) }
                 for line in report.station { print("    station: " + line) }
                 if report.lines.isEmpty, let s = report.sample {
@@ -455,7 +467,7 @@ enum RenderPNGCommand {
                 if let mode = options.mode { p.panelMode = mode }
                 if let sweeps = options.sweeps { p.selection = sweeps }
                 model.updateContent(.max(p), viewport: i)
-            case .hail:
+            case .hail, .hodograph:
                 break
             case .echoTop, .vil:
                 if let sweeps = options.sweeps {
@@ -653,6 +665,21 @@ enum RenderPNGCommand {
         model.notify(.scene)
     }
 
+    /// The probe panel's text as panel lines: the cursor, a line per viewport, the differences.
+    static func probePanelLines(_ report: ProbeReport) -> [PanelLine] {
+        let c = report.cursor
+        var header = String(format: "Cursor %.4f° %.4f°", c.point.latitude, c.point.longitude)
+        if let h = c.height { header += String(format: " · %.2f km ASL", h / 1000) }
+        if let t = c.time { header += " · " + Presentation.utcTime(t) }
+        var lines = [PanelLine(header, style: .heading)]
+        lines += report.lines.map { PanelLine("\($0.letter)  \($0.quantity)  \($0.value)  \($0.context)", style: $0.hasValue ? .row : .detail) }
+        lines += report.differences.map { PanelLine($0, style: .row) }
+        if report.lines.isEmpty, let s = report.sample {
+            lines.append(PanelLine(s.values.map { "\($0.quantity.name) \(Presentation.gateText($0))" }.joined(separator: " · ")))
+        }
+        return lines
+    }
+
     /// The side panels as images.
     private static func writePanels(_ options: CommandLineOptions, model: ViewerModel) throws {
         if let url = options.cellPanel {
@@ -675,6 +702,15 @@ enum RenderPNGCommand {
             try AnalysisCharts.writeImage(size: CGSize(width: 520, height: 330), to: url) { ctx, rect in
                 AnalysisCharts.drawVAD(ctx, rect: rect, series: series.profiles, current: series.current, siteHeight: series.siteHeight,
                                        motion: a?.motion, motionTitle: a.map { "storm motion " + $0.motionTitle } ?? "")
+            }
+            print(url.path)
+        }
+        if let url = options.probePanel {
+            let lines = model.probe().map(probePanelLines) ?? [PanelLine("Probe: no cursor (--cursor lat,lon)", style: .detail)]
+            let width: CGFloat = 640
+            let wrapped = AnalysisCharts.wrappedPanelLines(lines, width: width - 20)
+            try AnalysisCharts.writeImage(size: CGSize(width: width, height: 16 + 15 * CGFloat(wrapped.count)), to: url) { ctx, rect in
+                AnalysisCharts.drawPanelLines(ctx, rect: rect, lines: wrapped)
             }
             print(url.path)
         }

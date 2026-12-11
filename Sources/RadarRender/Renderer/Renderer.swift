@@ -28,6 +28,7 @@ public final class Renderer {
     let volumeContent: VolumeContentEncoder
     /// The 3D view.
     let volume3DContent: Volume3DContentEncoder
+    let chartContent: ChartContentEncoder
     /// The frame being encoded: what moves, its theme and cursor (read by the content encoders).
     private(set) var motion: SceneMotion = .idle
     private(set) var frameTheme: Theme = .dark
@@ -54,8 +55,9 @@ public final class Renderer {
     public init(context: RenderContext, uiScale: Double = 2) throws {
         self.context = context
         self.uiScale = uiScale
-        labelAtlas = try GlyphAtlas(device: context.device, style: .label, scale: uiScale)
-        titleAtlas = try GlyphAtlas(device: context.device, style: .title, scale: uiScale)
+        // Shared with the other renderers on the device (made once; see GlyphFonts).
+        labelAtlas = try GlyphAtlas.shared(device: context.device, style: .label, scale: uiScale)
+        titleAtlas = try GlyphAtlas.shared(device: context.device, style: .title, scale: uiScale)
         arenas = try (0..<Self.slotCount).map {
             try FrameArena(device: context.device, capacity: 12 << 20, label: "Frame arena \($0)")
         }
@@ -68,10 +70,12 @@ public final class Renderer {
         }
         volume3DContent = try Volume3DContentEncoder(context: context)
         contentEncoders[.volume3D] = volume3DContent
+        chartContent = try ChartContentEncoder(context: context)
+        contentEncoders[.hodograph] = chartContent
     }
 
     /// GPU memory of the MAX side-panel tables and the 3D view's bricks and images.
-    public var volumeViewBytes: Int { volumeContent.panelBytes + volume3DContent.byteCount }
+    public var volumeViewBytes: Int { volumeContent.panelBytes + volume3DContent.byteCount + chartContent.byteCount }
 
     /// The 3D view's resources: brick count and bytes, image bytes, the last brick build (GPU ms, when known).
     public var volume3DStatistics: Volume3DStatistics { volume3DContent.statistics }
@@ -104,7 +108,7 @@ public final class Renderer {
     /// A label atlas with `characters` besides the base set: rebuilt (text caches cleared) when they are not all in.
     private func fitLabelAtlas(to characters: Set<Character>) throws {
         guard !characters.isSubset(of: GlyphAtlas.baseCharacters.union(labelAtlasExtra)) else { return }
-        labelAtlas = try GlyphAtlas(device: context.device, style: .label, scale: uiScale, extraCharacters: characters)
+        labelAtlas = try GlyphAtlas.shared(device: context.device, style: .label, scale: uiScale, extraCharacters: characters)
         labelAtlasExtra = characters
         clearTextCaches()
     }
@@ -113,8 +117,8 @@ public final class Renderer {
     public func setUIScale(_ scale: Double) throws {
         guard scale != uiScale, scale > 0 else { return }
         uiScale = scale
-        labelAtlas = try GlyphAtlas(device: context.device, style: .label, scale: scale, extraCharacters: labelAtlasExtra)
-        titleAtlas = try GlyphAtlas(device: context.device, style: .title, scale: scale)
+        labelAtlas = try GlyphAtlas.shared(device: context.device, style: .label, scale: scale, extraCharacters: labelAtlasExtra)
+        titleAtlas = try GlyphAtlas.shared(device: context.device, style: .title, scale: scale)
         clearTextCaches()
         if let old = basemap {
             basemap = BasemapResources(geometryOf: old, placeIndex: old.placeIndex, atlas: labelAtlas)
@@ -159,6 +163,7 @@ public final class Renderer {
         }
         volume3DContent.dropStates(keeping: scene)
         volumeContent.dropRestImages(keeping: scene)
+        chartContent.dropImages(keeping: scene)
 
         let pass = MTLRenderPassDescriptor()
         let attachment = pass.colorAttachments[0]!
@@ -325,7 +330,7 @@ public final class Renderer {
     /// volume views; PPIs of one radar have none (drawn directly).
     func drawer(for viewport: Viewport) -> (any ViewportContentEncoder)? {
         let kind = viewport.content.kind
-        if viewport.composite != nil, kind != .volume3D { return volumeContent }
+        if viewport.composite != nil, kind != .volume3D, kind != .hodograph { return volumeContent }
         return kind == .ppi ? nil : contentEncoders[kind]
     }
 

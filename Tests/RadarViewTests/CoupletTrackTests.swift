@@ -1,6 +1,7 @@
 import Foundation
 @testable import RadarCore
 import Synchronization
+import RadarMCP
 import RadarModel
 import Testing
 @testable import RadarView
@@ -98,7 +99,7 @@ import Testing
     /// circle test needs), off the main actor.
     nonisolated static func track(_ vortices: @escaping @Sendable (Int) -> [Vortex], volumes n: Int = 5, skip: Set<Int> = [],
                                   centre: LatLon? = nil, radius: Double = 10_000, margin: Double = 0, motion: WindVector? = nil,
-                                  extra: (@Sendable (Int, Double, Double) -> Double)? = nil) async -> Found {
+                                  meanWind: WindVector? = nil, extra: (@Sendable (Int, Double, Double) -> Double)? = nil) async -> Found {
         await onQueue {
             let volumes = (0..<n).map { k in volume(k, skip.contains(k) ? [] : vortices(k), extra: extra.map { f in { x, y in f(k, x, y) } }) }
             let site = LatLon(Self.site)
@@ -106,7 +107,7 @@ import Testing
             let members = Self.members(volumes, centre: c, radius: radius, margin: margin)
             let times = volumes.map(\.nominalTime)
             let tracks = CoupletTracker.tracks(members, keys: (0..<n).map { "v\($0)" }, times: times, site: site,
-                                               motion: Array(repeating: motion, count: n))
+                                               motion: Array(repeating: motion, count: n), meanWind: Array(repeating: meanWind, count: n))
             return Found(members: members, tracks: tracks.filter { $0.features.contains { $0.members.contains { members[$0].inside } } }, times: times)
         }
     }
@@ -128,6 +129,7 @@ import Testing
         #expect(long.count == 1, "\(found.tracks.map { $0.features.map(\.volume) })")
         let track = try #require(long.first)
         #expect(track.sense == .cyclonic && track.features.map(\.volume) == [0, 1, 2, 3, 4])
+        try #require(track.features.count == 5)
         #expect(track.features.allSatisfy { f in Set(f.members.map { found.members[$0].couplet.measurement.sweepIndex }) == [0, 1, 2] })
         let motion = try #require(Self.heading(found, track))
         #expect(Self.angle(motion.heading, 60) < 8 && abs(motion.speed - 8) < 1.0, "\(motion)")
@@ -138,7 +140,8 @@ import Testing
     }
 
     /// Faster than the gate allows between two volumes (15 m/s: 4.5 km in 5 min): with the storm motion known the
-    /// vortex is one track; without it no link is made before the track has a motion of its own.
+    /// vortex is one track; without it no link is made before the track has a motion of its own, unless the VAD mean
+    /// wind (tried only for a first link with no storm motion known) brings it within the gate.
     @Test(.timeLimit(.minutes(5))) func aFastVortexNeedsTheStormMotion() async throws {
         let towards = WindVector(speed: 15, heading: 80)
         let path: @Sendable (Int) -> [Vortex] = { k in
@@ -147,7 +150,21 @@ import Testing
         let known = await Self.track(path, radius: 12_000, motion: WindVector(speed: 12, heading: 70))
         #expect(known.tracks.contains { $0.features.count == 5 }, "\(known.tracks.map { $0.features.map(\.volume) })")
         let unknown = await Self.track(path, radius: 12_000)
+        #expect(Set(unknown.tracks.flatMap { $0.features.map(\.volume) }) == Set(0..<5), "\(unknown.tracks.map { $0.features.map(\.volume) })")
         #expect(unknown.tracks.allSatisfy { $0.features.count == 1 }, "\(unknown.tracks.map { $0.features.map(\.volume) })")
+        // No storm motion (a VAD too shallow for the default one): its mean wind links the first volumes, the fit the rest.
+        let shallow = await Self.track(path, radius: 12_000, meanWind: WindVector(speed: 12, heading: 70))
+        #expect(shallow.tracks.contains { $0.features.count == 5 }, "\(shallow.tracks.map { $0.features.map(\.volume) })")
+        // With a storm motion known, the mean wind is not tried: a wrong storm motion leaves it unlinked.
+        let wrong = await Self.track(path, radius: 12_000, motion: WindVector(speed: 12, heading: 250),
+                                     meanWind: WindVector(speed: 12, heading: 70))
+        #expect(Set(wrong.tracks.flatMap { $0.features.map(\.volume) }) == Set(0..<5), "\(wrong.tracks.map { $0.features.map(\.volume) })")
+        #expect(wrong.tracks.allSatisfy { $0.features.count == 1 }, "\(wrong.tracks.map { $0.features.map(\.volume) })")
+        // Only for a first link: a track moving 5 m/s that then jumps 4.8 km in 5 min along the mean wind stays apart.
+        let jump = await Self.track({ k in [Vortex(x: Self.p.x + [0, 1500, 6300][k], y: Self.p.y)] }, volumes: 3, radius: 12_000,
+                                    meanWind: WindVector(speed: 16, heading: 90))
+        #expect(jump.tracks.contains { $0.features.map(\.volume) == [0, 1] } && !jump.tracks.contains { $0.features.count == 3 },
+                "\(jump.tracks.map { $0.features.map(\.volume) })")
     }
 
     /// The vortex is missing from the third volume: one track of 4 volumes with 1 missing.
@@ -162,6 +179,7 @@ import Testing
         let twice = await Self.track({ k in
             [Vortex(x: Self.p.x + towards.u * 300 * Double(k - 2), y: Self.p.y + towards.v * 300 * Double(k - 2))]
         }, skip: [1, 2])
+        #expect(Set(twice.tracks.flatMap { $0.features.map(\.volume) }) == [0, 3, 4], "\(twice.tracks.map { $0.features.map(\.volume) })")
         #expect(!twice.tracks.contains { $0.features.count > 2 }, "\(twice.tracks.map { $0.features.map(\.volume) })")
     }
 
@@ -190,6 +208,7 @@ import Testing
         let long = pair.tracks.filter { $0.features.count > 1 }
         #expect(long.count == 2 && Set(long.map(\.sense)) == [.cyclonic, .anticyclonic] && long.allSatisfy { $0.features.count == 5 },
                 "\(pair.tracks.map { ($0.sense, $0.features.map(\.volume)) })")
+        try #require(!pair.members.isEmpty)
         #expect(pair.members.allSatisfy { !$0.jet })
         // The jet: +12 m/s between two −9 m/s minima 2 km to either side across the beam.
         let jet = await Self.track({ _ in [] }, extra: { k, x, y in
@@ -239,6 +258,7 @@ import Testing
                 let both = [runs[i].circle, runs[j].circle]
                 let left = Set(runs[i].found.tracks.filter { within(runs[i].found, $0, both) }.map { key(runs[i].found, $0) })
                 let right = Set(runs[j].found.tracks.filter { within(runs[j].found, $0, both) }.map { key(runs[j].found, $0) })
+                #expect(!left.isEmpty, "circles \(i), \(j): no track within both")
                 #expect(left == right, "circles \(i), \(j): \(left.symmetricDifference(right))")
                 compared += left.filter { $0.contains(" ") }.count
             }
@@ -273,7 +293,7 @@ import Testing
     @Test(.enabled(if: moore.allSatisfy { FileManager.default.fileExists(atPath: fixtures.appendingPathComponent($0).path) }),
           .timeLimit(.minutes(8)))
     func mooreTornadoIsOneDeepTrack() async throws {
-        let result = await Self.onQueue { () -> Result<Found, any Error> in Result {
+        let result = await Self.onQueue { () -> Result<(Found, [RadarVolume]), any Error> in Result {
             // The sweeps up to 2.4° within 60 km (the tornado is at 27 km): a quarter of the dealiasing.
             let read = Mutex<[Int: Result<RadarVolume, any Error>]>([:])
             DispatchQueue.concurrentPerform(iterations: Self.moore.count) { k in
@@ -304,9 +324,9 @@ import Testing
             }
             let times = volumes.map(\.nominalTime)
             let tracks = CoupletTracker.tracks(members, keys: ["v0", "v1", "v2"], times: times, site: site, motion: [nil, nil, nil])
-            return Found(members: members, tracks: tracks, times: times)
+            return (Found(members: members, tracks: tracks, times: times), volumes)
         } }
-        let found = try result.get()
+        let (found, volumes) = try result.get()
         let tornado = try #require(found.tracks.filter { $0.sense == .cyclonic }.max { a, b in
             a.features.flatMap(\.members).map { found.members[$0].couplet.measurement.rotationalVelocity }.max() ?? 0
                 < b.features.flatMap(\.members).map { found.members[$0].couplet.measurement.rotationalVelocity }.max() ?? 0
@@ -316,9 +336,38 @@ import Testing
         print(String(format: "[couplet track] Moore 20:03–20:12: %d volumes, %d couplets, Vrot %.1f–%.1f, towards %.0f° at %.1f m/s",
                      tornado.features.count, vrot.count, vrot.min() ?? 0, vrot.max() ?? 0, motion.heading, motion.speed))
         #expect(tornado.features.map(\.volume) == [0, 1, 2])
+        try #require(tornado.features.count == 3)
         #expect(tornado.features.allSatisfy { f in Set(f.members.map { found.members[$0].couplet.measurement.sweepIndex }).count >= 2 })
         #expect((vrot.max() ?? 0) >= 40 && (vrot.max() ?? 0) <= 50 && (vrot.min() ?? 0) >= 25, "\(vrot)")
         #expect(tornado.features.allSatisfy { f in f.members.contains { found.members[$0].couplet.measurement.rotationalVelocity >= 35 } })
         #expect(motion.heading > 45 && motion.heading < 100 && motion.speed > 4 && motion.speed < 16, "\(motion)")
+
+        // The track's `show` (a set_view_state document): the strongest supported member's time, sweep and velocity in
+        // viewport A, and its caliper, read back as the settings reader does and measured as the window does: the same
+        // two gates and Vrot.
+        let best = try #require(tornado.features.flatMap(\.members).map { found.members[$0] }.filter(\.supported)
+            .max { $0.couplet.measurement.rotationalVelocity < $1.couplet.measurement.rotationalVelocity })
+        let show = CoupletTracker.show(best.couplet)
+        #expect(show["time"]?.stringValue == ISOTime.string(best.couplet.time))
+        let viewport = try #require(show["viewports"]?.arrayValue?.first)
+        #expect(viewport["sweep"]?.intValue == best.couplet.measurement.sweepIndex && viewport["content"]?.stringValue == "ppi"
+                && viewport["quantity"]?.stringValue == best.couplet.measurement.velocityQuantity.name)
+        let json = try #require(show["settings"]?["calipers"]?.arrayValue?.first)
+        let fromItems = try #require(json["from"]?.arrayValue), toItems = try #require(json["to"]?.arrayValue)
+        let from = fromItems.compactMap { $0.doubleValue }, to = toItems.compactMap { $0.doubleValue }
+        #expect(from.count == 2 && to.count == 2)
+        let key = try #require(json["volume"]?.stringValue), sweep = try #require(json["sweep"]?.intValue)
+        let request = CaliperRequest(volumeKey: key, sweepIndex: sweep,
+                                     from: LatLon(latitude: from[0], longitude: from[1]), to: LatLon(latitude: to[0], longitude: to[1]),
+                                     quantity: json["quantity"]?.stringValue.map { Quantity($0.uppercased()) })
+        let k = try #require(["v0", "v1", "v2"].firstIndex(of: request.volumeKey))
+        let measured = try #require(AnalysisStore.measure(request, volume: volumes[k]).measurement)
+        let m = best.couplet.measurement
+        print(String(format: "[couplet track] Moore caliper: %@ sweep %d (%.1f°), Vrot %.1f, measured again %.1f", request.volumeKey,
+                     request.sweepIndex, m.elevation, m.rotationalVelocity, measured.rotationalVelocity))
+        #expect(measured.velocityQuantity == m.velocityQuantity && measured.sweepIndex == m.sweepIndex)
+        #expect((measured.outbound.ray, measured.outbound.bin, measured.inbound.ray, measured.inbound.bin)
+                == (m.outbound.ray, m.outbound.bin, m.inbound.ray, m.inbound.bin))
+        #expect(abs(measured.rotationalVelocity - m.rotationalVelocity) < 0.01 && abs(measured.separation - m.separation) < 1)
     }
 }

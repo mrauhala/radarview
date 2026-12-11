@@ -38,7 +38,9 @@ import Testing
 
     @Test(.timeLimit(.minutes(2))) func eachRadarIsListedOnceAndASilentListingIsNotWaitedFor() async {
         let fake = FakeLister(with: ["ktlx"], failing: ["kinx"], silent: ["kvnx"])
-        let checker = VolumePresenceChecker(timeout: .milliseconds(300)) { try await fake.list($0, $1, $2) }
+        // 10 s: the fakes that answer do so at once, also on a busy runner (with 0.3 s they could lose the race to the
+        // timer); the silent one sleeps 120 s, so the time below still shows it is not waited for.
+        let checker = VolumePresenceChecker(timeout: .seconds(10)) { try await fake.list($0, $1, $2) }
         let source = NEXRADSource()
         let targets: [(source: any RadarSource, site: RadarSite)] = ["tokc", "ktlx", "kinx", "kvnx"].map { (source, Self.site($0)) }
         let window = VolumePresenceChecker.window(around: Self.time)
@@ -50,15 +52,16 @@ import Testing
         }.value
         #expect(answers[0] == .noVolumes && answers[1] == .volumes(1))
         #expect(answers[2] == .notChecked("the listing failed: " + RadarErrorText.describe(URLError(.timedOut))), "\(answers[2])")
-        #expect(answers[3] == .notChecked("the listing took longer than 0.3 s"), "\(answers[3])")
+        #expect(answers[3] == .notChecked("the listing took longer than 10 s"), "\(answers[3])")
         #expect(seconds < 60, "the silent listing (120 s) was waited for: \(seconds) s")
         // A past hour is kept: listed again, only the ones that did not answer are asked.
         _ = await checker.check(targets, in: window)
         #expect(fake.calls.withLock { $0.sorted() } == ["kinx", "kinx", "ktlx", "kvnx", "kvnx", "tokc"])
     }
 
-    @Test func findRadarsRecommendsTheNearestRadarWithVolumes() async throws {
-        guard let (box, _) = try MCPFollowUpTests.makeBox() else { return }
+    @Test(.requiresMetal)
+    func findRadarsRecommendsTheNearestRadarWithVolumes() async throws {
+        let (box, _) = try #require(try MCPFollowUpTests.makeBox())
         let fake = FakeLister(with: ["ktlx"])
         box.presence = VolumePresenceChecker(timeout: .seconds(20)) { try await fake.list($0, $1, $2) }
         let result = try await box.findRadars(MCPArguments(["lat": 35.339, "lon": -97.487, "time": "2013-05-20T20:15Z",
@@ -94,8 +97,9 @@ import Testing
     /// open_event by place lists the nearest archives the same way, 4 at a time, and passes over the radars with no
     /// volume in the range without planning them (the five radars nearer Moore than KTLX). Here none holds any, so
     /// nothing is planned (no network) and the failure names each radar passed over, nearest first.
-    @Test(.timeLimit(.minutes(2))) func openEventPassesOverRadarsWithoutVolumes() async throws {
-        guard let (box, _) = try MCPFollowUpTests.makeBox() else { return }
+    @Test(.requiresMetal, .timeLimit(.minutes(2)))
+    func openEventPassesOverRadarsWithoutVolumes() async throws {
+        let (box, _) = try #require(try MCPFollowUpTests.makeBox())
         let fake = FakeLister(with: [])
         box.presence = VolumePresenceChecker(timeout: .seconds(20)) { try await fake.list($0, $1, $2) }
         let context = ToolContext(requestID: .int(1), progress: { _, _, _ in }, log: { _, _ in })

@@ -73,14 +73,14 @@ extension Renderer {
     }
 
     /// The lightning legend in the lower right of the map: the window and counts (or why nothing is drawn), with the
-    /// age colours when they are on; left of the colour bar where they share rows, wrapped to the room left
-    /// (`legendPanel`; the credit line wraps short of it).
+    /// age colours when they are on; left of the colour bar where they share rows, in the form that suits the map
+    /// (`legendPanel(forms:)`: compact on small maps; the credit line wraps short of it).
     func lightningLegendPanel(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> LegendPanel? {
         guard let layer = viewport.lightning, !layer.legend.isEmpty else { return nil }
         let s = Float(uiScale)
         let swatch = (8 * s).rounded()
         let swatches = layer.ageColours ? LightningLayer.agePalette.count : 0
-        return legendPanel(viewport, clip: clip, uiScale: uiScale, lines: [layer.legend],
+        return legendPanel(viewport, clip: clip, uiScale: uiScale, forms: [[layer.legend]] + layer.compactLegends.map { [$0] },
                            leading: swatches > 0 ? Float(swatches) * swatch + 6 * s : 0)
     }
 

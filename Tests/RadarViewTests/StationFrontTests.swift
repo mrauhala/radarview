@@ -67,7 +67,8 @@ import Testing
                               resolution: .native, parameters: StationPlanner.parameters, series: series, coverage: .covered, notes: [])
     }
 
-    @Test func theOverlayDrawsTheFrontAtTheViewsTime() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func theOverlayDrawsTheFrontAtTheViewsTime() async throws {
         let setup = StationOverlayModelTests()
         guard let model = try await setup.model() else { return }
         _ = model.makeScene()
@@ -102,5 +103,56 @@ import Testing
         // Off with the overlay.
         model.toggleStations()
         #expect(model.makeScene().viewports.first?.annotations.contains { $0.color == StationFrontDrawing.color } == false)
+    }
+
+    /// The Helsinki stations of 2023-08-24 (the FMI fixture of RadarDataTests) as the overlay would fetch them for
+    /// `request` (every sample in its span, the overlay's parameters).
+    static func helsinki(_ request: LightningRequest) throws -> SurfaceObsData {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/obs")
+        let names: [String: SurfaceObsParameter] = ["wd_pt10m_avg": .windDirection, "ws_pt10m_avg": .windSpeed, "wg_pt10m_max": .windGust,
+                                                    "ta_pt1m_avg": .temperature, "td_pt1m_avg": .dewPoint]
+        let raw = try FMICoverageJSON.series(Data(contentsOf: fixtures.appendingPathComponent("fmi_edr_area_helsinki_2023-08-24.json")),
+                                             parameters: names)
+        let stations = try FMIObsMetadata.parseLocations(Data(contentsOf: fixtures.appendingPathComponent("fmi_edr_locations_helsinki.json")))
+        let series = FMISurfaceObsSource.finish(raw, area: .box(request.box), interval: request.interval, resolution: .native, stations: stations)
+        return SurfaceObsData(sourceID: "fmi", attribution: "test", area: .box(request.box), interval: request.interval, resolution: .native,
+                              parameters: StationPlanner.parameters, series: series, coverage: .covered, notes: [])
+    }
+
+    /// One volume loaded (Vihti, 14:00Z on 2023-08-24): the fetch reaches from an hour before it to half an hour
+    /// after, so the boundary passing Helsinki then is found from that fetch alone: Malmi at 13:30, Kumpula and
+    /// Tapiola at 14:00. The old ±20 min fetch (the tolerance and the lightning margin) left the detector at most
+    /// 20 min before a turn and found only one of them.
+    @Test func aSingleVolumeFetchesEnoughForTheWindShift() throws {
+        let vihti = [(centre: LatLon(latitude: 60.5561, longitude: 24.4955), radiusKm: 250.0)]
+        let request = try #require(StationPlanner.request(sites: vihti, times: [Self.t0], minutes: 10))
+        #expect(request.interval == DateInterval(start: Self.t0.addingTimeInterval(-3600), end: Self.t0.addingTimeInterval(1800)))
+        #expect(request.box == LightningPlanner.request(sites: vihti, times: [Self.t0], minutes: 10)?.box)
+        // A wider tolerance widens it further; several volumes: from the first to the last.
+        let wide = try #require(StationPlanner.request(sites: vihti, times: [Self.t0, Self.t0.addingTimeInterval(1200)], minutes: 30))
+        #expect(wide.interval == DateInterval(start: Self.t0.addingTimeInterval(-3600), end: Self.t0.addingTimeInterval(1200 + 2400)))
+
+        let data = try Self.helsinki(request)
+        #expect(data.series.count == 10)
+        let analysis = data.boundaries(window: data.interval)   // as `stationFront` asks
+        print("[station window] 13:00–14:30Z: " + analysis.passages.map {
+            "\($0.station.name ?? $0.station.id) \(Presentation.utcTime($0.time)) \($0.reliability)"
+        }.joined(separator: ", ") + " · front: " + (analysis.front.map { "\($0.summary)" } ?? "none"))
+        for station in ["Helsinki Kumpula", "Espoo Tapiola"] {
+            let p = try #require(analysis.passages.first { $0.station.name == station }, "\(station) not found")
+            #expect(abs(p.time.timeIntervalSince(Self.t0)) <= 600 && p.isSupported && abs(p.turn) >= 40)
+        }
+        let old = try #require(LightningPlanner.request(sites: vihti, times: [Self.t0], minutes: 10))
+        let before = try Self.helsinki(old).boundaries(window: old.interval)
+        print("[station window] 13:40–14:20Z: " + before.passages.map { "\($0.station.name ?? $0.station.id) \(Presentation.utcTime($0.time))" }
+            .joined(separator: ", ") + " · front: " + (before.front.map(\.summary) ?? "none"))
+        #expect(before.passages.count < analysis.passages.count)
+        // Those three make no front; volumes loaded from 12:30 to 15:30 (fetched 11:30–16:00) do.
+        let span = try #require(StationPlanner.request(sites: vihti, times: [Self.t0.addingTimeInterval(-5400), Self.t0.addingTimeInterval(5400)],
+                                                       minutes: 10))
+        let long = try Self.helsinki(span).boundaries(window: span.interval)
+        print("[station window] 11:30–16:00Z: front " + (long.front.map(\.summary) ?? "none"))
+        #expect(analysis.front == nil && (long.front?.reliability ?? .low) >= .moderate)
     }
 }

@@ -125,7 +125,7 @@ private final class ProgressLog: Sendable {
         #expect(hiddenFiles(in: directory).isEmpty)
     }
 
-    @Test func failedTransferLeavesNothingBehind() async throws {
+    @Test(.timeLimit(.minutes(2))) func failedTransferLeavesNothingBehind() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let (host, _) = MockURLProtocol.register { _ in
@@ -137,10 +137,12 @@ private final class ProgressLog: Sendable {
         let ref = reference(host, "202612081825_fivih_PVOL.h5")
         await #expect(throws: (any Error).self) { _ = try await store.localURL(for: ref) }
         #expect(!FileManager.default.fileExists(atPath: store.cacheURL(for: ref).path))
-        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+        // The temporary file goes once the transfer has failed: certain, so waited for however slow the machine is.
+        await until { hiddenFiles(in: directory).isEmpty }
+        #expect(hiddenFiles(in: directory).isEmpty)
     }
 
-    @Test func notFoundIsADescriptiveError() async throws {
+    @Test(.timeLimit(.minutes(2))) func notFoundIsADescriptiveError() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let (host, _) = MockURLProtocol.register { _ in
@@ -163,7 +165,8 @@ private final class ProgressLog: Sendable {
             #expect(error.localizedDescription.contains("404"))
         }
         #expect(!(await store.isCached(ref)))
-        #expect(await waitUntil { hiddenFiles(in: directory).isEmpty })
+        await until { hiddenFiles(in: directory).isEmpty }
+        #expect(hiddenFiles(in: directory).isEmpty)
     }
 
     @Test(.timeLimit(.minutes(2))) func cancellationStopsTheDownload() async throws {
@@ -180,9 +183,8 @@ private final class ProgressLog: Sendable {
         let ref = reference(host, "202612081830_fivih_PVOL.h5")
 
         let task = Task { try await store.localURL(for: ref) }
-        // The transfer is under way and held at the gate. (The temporary file alone is not enough: it exists before
-        // the transfer starts, and a download cancelled in between never starts one, so there is nothing to stop.)
-        await gate.held.wait(for: 1)
+        await gate.held.wait(for: 1)   // the transfer is under way, held after its first chunk
+        await until { !hiddenFiles(in: directory).isEmpty }
         #expect(!hiddenFiles(in: directory).isEmpty)
         task.cancel()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
@@ -195,19 +197,32 @@ private final class ProgressLog: Sendable {
         #expect(!gate.isOpen)
     }
 
-    @Test func oneCancelledWaiterDoesNotStopTheOthers() async throws {
+    /// Two callers share one transfer; cancelling one leaves it running for the other. Event-based: the transfer is
+    /// held after its first chunk until the first caller has been cancelled (before, a 300 ms transfer raced a 5 s poll
+    /// for its temporary file and the cancellation could land after it had finished), and the second caller is
+    /// certain to wait for it before the first is cancelled (`join`).
+    @Test(.timeLimit(.minutes(2))) func oneCancelledWaiterDoesNotStopTheOthers() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let body = testBytes(20_000)
-        let (host, log) = MockURLProtocol.register { _ in .body(body, chunks: 10, delay: .milliseconds(30)) }
+        let gate = Gate()
+        let (host, log) = MockURLProtocol.register { _ in
+            var response = MockResponse.body(body, chunks: 10)
+            response.gate = gate
+            response.gateIndex = 1
+            return response
+        }
         let store = VolumeStore(cacheDirectory: directory, session: MockURLProtocol.session())
         let ref = reference(host, "202612081835_fivih_PVOL.h5")
 
         let first = Task { try await store.localURL(for: ref) }
-        let second = Task { try await store.localURL(for: ref) }
-        #expect(await waitUntil { !hiddenFiles(in: directory).isEmpty })
+        await gate.held.wait(for: 1)   // the shared transfer is under way, held after its first chunk
+        await until { !hiddenFiles(in: directory).isEmpty }
+        #expect(!hiddenFiles(in: directory).isEmpty)
+        let second = await join(store, ref)
         first.cancel()
         await #expect(throws: CancellationError.self) { _ = try await first.value }
+        gate.release()
         let url = try await second.value
         #expect(try Data(contentsOf: url) == body)
         #expect(log.count == 1)
@@ -310,4 +325,11 @@ private final class ProgressLog: Sendable {
         #expect(path.hasPrefix(directory.standardizedFileURL.path + "/"))
         #expect(!store.cacheURL(for: weird).lastPathComponent.hasPrefix("."))
     }
+}
+
+/// Starts `store.localURL(for:)` in a task and returns once that call waits for the transfer: the task starts at once
+/// on the store's own executor (`Task.immediate`), where the call runs without suspending until it is registered as a
+/// waiter, so the caller can rely on it having joined (a plain `Task` might reach the store only later).
+private func join(_ store: isolated VolumeStore, _ reference: VolumeReference) -> Task<URL, any Error> {
+    Task.immediate { try await store.localURL(for: reference) }
 }

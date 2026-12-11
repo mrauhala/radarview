@@ -38,8 +38,9 @@ struct HailMapTests {
     // MARK: View document
 
     /// "poh" and "mesh" are contents of the view document: set, read back the same, and set again from what was read.
-    @Test func contentRoundTripsThroughTheViewDocument() throws {
-        guard let (box, model) = try MCPFollowUpTests.makeBox() else { return }
+    @Test(.requiresMetal)
+    func contentRoundTripsThroughTheViewDocument() throws {
+        let (box, model) = try #require(try MCPFollowUpTests.makeBox())
         for name in ["poh", "mesh"] {
             let doc = try json(#"{"viewports": [{"index": 0, "content": "\#(name)"}]}"#)
             #expect(SchemaValidator.validate(doc, against: MCPToolbox.viewSchema, path: "view").isEmpty)
@@ -63,8 +64,9 @@ struct HailMapTests {
 
     /// MESH without a −20 °C height (a user's freezing level, no environment) says what it needs instead of drawing an
     /// empty map, and nothing is computed for it; POH in the same state has its map.
-    @Test func meshWithoutMinus20SaysWhatItNeeds() throws {
-        guard let (model, loaded) = try Self.model(synchronous: false) else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func meshWithoutMinus20SaysWhatItNeeds() throws {
+        let (model, loaded) = try #require(try Self.model(synchronous: false))
         model.analysis.userFreezingLevel = 3000
         model.showHailMap(.mesh, viewport: 0)
         let d = model.derived[0]
@@ -104,8 +106,9 @@ struct HailMapTests {
 
     /// The drawn layer carries the reliability of the column products, so points below 0.5 are dimmed, and says so under
     /// the colour bar; its values are those `ColumnProducts.compute` (the cells' and `--hail-probe`'s path) gives.
-    @Test func reliabilityReachesTheLayer() throws {
-        guard let (model, loaded) = try Self.computed() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func reliabilityReachesTheLayer() throws {
+        let (model, loaded) = try #require(try Self.computed())
         let frame = try #require(model.hailFrame(0))
         for product in HailProduct.allCases {
             model.showHailMap(product, viewport: 0)
@@ -144,8 +147,9 @@ struct HailMapTests {
     }
 
     /// The probe reads the column under the cursor: POH with its range, reliability, H45 and H0; MESH with its range.
-    @Test func probeListsTheColumn() throws {
-        guard let (model, loaded) = try Self.computed() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func probeListsTheColumn() throws {
+        let (model, loaded) = try #require(try Self.computed())
         model.showHailMap(.poh, viewport: 0)
         let layer = try #require(model.viewport(0).productGrids.first)
         let frame = try #require(model.hailFrame(0))
@@ -165,8 +169,9 @@ struct HailMapTests {
     // MARK: Render
 
     /// Rendered on the map: reliable points in the scale's colours, dimmed ones darker, nothing where there is no hail.
-    @Test func rendersTheMapWithDimming() throws {
-        guard let (model, loaded) = try Self.computed() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func rendersTheMapWithDimming() throws {
+        let (model, loaded) = try #require(try Self.computed())
         model.showHailMap(.poh, viewport: 0)
         let layer = try #require(model.viewport(0).productGrids.first)
         let frame = try #require(model.hailFrame(0))

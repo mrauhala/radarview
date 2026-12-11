@@ -386,6 +386,8 @@ extension ViewerModel {
             what = "3D " + Presentation.altitude(h)
         case .hail:
             return ("—", "a hail map shows one radar", false)
+        case .hodograph:
+            return ("—", "a hodograph shows one radar's wind profile", false)
         }
         let quantity = layer.quantity ?? Quantity("DBZH")
         func valueText(_ state: VolumeSampleState, _ v: Double?) -> String {

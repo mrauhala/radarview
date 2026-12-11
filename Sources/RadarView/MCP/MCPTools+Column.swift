@@ -22,21 +22,20 @@ extension MCPToolbox {
         [
             tool("column_history", "Time–height history of a point",
                  """
-                 Per loaded volume and PPI sweep: max or p90 of a quantity over the gates within radius_km of a point, \
-                 with the beam-centre height (km MSL), gate length and where the maximum is. Shows echo aloft before \
-                 it reaches the lowest beam (a new updraft: first_echo_aloft). Every sweep is listed, also repeated \
-                 elevations. Optional time–height image. Heights are beam centres (~1 km wide at 60 km). States the \
-                 azimuth convention; values within half a beam width of the circle's edge are marked edge_sensitive (*). \
-                 Decision support, not a warning product.
+                 Per loaded volume and PPI sweep (repeated elevations too): stat of a quantity over the gates near a \
+                 point (radius_km), with the beam-centre height (km MSL; beams ~1 km wide at 60 km), gate length \
+                 and where the maximum is. first_echo_aloft: echo aloft before it reaches the lowest beam (a new \
+                 updraft). Values within half a beam width of the circle's edge are marked edge_sensitive (*).
                  """,
                  input: Schema.object([
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
-                    "radius_km": Schema.number("Gates whose centre is within this distance", minimum: 0.25, maximum: 30, default: 3),
-                    "start": Schema.time("First time (default: all loaded)."), "end": Schema.time("Last time."),
+                    "radius_km": Schema.number("Gate centres within this distance", minimum: 0.25, maximum: 30, default: 3),
+                    "start": Self.utcTime("First time (default: all loaded)."),
+                    "end": Schema.string("Last time, as start", maxLength: 40),
                     "radar": Schema.string("Radar id", maxLength: 40),
                     "quantity": Schema.string("Quantity (default DBZH)", maxLength: 20),
-                    "azimuths": Schema.string("measured (ODIM startazA/stopazA, default) or nominal (ray i = [i, i+1]°, as "
-                                              + "simple scripts assume; for comparing with them)", enum: ["measured", "nominal"],
+                    "azimuths": Schema.string("measured: ODIM startazA/stopazA; nominal: ray i = [i, i+1]°, as simple scripts "
+                                              + "assume", enum: ["measured", "nominal"],
                                               default: "measured"),
                     "stat": Schema.string("max: the largest value (with its position); p90: the 90th percentile", enum: ["max", "p90"],
                                           default: "max"),
@@ -52,22 +51,21 @@ extension MCPToolbox {
             },
             tool("sweep_data", "Export a sweep region as numbers",
                  """
-                 Writes one sweep's gates in a box (width_km × height_km) or circle (radius_km) around a point to CSV \
-                 in the output folder: lat, lon, ground and slant range, azimuth, beam height (km MSL), ray, bin, one \
+                 Writes one sweep's gates in a box or circle around a point to CSV in the output folder: lat, lon, ground and slant range, azimuth, beam height (km MSL), ray, bin, one \
                  column per quantity (empty = no data, "undetect" = no echo). Returns the path and per-quantity \
-                 statistics. Decision support, not a warning product.
+                 statistics.
                  """,
                  input: Schema.object([
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "width_km": Schema.number("Box width (east–west, in the radar's map plane)", minimum: 0.5, maximum: 400),
                     "height_km": Schema.number("Box height (north–south; default the width)", minimum: 0.5, maximum: 400),
                     "radius_km": Schema.number("Circle instead of a box", minimum: 0.5, maximum: 200),
-                    "time": Schema.time("Volume nearest this time (default: the one shown)."),
+                    "time": Self.utcTime("Nearest volume (default: the one shown)."),
                     "radar": Schema.string("Radar id", maxLength: 40),
                     "sweep": Schema.integer("Sweep index (file order; see sweep_summary)", minimum: 0, maximum: 60),
                     "elevation": Schema.number("Or the PPI sweep nearest this elevation (default: the lowest)", minimum: -2, maximum: 90),
-                    "quantities": Schema.array(Schema.string("Quantity", maxLength: 20), "Quantities (default DBZH, VRADH, VRADDH, VCONF, VFOLD)",
-                                               maxItems: 16),
+                    "quantities": Schema.array(["type": "string", "maxLength": .number(20)],
+                                               "Quantities (default DBZH, VRADH, VRADDH, VCONF, VFOLD)", maxItems: 16),
                     "max_gates": Schema.integer("Refuse larger regions", minimum: 100, maximum: 500_000, default: 250_000),
                     "filename": Schema.string("CSV file name in the output folder", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", maxLength: 100),
                  ], required: ["lat", "lon"]),
@@ -76,21 +74,20 @@ extension MCPToolbox {
             },
             tool("local_wind_profile", "Wind profile over a circle (VVP)",
                  """
-                 The wind over a circle in the coverage (e.g. 20 km around a storm), per layer: a VVP fit of the \
-                 dealiased velocity of every PPI sweep to a uniform (or, with linear, linear) wind: from, speed, u, v \
-                 with standard errors, along- and across-beam components, and divergence and deformation (1e-4 s⁻¹). \
-                 Failed layers are listed with the reason. The across-beam component carries a vorticity bias: trust \
-                 the along-beam one more. Decision support, not a warning product.
+                 Per layer over a circle: a VVP fit of the dealiased velocity of every PPI sweep to a uniform (or, \
+                 with linear, linear) wind: from, speed, u, v with standard errors, along- and across-beam components, and divergence and deformation (1e-4 s⁻¹). \
+                 Failed layers say why. The across-beam component carries a vorticity bias: trust \
+                 the along-beam one more.
                  """,
                  input: Schema.object([
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "radius_km": Schema.number("Circle radius", minimum: 2, maximum: 100, default: 20),
-                    "time": Schema.time("Volume nearest this time (default: the one shown)."),
+                    "time": Self.utcTime("Nearest volume (default: the one shown)."),
                     "radar": Schema.string("Radar id", maxLength: 40),
                     "top_km": Schema.number("Highest layer top (km MSL)", minimum: 1, maximum: 15, default: 8),
                     "layer_km": Schema.number("Layer thickness", minimum: 0.25, maximum: 2, default: 0.5),
-                    "linear": Schema.boolean("Try the linear model (divergence, deformation)", default: true),
-                    "min_dbz": Schema.number("Only gates with reflectivity at least this (echo mask; omit for all gates)", minimum: -20, maximum: 40),
+                    "linear": Schema.boolean("Try the linear model", default: true),
+                    "min_dbz": Schema.number("Echo mask: only gates with at least this reflectivity (omit: all)", minimum: -20, maximum: 40),
                  ], required: ["lat", "lon"]),
                  annotations: .reading) { box, args, ctx in
                 try await box.localWindProfile(args, ctx)
@@ -125,10 +122,10 @@ extension MCPToolbox {
     /// first echo, 38 dBZ, had 40–42 dBZ 3 km west and is kept). Findings within 10 min and 8 km of each other are
     /// one updraft (`merge`); each probe keeps its `maximumUpdrafts` latest, by time.
     nonisolated static func scanUpdrafts(_ probes: [UpdraftProbe], frames: [(time: Date, volume: RadarVolume)],
-                                         threshold: Double) -> [Int: [UpdraftFinding]] {
+                                         threshold: Double, isCancelled: () -> Bool = { false }) -> [Int: [UpdraftFinding]] {
         var out: [Int: [UpdraftFinding]] = [:]
         let spacing = 3000.0, columnRadius = 3000.0
-        for probe in probes {
+        for probe in probes where !isCancelled() {
             let window = frames.filter { $0.time >= probe.time.addingTimeInterval(-1800) && $0.time <= probe.time.addingTimeInterval(900) }
             guard window.count >= 3 else { continue }
             let reach = max(4000, (max(0, probe.area) * 1e6 / .pi).squareRoot() + 3000)
@@ -198,12 +195,13 @@ extension MCPToolbox {
     }
 
     /// `scanUpdrafts` off the main actor for the probes, keyed by probe key; `json(_:threshold:)` describes one.
-    func newUpdrafts(run: MCPCellRun, probes: [UpdraftProbe]) async -> (found: [Int: [UpdraftFinding]], threshold: Double) {
+    func newUpdrafts(run: MCPCellRun, probes: [UpdraftProbe]) async throws -> (found: [Int: [UpdraftFinding]], threshold: Double) {
         guard !probes.isEmpty else { return ([:], 0) }
         let byKey = Dictionary(model.volumes.map { ($0.key, $0.volume) }, uniquingKeysWith: { a, _ in a })
         let frames = run.keys.indices.compactMap { i in byKey[run.keys[i]].map { (time: run.times[i], volume: $0) } }
         let echo = max(15, run.threshold - 5)
-        let found = await Task.detached(priority: .userInitiated) { Self.scanUpdrafts(probes, frames: frames, threshold: echo) }.value
+        // A cancelled call stops scanning at the next probe (`offMain` then throws).
+        let found = try await Self.offMain { flag in Self.scanUpdrafts(probes, frames: frames, threshold: echo, isCancelled: { flag.isSet }) }
         return (found, echo)
     }
 
@@ -240,9 +238,8 @@ extension MCPToolbox {
         let volume = loaded.volume
         let opts = options
         await context.progress(0.3, of: 1, "Fitting the wind over the circle")
-        let result = await Task.detached(priority: .userInitiated) {
-            LocalVVP.profile(volume: volume, centre: point, radius: radius, options: opts)
-        }.value
+        // One fit, not interruptible: a cancelled call still ends when it does, then throws.
+        let result = try await Self.offMain { _ in LocalVVP.profile(volume: volume, centre: point, radius: radius, options: opts) }
         func e4(_ v: Double?) -> JSONValue { v.map { .rounded($0 * 1e4, 2) } ?? .null }
         let layers: [JSONValue] = result.layers.map { l in
             var o: [String: JSONValue] = [
@@ -346,9 +343,11 @@ extension MCPToolbox {
         let inputs = list.compactMap { v in model.volumes.first { $0.key == v.key } }.map { (time: $0.time, volume: $0.volume) }
         await context.progress(0, of: 1, "Sampling \(inputs.count) volumes")
         let opts = options
-        let columns = await Task.detached(priority: .userInitiated) {
-            inputs.map { ColumnHistory.Column(time: $0.time, sweeps: ColumnHistory.sample(volume: $0.volume, centre: point, radius: radius, options: opts)) }
-        }.value
+        // A cancelled call stops at the next volume (`offMain` then throws).
+        let columns = try await Self.offMain { flag in
+            Array(inputs.lazy.prefix { _ in !flag.isSet }
+                .map { ColumnHistory.Column(time: $0.time, sweeps: ColumnHistory.sample(volume: $0.volume, centre: point, radius: radius, options: opts)) })
+        }
         guard columns.contains(where: { !$0.sweeps.isEmpty }) else {
             throw ToolFailure("No PPI sweep of \(radar) carries \(options.quantity.name) in that range.")
         }
@@ -375,9 +374,9 @@ extension MCPToolbox {
         let halfBeam = polar.distance * tan(beamWidth / 2 * .pi / 180)
         let innerRadius = radius - halfBeam
         let inner: [[ColumnHistory.SweepSample]]? = innerRadius >= 100
-            ? await Task.detached(priority: .userInitiated) {
-                inputs.map { ColumnHistory.sample(volume: $0.volume, centre: point, radius: innerRadius, options: opts) }
-            }.value : nil
+            ? try await Self.offMain { flag in
+                Array(inputs.lazy.prefix { _ in !flag.isSet }.map { ColumnHistory.sample(volume: $0.volume, centre: point, radius: innerRadius, options: opts) })
+            } : nil
         let edge = Self.edgeSensitive(columns, inner: inner, site: site, centre: point, radius: radius, halfBeam: halfBeam)
         let offset = columns.lazy.compactMap { c in c.sweeps.first.map { (c.time, $0.sweepIndex) } }.first.flatMap { t, s in
             inputs.first { $0.time == t }.flatMap { Self.azimuthOffset($0.volume.sweeps[s]) }
@@ -563,7 +562,7 @@ extension MCPToolbox {
                                                        + "only when no 500 m sweep shares its beam; point targets left out.", threshold, threshold, threshold))
         }
         if let echo = args.double("nearest_echo_dbz") {
-            let (json, text) = await nearestEchoJSON(inputs, point: point, threshold: echo, elevation: args.double("nearest_echo_elevation"))
+            let (json, text) = try await nearestEchoJSON(inputs, point: point, threshold: echo, elevation: args.double("nearest_echo_elevation"))
             result["nearest_echo"] = json
             summary += "\n" + text
         }
@@ -602,14 +601,15 @@ extension MCPToolbox {
     /// overlay's strokes: nothing is fetched here), the nearest stroke within the overlay's window. The JSON and a
     /// summary line.
     func nearestEchoJSON(_ inputs: [(time: Date, volume: RadarVolume)], point: LatLon, threshold: Double,
-                         elevation: Double?) async -> (JSONValue, String) {
-        let found = await Task.detached(priority: .userInitiated) {
-            inputs.map { input -> NearestEcho.Result? in
+                         elevation: Double?) async throws -> (JSONValue, String) {
+        // A cancelled call stops at the next volume (`offMain` then throws).
+        let found = try await Self.offMain { flag in
+            Array(inputs.lazy.prefix { _ in !flag.isSet }.map { input -> NearestEcho.Result? in
                 NearestEcho.sweep(input.volume, elevation: elevation).flatMap {
                     NearestEcho.search(volume: input.volume, sweep: $0, point: point, threshold: threshold)
                 }
-            }
-        }.value
+            })
+        }
         let hhmm = { (t: Date) in String(ISOTime.string(t).dropFirst(11).prefix(5)) }
         let sweepRule = elevation.map { String(format: "the sweep nearest %.1f° (a 500 m one where two share it)", $0) }
             ?? "the lowest 500 m sweep (else the lowest)"
@@ -653,53 +653,65 @@ extension MCPToolbox {
             + parts.prefix(13).joined(separator: ", ") + (parts.count > 13 ? " …" : "") + "."
         // The nearest stroke, from the lightning already loaded (the overlay's fetch).
         if let data = model.lightning.data, data.coverage.hasData {
-            let minutes = model.lightningWindowMinutes
-            let b = data.box
-            let mLat = 111_195.0, mLon = 111_195.0 * cos(point.latitude * .pi / 180)
-            let toEdge = min((point.latitude - b.south) * mLat, (b.north - point.latitude) * mLat,
-                             (point.longitude - b.west) * mLon, (b.east - point.longitude) * mLon)
-            var strokeRows: [JSONValue] = []
-            var strokeParts: [String] = []
-            for input in inputs {
-                guard data.interval.contains(input.time) else {
-                    strokeRows.append(["time": Self.iso(input.time), "distance_km": .null, "note": "lightning not loaded for this time"])
-                    strokeParts.append(hhmm(input.time) + " not loaded")
-                    continue
-                }
-                let nearest = data.strokes(around: input.time, minutes: minutes)
-                    .map { (stroke: $0, polar: point.distanceAndAzimuth(to: LatLon(latitude: $0.latitude, longitude: $0.longitude))) }
-                    .min { $0.polar.distance < $1.polar.distance }
-                guard let nearest else {
-                    strokeRows.append(["time": Self.iso(input.time), "distance_km": .null,
-                                       "note": .string(String(format: "no stroke within ±%g min in the loaded area", minutes))])
-                    strokeParts.append(hhmm(input.time) + " none")
-                    continue
-                }
-                var o: [String: JSONValue] = [
-                    "time": Self.iso(input.time), "stroke_time": Self.iso(nearest.stroke.time),
-                    "distance_km": .rounded(nearest.polar.distance / 1000, 1), "bearing_deg": .rounded(nearest.polar.azimuth, 0),
-                    "type": .string(nearest.stroke.isCloudToGround ? "ground" : "cloud"),
-                    "location_accuracy_km": nearest.stroke.locationAccuracyKm.map { .rounded($0, 1) } ?? .null,
-                ]
-                if nearest.polar.distance > toEdge { o["beyond_loaded_area"] = true }
-                strokeRows.append(.object(o))
-                strokeParts.append(hhmm(input.time) + String(format: " %.1f km %.0f° %@", nearest.polar.distance / 1000, nearest.polar.azimuth,
-                                                             nearest.stroke.isCloudToGround ? "ground" : "cloud"))
-            }
-            json["lightning"] = [
-                "window_minutes": .rounded(minutes, 1), "attribution": .string(data.attribution),
-                "rule": .string(String(format: "The stroke nearest to the point within ±%g min of each volume, among the strokes loaded "
-                                       + "for the lightning overlay; beyond_loaded_area: farther than the loaded area's edge, so a "
-                                       + "nearer stroke outside it would not be seen. Positions as the provider gives them "
-                                       + "(location_accuracy_km: its 50 %% ellipse).", minutes)),
-                "volumes": .array(strokeRows),
-            ]
-            text += String(format: "\nNearest stroke within ±%g min: ", minutes)
-                + strokeParts.prefix(13).joined(separator: ", ") + (strokeParts.count > 13 ? " …" : "") + ". " + data.attribution + "."
+            let (strokes, strokeText) = Self.nearestStrokeJSON(data, times: inputs.map(\.time), point: point,
+                                                               minutes: model.lightningWindowMinutes)
+            json["lightning"] = strokes
+            text += strokeText
         } else {
             json["lightning"] = "not loaded (turn the lightning overlay on to add the nearest stroke)"
         }
         return (.object(json), text)
+    }
+
+    /// column_history's nearest stroke: per volume time the stroke of `data` (the lightning overlay's) nearest to
+    /// `point` within ±`minutes`, its distance, bearing, kind and location accuracy; `beyond_loaded_area` when it lies
+    /// farther than the edge of the loaded box (a nearer one outside it would not be seen). The JSON and a text
+    /// line to append to the summary.
+    static func nearestStrokeJSON(_ data: LightningData, times: [Date], point: LatLon, minutes: Double) -> (JSONValue, String) {
+        let hhmm = { (t: Date) in String(ISOTime.string(t).dropFirst(11).prefix(5)) }
+        let b = data.box
+        let mLat = 111_195.0, mLon = 111_195.0 * cos(point.latitude * .pi / 180)
+        let toEdge = min((point.latitude - b.south) * mLat, (b.north - point.latitude) * mLat,
+                         (point.longitude - b.west) * mLon, (b.east - point.longitude) * mLon)
+        var strokeRows: [JSONValue] = []
+        var strokeParts: [String] = []
+        for time in times {
+            guard data.interval.contains(time) else {
+                strokeRows.append(["time": Self.iso(time), "distance_km": .null, "note": "lightning not loaded for this time"])
+                strokeParts.append(hhmm(time) + " not loaded")
+                continue
+            }
+            let nearest = data.strokes(around: time, minutes: minutes)
+                .map { (stroke: $0, polar: point.distanceAndAzimuth(to: LatLon(latitude: $0.latitude, longitude: $0.longitude))) }
+                .min { $0.polar.distance < $1.polar.distance }
+            guard let nearest else {
+                strokeRows.append(["time": Self.iso(time), "distance_km": .null,
+                                   "note": .string(String(format: "no stroke within ±%g min in the loaded area", minutes))])
+                strokeParts.append(hhmm(time) + " none")
+                continue
+            }
+            var o: [String: JSONValue] = [
+                "time": Self.iso(time), "stroke_time": Self.iso(nearest.stroke.time),
+                "distance_km": .rounded(nearest.polar.distance / 1000, 1), "bearing_deg": .rounded(nearest.polar.azimuth, 0),
+                "type": .string(nearest.stroke.isCloudToGround ? "ground" : "cloud"),
+                "location_accuracy_km": nearest.stroke.locationAccuracyKm.map { .rounded($0, 1) } ?? .null,
+            ]
+            if nearest.polar.distance > toEdge { o["beyond_loaded_area"] = true }
+            strokeRows.append(.object(o))
+            strokeParts.append(hhmm(time) + String(format: " %.1f km %.0f° %@", nearest.polar.distance / 1000, nearest.polar.azimuth,
+                                                   nearest.stroke.isCloudToGround ? "ground" : "cloud"))
+        }
+        let json: JSONValue = [
+            "window_minutes": .rounded(minutes, 1), "attribution": .string(data.attribution),
+            "rule": .string(String(format: "The stroke nearest to the point within ±%g min of each volume, among the strokes loaded "
+                                   + "for the lightning overlay; beyond_loaded_area: farther than the loaded area's edge, so a "
+                                   + "nearer stroke outside it would not be seen. Positions as the provider gives them "
+                                   + "(location_accuracy_km: its 50 %% ellipse).", minutes)),
+            "volumes": .array(strokeRows),
+        ]
+        let text = String(format: "\nNearest stroke within ±%g min: ", minutes)
+            + strokeParts.prefix(13).joined(separator: ", ") + (strokeParts.count > 13 ? " …" : "") + ". " + data.attribution + "."
+        return (json, text)
     }
 
     /// The values of `columns` whose gate (the maximum's) lies within `halfBeam` of the circle's edge: how far inside

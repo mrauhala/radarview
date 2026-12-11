@@ -398,6 +398,8 @@ nonisolated struct VolumeAnalysis: Sendable {
     var environmentStamp: Int?
     /// The dealiasing used the environment's wind profile as first guess: its source; nil: not used.
     var dealiasFirstGuess: String?
+    /// The environment wind the dealiasing consulted (its stamp and the first-guess setting), whether or not it could
+    /// use it; nil: the first guess was off or there was no wind.
     var dealiasFirstGuessStamp: Int?
     var dealiasFirstGuessMode: EnvironmentFirstGuess?
     var timings = AnalysisTimings()
@@ -441,6 +443,13 @@ nonisolated enum VolumeAnalyzer {
         let hasRaw = volume.sweeps.contains { $0.moments[.vradh] != nil }
         let hasProvider = volume.sweeps.contains { $0.moments[.dealiasedVelocity] != nil }
         var dealiased = volume
+        // The first guess consulted, also when it could not be used (no velocity to dealias, an empty profile): the
+        // store counts the dealiasing current when these match its inputs (`AnalysisStore.environmentCurrent`), and
+        // recorded only where used, a volume without velocity was planned again without end.
+        if dealiasFirstGuess != .off, environment?.windProfile != nil {
+            a.dealiasFirstGuessStamp = environment?.stamp
+            a.dealiasFirstGuessMode = dealiasFirstGuess
+        }
         if hasRaw || hasProvider {
             var options = VelocityDealiaser.Options()
             options.quantity = hasRaw ? .vradh : .dealiasedVelocity
@@ -449,8 +458,6 @@ nonisolated enum VolumeAnalyzer {
                 options.environmentalWind = wind
                 options.environmentalWindRole = dealiasFirstGuess == .override ? .override : .fallback
                 a.dealiasFirstGuess = environment?.windSource
-                a.dealiasFirstGuessStamp = environment?.stamp
-                a.dealiasFirstGuessMode = dealiasFirstGuess
             }
             let result = VelocityDealiaser.dealias(volume: volume, options: options, previous: previous, isCancelled: isCancelled)
             a.skippedSweeps = result.skippedSweeps

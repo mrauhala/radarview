@@ -71,6 +71,8 @@ extension Renderer {
             line1 = p.product.title
         case .volume3D:
             line1 = "3D volume"
+        case .hodograph:
+            line1 = "Hodograph"
         }
         // On plan views the map centre stays visible: the note sits at the bottom.
         encodeCentredPanel([line1, line2], viewport: viewport, pass: pass, emphasised: false,

@@ -33,16 +33,18 @@ struct AutoFitTests {
         return s
     }
 
-    @Test func aVolumeOpenedOnAVerticalSweepShowsItsWholeReach() throws {
-        guard let (model, volume, load) = try Self.setUp() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func aVolumeOpenedOnAVerticalSweepShowsItsWholeReach() throws {
+        let (model, volume, load) = try #require(try Self.setUp())
         var first = volume
         first.sweeps.insert(Self.vertical(volume.sweeps[0]), at: 0)
         model.add(try load(first), select: true)
         #expect(Self.shownRadius(model) > 200_000, "shows \(Self.shownRadius(model)) m")
     }
 
-    @Test func aGrowingVolumeIsFittedAgainUntilTheViewIsMoved() throws {
-        guard let (model, volume, load) = try Self.setUp() else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-supercell-2009/200906281455_fikuo_PVOL.h5"))
+    func aGrowingVolumeIsFittedAgainUntilTheViewIsMoved() throws {
+        let (model, volume, load) = try #require(try Self.setUp())
         var birdbath = volume
         birdbath.sweeps = [Self.vertical(volume.sweeps[0])]
         model.add(try load(birdbath), select: true)

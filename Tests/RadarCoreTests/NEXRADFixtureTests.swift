@@ -83,8 +83,8 @@ struct NEXRADFixtureTests {
     }
 
     /// Mobile, 2026-12-09: VCP 212 with one SAILS repeat of 0.5°, AVSET ending the volume at 6.4° (16 of 21
-    /// cuts), CFP. The real-time chunks of the same volume decode to the same planes.
-    @Test func sailsVolumeAndItsChunks() throws {
+    /// cuts), CFP.
+    @Test func sailsVolume() throws {
         let volume = try NEXRADReader.read(url: Fixtures.nexrad("KMOB20261209_005741_V06"))
         #expect(volume.attributes["vcp"] == "212" && volume.attributes["vcpCuts"] == "21")
         #expect(volume.attributes["endOfVolume"] == nil)
@@ -99,9 +99,14 @@ struct NEXRADFixtureTests {
         let cfp = try #require(base.moments[.cfp])
         #expect(cfp.encoding.rangeFoldedCode == nil)
         #expect(CodeStatistics(cfp) == CodeStatistics(valid: 129_343, sum: 3_797_066, rangeFolded: 0, undetect: 1_189_697))
+    }
 
+    /// The real-time chunks of the Mobile volume decode to the same planes (skipped without the 79 chunks; before, the
+    /// check returned early and passed).
+    @Test(.enabled(if: Fixtures.nexradChunks("KMOB", 389).count == 79, "needs the 79 real-time chunks in Fixtures/nexrad/chunks/KMOB/389"))
+    func sailsVolumeFromItsChunks() throws {
+        let volume = try NEXRADReader.read(url: Fixtures.nexrad("KMOB20261209_005741_V06"))
         let chunks = Fixtures.nexradChunks("KMOB", 389)
-        guard chunks.count == 79 else { return }
         let fromChunks = try NEXRADReader.read(chunks: chunks)
         #expect(fromChunks.nominalTime == volume.nominalTime && fromChunks.sweeps.count == volume.sweeps.count)
         for (a, b) in zip(fromChunks.sweeps, volume.sweeps) {

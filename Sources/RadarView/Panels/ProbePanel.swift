@@ -61,6 +61,7 @@ final class ProbePanel: NSVisualEffectView {
                 line("\(l.letter)  \(name)  \(value)  \(l.context)", font: l.isSource ? monoBold : mono,
                      color: l.hasValue ? .labelColor : .secondaryLabelColor)
             }
+            for d in report.differences { line(d, font: mono) }
             line(" ", font: small)
         }
         if !report.station.isEmpty {

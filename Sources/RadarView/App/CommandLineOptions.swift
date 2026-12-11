@@ -34,13 +34,16 @@ struct CommandLineOptions {
           --quantity DBZH   --sweep N (the volume's sweep index, 0-based, of a PPI sweep carrying the quantity)
           --zoom km (the shorter side)   --centre lat,lon   --range 1…3   --colour-range QUANTITY=min,max (repeatable)
           --cursor lat,lon   --loupe   --smooth   --conventional   --spokes   --coarse-basemap   --measure
+          --compare-sweeps N|QUANTITY (the focused PPI beside a copy N elevations higher, or showing QUANTITY; pan, zoom
+          and time linked)   --probe-panel out.png (the probe at --cursor: each viewport's value and their differences)
 
         Volume views (every section / CAPPI / MAX viewport):
           --section lat,lon:lat,lon | --section-azimuth deg[,km]   --section-top km   --auto-height   --no-beam-lines
           --slab km[,max|mean|min]   --cappi km   --max-layer bottom-top (km)   --max-operator max|mean|min   --no-panels
           --volume-quantity TH   --mode beam|interpolated|nearest   --sweeps all|coarse|fine
-          --plan ppi|cappi|max|echotop|vil|3d|poh|mesh (the focused viewport; poh and mesh: the hail maps, which need a
-          freezing level, from --environment, --analysis freezing-level=… or the bright band; MESH also the −20 °C level)
+          --plan ppi|cappi|max|echotop|vil|3d|poh|mesh|hodograph (the focused viewport; poh and mesh: the hail maps, which
+          need a freezing level, from --environment, --analysis freezing-level=… or the bright band; MESH also the −20 °C
+          level; hodograph: the VAD of the volume, and the model's beside it with --environment)
 
         3D views (every 3D viewport):
           --3d-camera az,el[,km] | top|south|east|north|west|oblique   --3d-mode dvr|mip|iso   --3d-preset ID
@@ -163,6 +166,9 @@ struct CommandLineOptions {
     var cellPanel: URL?
     var vadPanel: URL?
     var qvpPanel: URL?
+    /// `--compare-sweeps N|QUANTITY`: elevation steps up (an integer) or the other viewport's quantity.
+    var compareSweeps: (step: Int, quantity: Quantity?)?
+    var probePanel: URL?
     // 3D view
     var view3D = View3DOptions()
     var errors: [String] = []
@@ -366,10 +372,11 @@ struct CommandLineOptions {
                 case "echotop", "echo-top": options.plan = .echoTop
                 case "vil": options.plan = .vil
                 case "3d": options.plan = .volume3D
+                case "hodograph": options.plan = .hodograph
                 case let w? where HailProduct(rawValue: w) != nil:
                     options.plan = .hail
                     options.planHail = HailProduct(rawValue: w)
-                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d|poh|mesh")
+                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d|poh|mesh|hodograph")
                 }
             case "--centre", "--center":
                 let parts = value()?.split(separator: ",").compactMap { Double($0) } ?? []
@@ -500,6 +507,15 @@ struct CommandLineOptions {
                 if let v = value() { options.vadPanel = URL(fileURLWithPath: v) } else { options.errors.append("--vad-panel needs a path") }
             case "--qvp-panel":
                 if let v = value() { options.qvpPanel = URL(fileURLWithPath: v) } else { options.errors.append("--qvp-panel needs a path") }
+            case "--probe-panel":
+                if let v = value() { options.probePanel = URL(fileURLWithPath: v) } else { options.errors.append("--probe-panel needs a path") }
+            case "--compare-sweeps":
+                let v = value() ?? ""
+                if let n = Int(v), (-20...20).contains(n), n != 0 {
+                    options.compareSweeps = (n, nil)
+                } else if !v.isEmpty, Int(v) == nil, !v.hasPrefix("-"), v.count <= 20 {
+                    options.compareSweeps = (0, Quantity(v))
+                } else { options.errors.append("--compare-sweeps expects elevation steps (±1…20) or a quantity") }
             // Multi-radar (M6)
             case "--radar":
                 if let v = value() { options.multi.radar = v.lowercased() } else { options.errors.append("--radar expects a radar id") }

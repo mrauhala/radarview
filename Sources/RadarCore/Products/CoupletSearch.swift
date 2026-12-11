@@ -152,26 +152,29 @@ public enum CoupletSearch {
             let x = v[i]
             return x.isNaN ? nil : x
         }
-        var supported = [Bool](repeating: false, count: count)
-        for (k, ray) in boxRays.enumerated() {
-            for bin in lo...hi {
-                let i = k * nb + bin - lo
+        // Neighbour support, tested when first asked (0: not tested, 1: supported, 2: not): only the gates near the
+        // ones that can be endpoints or partners are.
+        var supportState = [UInt8](repeating: 0, count: count)
+        func supported(_ ray: Int, _ bin: Int, _ i: Int) -> Bool {
+            if supportState[i] == 0 {
                 let w = v[i]
-                guard !w.isNaN else { continue }
-                if options.minimumSupportingNeighbours <= 0 {
-                    supported[i] = true
-                    continue
-                }
-                let tolerance = max(5, 0.35 * abs(w))
-                var support = 0
-                for d in -1...1 {
-                    guard let rr = geometry.neighbourRay(ray, d) else { continue }
-                    for db in -1...1 where !(d == 0 && db == 0) {
-                        if let u = value(rr, bin + db), abs(u - w) <= tolerance { support += 1 }
+                if w.isNaN {
+                    supportState[i] = 2
+                } else if options.minimumSupportingNeighbours <= 0 {
+                    supportState[i] = 1
+                } else {
+                    let tolerance = max(5, 0.35 * abs(w))
+                    var support = 0
+                    for d in -1...1 {
+                        guard let rr = geometry.neighbourRay(ray, d) else { continue }
+                        for db in -1...1 where !(d == 0 && db == 0) {
+                            if let u = value(rr, bin + db), abs(u - w) <= tolerance { support += 1 }
+                        }
                     }
+                    supportState[i] = support >= options.minimumSupportingNeighbours ? 1 : 2
                 }
-                supported[i] = support >= options.minimumSupportingNeighbours
             }
+            return supportState[i] == 1
         }
         let gateEcho = GateEchoAccess(volume: volume, sweepIndex: sweepIndex, reader: echo)
         func position(_ ray: Int, _ bin: Int) -> LatLon { site.point(x: x(ray, bin), y: y(ray, bin)) }
@@ -184,30 +187,40 @@ public enum CoupletSearch {
         func noise(_ ray: Int, _ bin: Int, _ i: Int) -> Bool {
             guard let minimum = options.noiseMinimumDBZ else { return false }
             if noiseState[i] == 0 {
-                let e = gateEcho.echo(ray: ray, bin: bin) { position(ray, bin) }
-                noiseState[i] = e.noise(minimumDBZ: minimum) == nil ? 1 : 2
+                noiseState[i] = gateEcho.isNoise(ray: ray, bin: bin, minimumDBZ: minimum) { position(ray, bin) } ? 2 : 1
             }
             return noiseState[i] == 2
         }
         func eligible(_ ray: Int, _ bin: Int) -> Bool {
-            guard let i = index(ray, bin), supported[i] else { return false }
+            guard let i = index(ray, bin), supported(ray, bin, i) else { return false }
             return !noise(ray, bin, i)
         }
 
-        // Local extrema among the eligible gates, listed per ray (bins ascending).
+        // Local extrema among the eligible gates, listed per ray (bins ascending). Only the gates within `outer` of the
+        // centre: an endpoint lies within `region` of it and its partner within `reach` of the endpoint, so no gate
+        // farther can be either (the box is a polar rectangle around the circle, all rays when it holds the radar).
         var maxima = [[Int]](repeating: [], count: geometry.rays)
         var minima = [[Int]](repeating: [], count: geometry.rays)
+        // A gate is a maximum (minimum) when it is eligible and no eligible neighbour is higher (lower). The tests run
+        // cheapest first and only while they can change the answer: a neighbour's eligibility only while it could
+        // still take the gate's flag, the gate's own noise test only when a flag remains.
         for ray in boxRays {
-            for bin in lo...hi where eligible(ray, bin) {
-                let w = v[index(ray, bin)!]
+            for bin in lo...hi where hypot(x(ray, bin) - c.x, y(ray, bin) - c.y) <= outer {
+                let i = index(ray, bin)!
+                guard supported(ray, bin, i) else { continue }
+                let w = v[i]
                 var isMax = true, isMin = true
-                for d in -1...1 {
+                neighbours: for d in -1...1 {
                     guard let rr = geometry.neighbourRay(ray, d) else { continue }
                     for db in -1...1 where !(d == 0 && db == 0) {
-                        guard let u = index(rr, bin + db).map({ v[$0] }), !u.isNaN, u > w || u < w, eligible(rr, bin + db) else { continue }
+                        guard let u = index(rr, bin + db).map({ v[$0] }), !u.isNaN, u > w || u < w else { continue }
+                        if u > w ? !isMax : !isMin { continue }
+                        guard eligible(rr, bin + db) else { continue }
                         if u > w { isMax = false } else { isMin = false }
+                        if !isMax && !isMin { break neighbours }
                     }
                 }
+                guard isMax || isMin, !noise(ray, bin, i) else { continue }
                 if isMax { maxima[ray].append(bin) }
                 if isMin { minima[ray].append(bin) }
             }
@@ -236,50 +249,131 @@ public enum CoupletSearch {
             if abs(azimuthal) >= abs(radial) { return azimuthal > 0 ? 0 : 1 }   // clockwise / anticlockwise
             return radial < 0 ? 2 : 3                                          // convergent / divergent
         }
-        func inLimit(deltaV: Double, separation: Double, slant: Double) -> Bool {
-            if let fixed { return separation <= fixed }
-            return separation <= limit(deltaV: deltaV, beamWidthAcross: 2 * slant * halfWidth)
+        /// The separation limit of a pair of ΔV `deltaV` whose gates' slant ranges average `slant` (the beam width is
+        /// taken there). The one definition: the pairing, the `within` class and `Pair.limit` all use it.
+        func pairLimit(deltaV: Double, slant: Double) -> Double {
+            fixed ?? limit(deltaV: deltaV, beamWidthAcross: 2 * slant * halfWidth)
         }
+        func inLimit(deltaV: Double, separation: Double, slant: Double) -> Bool {
+            separation <= pairLimit(deltaV: deltaV, slant: slant)
+        }
+        // The extrema of each kind flattened by ray (bins ascending), with their values, positions and box indices,
+        // and per block of 8 entries the value nearest a partner's (the minimum of minima, the maximum of maxima): a
+        // block whose nearest value is not ΔV away from the endpoint's holds no partner and is skipped whole.
+        struct Extrema {
+            var start: [Int] = []
+            var bin: [Int] = []
+            var value: [Double] = []
+            var px: [Double] = []
+            var py: [Double] = []
+            var box: [Int] = []
+            var block: [Double] = []
+            /// Per ray and per group of 8 rays, per 16 bins: the value nearest a partner's (±∞: none).
+            var rayCells: [Double] = []
+            var groupCells: [Double] = []
+        }
+        let binBlocks = (geometry.bins + 15) / 16
+        let rayGroups = (geometry.rays + 7) / 8
+        func flatten(_ lists: [[Int]], minimum: Bool) -> Extrema {
+            var e = Extrema()
+            e.start.reserveCapacity(lists.count + 1)
+            for (ray, list) in lists.enumerated() {
+                e.start.append(e.bin.count)
+                for bin in list {
+                    let i = index(ray, bin)!
+                    e.bin.append(bin); e.value.append(v[i]); e.px.append(x(ray, bin)); e.py.append(y(ray, bin)); e.box.append(i)
+                }
+            }
+            e.start.append(e.bin.count)
+            e.block = stride(from: 0, to: e.value.count, by: 8).map { k in
+                let slice = e.value[k..<min(k + 8, e.value.count)]
+                return minimum ? slice.min()! : slice.max()!
+            }
+            let none = minimum ? Double.infinity : -Double.infinity
+            e.rayCells = [Double](repeating: none, count: geometry.rays * binBlocks)
+            e.groupCells = [Double](repeating: none, count: rayGroups * binBlocks)
+            for ray in 0..<geometry.rays {
+                for k in e.start[ray]..<e.start[ray + 1] {
+                    let cell = ray * binBlocks + e.bin[k] >> 4, group = (ray >> 3) * binBlocks + e.bin[k] >> 4
+                    e.rayCells[cell] = minimum ? min(e.rayCells[cell], e.value[k]) : max(e.rayCells[cell], e.value[k])
+                    e.groupCells[group] = minimum ? min(e.groupCells[group], e.value[k]) : max(e.groupCells[group], e.value[k])
+                }
+            }
+            return e
+        }
+        let flatMaxima = flatten(maxima, minimum: false), flatMinima = flatten(minima, minimum: true)
+        let rangeCentre = (0..<geometry.bins).map { geometry.rangeCenter(bin: $0) }
+        let binReach = Int((reach / geometry.rangeStep).rounded(.up)) + 1
+        var best = [Best](repeating: Best(), count: 4 * classes)
+        // Per endpoint (`stamp`): whether a group of 8 rays holds no partner over the endpoint's bins.
+        var groupStamp = [Int](repeating: -1, count: rayGroups), groupEmpty = [Bool](repeating: false, count: rayGroups)
+        var stamp = 0
         for (side, lists) in [(0, maxima), (1, minima)] {
-            let others = side == 0 ? minima : maxima
+            let others = side == 0 ? flatMinima : flatMaxima
             for ray in boxRays {
                 if isCancelled?() == true { return Result() }
                 for bin in lists[ray] {
                     let ex = x(ray, bin), ey = y(ray, bin)
                     guard hypot(ex - c.x, ey - c.y) <= region else { continue }
                     let ve = v[index(ray, bin)!]
-                    var best = [Best](repeating: Best(), count: 4 * classes)
+                    for k in best.indices { best[k] = Best() }
                     let rayReach = min(geometry.rays / 2, Int((reach / max(ground[bin], 100) / rayWidth).rounded(.up)) + 1)
-                    let binReach = Int((reach / geometry.rangeStep).rounded(.up)) + 1
                     let bLo = bin - binReach, bHi = bin + binReach
+                    // A cell (a ray or 8 rays, 16 bins) whose nearest value is not ΔV away from the endpoint's holds no
+                    // partner (ΔV is monotonic in the partner's value); a ray or group whose cells over bLo...bHi all
+                    // fail is skipped.
+                    let cellLo = max(0, bLo) >> 4, cellHi = min(geometry.bins - 1, bHi) >> 4
+                    func noPartner(_ cells: [Double], _ row: Int) -> Bool {
+                        guard cellLo <= cellHi else { return true }
+                        for cell in cellLo...cellHi {
+                            let nearest = cells[row * binBlocks + cell]
+                            if (side == 0 ? ve - nearest : nearest - ve) >= options.minimumDeltaV { return false }
+                        }
+                        return true
+                    }
+                    stamp += 1
                     for d in -rayReach...rayReach {
                         guard let rr = geometry.neighbourRay(ray, d) else { continue }
-                        let list = others[rr]
-                        guard !list.isEmpty else { continue }
+                        let g = rr >> 3
+                        if groupStamp[g] != stamp {
+                            groupStamp[g] = stamp
+                            groupEmpty[g] = noPartner(others.groupCells, g)
+                        }
+                        if groupEmpty[g] || noPartner(others.rayCells, rr) { continue }
+                        let end = others.start[rr + 1]
                         // First bin ≥ bLo.
-                        var a = 0, b = list.count
-                        while a < b { let m = (a + b) / 2; if list[m] < bLo { a = m + 1 } else { b = m } }
+                        var a = others.start[rr], b = end
+                        guard a < b else { continue }
+                        while a < b { let m = (a + b) / 2; if others.bin[m] < bLo { a = m + 1 } else { b = m } }
                         var k = a
-                        while k < list.count, list[k] <= bHi {
-                            let pb = list[k]
+                        while k < end, others.bin[k] <= bHi {
+                            // A whole block too near the endpoint's value: none of it is a partner (ΔV is monotonic).
+                            if k & 7 == 0 {
+                                let nearest = others.block[k >> 3]
+                                if (side == 0 ? ve - nearest : nearest - ve) < options.minimumDeltaV {
+                                    k += 8
+                                    continue
+                                }
+                            }
+                            let j = k
                             k += 1
-                            let vp = v[index(rr, pb)!]
+                            let vp = others.value[j]
                             let deltaV = side == 0 ? ve - vp : vp - ve
                             guard deltaV >= options.minimumDeltaV else { continue }
-                            let px = x(rr, pb), py = y(rr, pb)
+                            let px = others.px[j], py = others.py[j]
                             let separation = hypot(px - ex, py - ey)
                             guard separation <= reach else { continue }
-                            let (ox, oy, ix, iy) = side == 0 ? (ex, ey, px, py) : (px, py, ex, ey)
-                            let s = sense(ox, oy, ix, iy)
-                            let slant = (geometry.rangeCenter(bin: bin) + geometry.rangeCenter(bin: pb)) / 2
+                            let pb = others.bin[j]
+                            let slant = (rangeCentre[bin] + rangeCentre[pb]) / 2
                             let within = inLimit(deltaV: deltaV, separation: separation, slant: slant)
                             guard within || classes == 2 else { continue }
-                            let slot = (within ? 0 : 4) + s
-                            let partner = index(rr, pb)!
+                            let (ox, oy, ix, iy) = side == 0 ? (ex, ey, px, py) : (px, py, ex, ey)
+                            let slot = (within ? 0 : 4) + sense(ox, oy, ix, iy)
+                            let id = rr * geometry.bins + pb
                             let current = best[slot]
                             if deltaV > current.deltaV || (deltaV == current.deltaV && (separation < current.separation
-                                || (separation == current.separation && rr * geometry.bins + pb < current.id))) {
-                                best[slot] = Best(partner: partner, deltaV: deltaV, separation: separation, id: rr * geometry.bins + pb)
+                                || (separation == current.separation && id < current.id))) {
+                                best[slot] = Best(partner: others.box[j], deltaV: deltaV, separation: separation, id: id)
                             }
                         }
                     }
@@ -303,6 +397,8 @@ public enum CoupletSearch {
             var separation: Double
             var mid: (x: Double, y: Double)
             var sense: Int
+            /// The separation limit (`pairLimit`) and whether the pair is within it.
+            var limit: Double
             var within: Bool
             var reflectivity: Double?
         }
@@ -319,7 +415,9 @@ public enum CoupletSearch {
             let ox = x(o.ray, o.bin), oy = y(o.ray, o.bin), ix = x(i.ray, i.bin), iy = y(i.ray, i.bin)
             let deltaV = v[cand.outbound] - v[cand.inbound]
             let separation = hypot(ox - ix, oy - iy)
+            // The mean slant range of the two gate centres (`CoupletCaliper.Measurement.range` is the same).
             let slant = (geometry.rangeCenter(bin: o.bin) + geometry.rangeCenter(bin: i.bin)) / 2
+            let limit = pairLimit(deltaV: deltaV, slant: slant)
             let mid = ((ox + ix) / 2, (oy + iy) / 2)
             var reflectivity: Double?
             if dbzMoment != nil {
@@ -332,7 +430,7 @@ public enum CoupletSearch {
             return Measured(outbound: o, inbound: i, outIndex: cand.outbound, inIndex: cand.inbound, outID: gateID(cand.outbound),
                             inID: gateID(cand.inbound), deltaV: deltaV,
                             separation: separation, mid: mid, sense: sense(ox, oy, ix, iy),
-                            within: inLimit(deltaV: deltaV, separation: separation, slant: slant), reflectivity: reflectivity)
+                            limit: limit, within: separation <= limit, reflectivity: reflectivity)
         }
         // Strongest first; ties: the narrower, then by gate.
         measured.sort {
@@ -389,7 +487,7 @@ public enum CoupletSearch {
             for d in -rayReach...rayReach {
                 guard let rr = geometry.neighbourRay(gate.ray, d) else { continue }
                 for bin in (gate.bin - binReach)...(gate.bin + binReach) {
-                    guard let i = index(rr, bin), supported[i] else { continue }
+                    guard let i = index(rr, bin), supported(rr, bin, i) else { continue }
                     let w = v[i]
                     guard outbound ? w > max(velocity, best?.v ?? -.infinity) : w < min(velocity, best?.v ?? .infinity) else { continue }
                     guard hypot(x(rr, bin) - gx, y(rr, bin) - gy) <= Options.noiseBeside, noise(rr, bin, i) else { continue }
@@ -421,10 +519,8 @@ public enum CoupletSearch {
                 measurement.outboundNoise = noiseBeside(m.outbound, beyond: out.velocity, outbound: true)
                 measurement.inboundNoise = noiseBeside(m.inbound, beyond: inb.velocity, outbound: false)
             }
-            let slant = measurement.range
-            let limit = fixed ?? limit(deltaV: m.deltaV, beamWidthAcross: 2 * slant * halfWidth)
             let pair = Pair(measurement: measurement, midpoint: site.point(x: m.mid.x, y: m.mid.y), reflectivity: m.reflectivity,
-                            limit: limit, broad: !m.within, inside: fromCentre <= radius)
+                            limit: m.limit, broad: !m.within, inside: fromCentre <= radius)
             if m.within { result.pairs.append(pair) } else { broad.append(pair) }
         }
         result.pairs += broad
@@ -452,6 +548,23 @@ struct GateEchoAccess {
         let r = reader ?? CoupletCaliper.GateEchoReader(volume: volume, sweepIndex: s, sameElevation: 0.1)
         self.reader = r
         direct = r.others.isEmpty || ((dbz != nil || th != nil) && rhohv != nil && sqi != nil)
+    }
+
+    /// `echo(ray:bin:position:).isNoise(minimumDBZ:)`, reading only what the test needs.
+    func isNoise(ray: Int, bin: Int, minimumDBZ: Double, position: () -> LatLon) -> Bool {
+        guard direct else { return reader.isNoise(ray: ray, bin: bin, minimumDBZ: minimumDBZ, position: position) }
+        func read(_ moments: [Moment?], noEcho: Double?) -> Double? {
+            let present = moments.compactMap { $0 }
+            guard !present.isEmpty else { return nil }
+            for m in present where ray < m.plane.rays && bin < m.plane.bins {
+                let code = m.plane[ray, bin]
+                if let value = m.encoding.value(code) { return value }
+                if code == MomentEncoding.undetectCode { return noEcho }
+            }
+            return nil
+        }
+        return CoupletCaliper.GateEcho.isNoise(minimumDBZ: minimumDBZ, dbz: { read([dbz, th], noEcho: -.infinity) },
+                                               rhohv: { read([rhohv], noEcho: nil) }, sqi: { read([sqi], noEcho: nil) })
     }
 
     func echo(ray: Int, bin: Int, position: () -> LatLon) -> CoupletCaliper.GateEcho {

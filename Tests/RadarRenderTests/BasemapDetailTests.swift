@@ -139,7 +139,7 @@ private struct GridSource: BasemapDetailSource {
     }
 
     /// Requests load in the background, the view's own tiles first, and report each load.
-    @Test func backgroundLoadsArriveAndCallBack() async throws {
+    @Test(.timeLimit(.minutes(2))) func backgroundLoadsArriveAndCallBack() async throws {
         let context = try #require(PPIRenderTests.context)
         let source = GridSource()
         let loaded = Mutex(0)
@@ -150,19 +150,19 @@ private struct GridSource: BasemapDetailSource {
         cache.request(ring, inView: false)
         cache.request(view, inView: true)
         // The frame path never waits: right after the request nothing (or little) is resident.
-        for _ in 0..<200 where !cache.resident(ring).complete { try await Task.sleep(for: .milliseconds(10)) }
+        await until { cache.resident(ring).complete }
         #expect(cache.resident(ring).complete)
         #expect(loaded.withLock { $0 } == ring.count)
-        // A repeated request of resident tiles loads nothing.
+        // A repeated request of resident tiles queues nothing, so nothing more can load (no wait needed to see it).
         cache.request(ring, inView: true)
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(cache.pendingCount == 0 && !cache.isWorking)
         #expect(cache.loadCount == ring.count)
         #expect(source.reads.value.withLock { $0 } == ring.count)
     }
 
     /// A plan view: no level from afar; coarse until the first level's tiles are in; on a level change the previous
     /// level stays until every tile of the new one in view is resident; panning at a level pops tiles in.
-    @Test func levelHandOverWaitsForTiles() async throws {
+    @Test(.timeLimit(.minutes(2))) func levelHandOverWaitsForTiles() async throws {
         let context = try #require(PPIRenderTests.context)
         let renderer = try Renderer(context: context, uiScale: 1)
         let line = (0..<4).map { SIMD2<Float>(25 + Float($0) * 0.1, 60) }
@@ -174,11 +174,10 @@ private struct GridSource: BasemapDetailSource {
             Viewport(rect: CGRect(x: 0, y: 0, width: 800, height: 600),
                      camera: Camera(centre: GeoPoint(latitude: 60, longitude: lon), metresPerPixel: widthKm * 1000 / 800))
         }
+        /// Until the queued tiles are in: `detailTiles` queues them (and marks the worker busy) before it returns.
         func waitForLoads() async throws {
-            for _ in 0..<200 {
-                try await Task.sleep(for: .milliseconds(10))
-                if cache.loadCount > 0, !cache.isWorking { return }
-            }
+            await until { !cache.isWorking }
+            #expect(!cache.isWorking && cache.pendingCount == 0)
         }
         cache.beginFrame()
         #expect(renderer.detailTiles(viewport(widthKm: 1000), index: 0) == nil)

@@ -169,7 +169,8 @@ struct StationPlannerTests {
         return (time, site)
     }
 
-    @Test func nothingIsFetchedUntilTheOverlayIsOn() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func nothingIsFetchedUntilTheOverlayIsOn() async throws {
         guard let model = try await model() else { return }
         let source = FakeSource()
         model.stations.source = source
@@ -196,7 +197,8 @@ struct StationPlannerTests {
         #expect(model.stationLayer(0) == nil)
     }
 
-    @Test func outsideCoverageSaysSo() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func outsideCoverageSaysSo() async throws {
         guard let model = try await model() else { return }
         let source = FakeSource(covered: false)
         model.stations.source = source
@@ -208,7 +210,8 @@ struct StationPlannerTests {
         #expect(model.stationCredits.isEmpty)
     }
 
-    @Test func installedObservationsArePlottedMatchedAndThinned() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func installedObservationsArePlottedMatchedAndThinned() async throws {
         guard let model = try await model() else { return }
         let (_, site) = try install(model)
         let layer = try #require(model.stationLayer(0))
@@ -237,7 +240,8 @@ struct StationPlannerTests {
         #expect(!model.overlayCredits.contains("Observations: fake (test)"))
     }
 
-    @Test func cursorReadsTheStationUnderIt() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func cursorReadsTheStationUnderIt() async throws {
         guard let model = try await model() else { return }
         let (_, site) = try install(model)
         let a = GeoPoint(latitude: site.latitude + 0.1, longitude: site.longitude)
@@ -279,7 +283,8 @@ struct StationPlannerTests {
         #expect(MCPCommandTable.entries.contains { $0.name == "toggle_stations" })
     }
 
-    @Test func stationsInTheViewDocumentAndTheCaption() async throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func stationsInTheViewDocumentAndTheCaption() async throws {
         let url = LightningOverlayModelTests.fixture
         guard FileManager.default.fileExists(atPath: url.path), let (box, model) = try MCPFollowUpTests.makeBox() else { return }
         let context = model.context

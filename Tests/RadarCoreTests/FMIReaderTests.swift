@@ -131,13 +131,13 @@ struct FMIReaderTests {
         #expect(volume.nominalTime == full.nominalTime)
     }
 
-    @Test func spotCheckWithH5dump() throws {
+    @Test(.enabled(if: H5dump.available, H5dump.missing)) func spotCheckWithH5dump() throws {
         let volume = try ODIMReader.read(url: Self.vihti, quantities: [.dbzh, .zdr])
         for (sweepIndex, quantity, start) in [(0, Quantity.dbzh, (100, 0)), (6, .dbzh, (200, 300)), (2, .zdr, (10, 20))] {
             let sweep = volume.sweeps[sweepIndex]
             let moment = try #require(sweep.moments[quantity])
             let path = try referencePath(url: Self.vihti, sweep: sweep, moment: moment) + "/data"
-            guard let raw = try h5dumpSubset(url: Self.vihti, dataset: path, start: start, count: (3, 40)) else { return }
+            let raw = try #require(try h5dumpSubset(url: Self.vihti, dataset: path, start: start, count: (3, 40)))
             #expect(raw.count == 120)
             for (k, value) in raw.enumerated() {
                 let code = moment.plane[start.0 + k / 40, start.1 + k % 40]

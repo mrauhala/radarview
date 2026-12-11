@@ -64,8 +64,10 @@ crosses the area of interest of chapter 11's case (d) at about 20–25 km.*
 - **View ▸ Lightning ▸ Colour by Age** colours strokes from dark red (oldest in the window) to white (newest);
   without it every stroke is white;
 - a legend in the lower right counts the strokes: `Lightning ±2.5 min: 11 × ground, 90 + cloud`. Where the colour bar
-  reaches the corner the legend sits left of it, wrapped onto more lines in a narrow view; with too little room
-  (less than 90 points) it is left out.
+  reaches the corner the legend sits left of it. On a small map (narrower than 560 points, such as a 2 × 2 layout in
+  a window under about 1150 points wide), or when the full legend would not fit on one line, it is shortened to
+  `Lightning ±2.5 min: 11 ×, 90 +` and then to `Lightning ±2.5 min`. A legend never covers more than 6 % of its
+  map; when even the shortest form would, it is left out, and the status bar still gives it.
 
 ![Lightning over reflectivity](img/08-lightning.png)
 
@@ -112,7 +114,9 @@ kept before the others, so the same ones stay as you pan and, mostly, as you ste
 gives the tolerance, how many stations are in the view and the units of what is drawn:
 `Stations ±10 min: 26 in view (thinned)` and `barb m/s (full 5) · G gust m/s · T Td °C`, with `precip mm/h` and
 `grey: obs − volume time` added only when a plot shows them (and a unit left out when no plot shows it). It sits
-above the lightning legend and, like it, keeps clear of the colour bar.
+above the lightning legend and, like it, keeps clear of the colour bar. On small maps it is shortened like the
+lightning legend: first to `Stations ±10 min: 26 (thinned)` over `barb G m/s · T Td °C`, then without the units
+line, then without the count (`Stations ±10 min`).
 
 Point at a station (within about 14 points) to read it in the cursor readout: its name and FMI station number, the
 observation time and how far it is from the view's time, the wind in m/s (and kt) with its direction, the gust,
@@ -129,8 +133,10 @@ The data are FMI's open observations: 10-minute values from its automatic weathe
 every minute.
 
 - the network covers Finland; elsewhere nothing is drawn and the view says "No station observations here";
-- nothing is downloaded until you turn the overlay on; then one request covers the loaded volumes' area and time
-  span, and downloads are cached under `~/Library/Caches/RadarView/obs/fmi/`;
+- nothing is downloaded until you turn the overlay on; then one request covers the loaded volumes' area, from an
+  hour before the first loaded volume to half an hour after the last (for the wind-shift fronts below), and
+  downloads are cached under `~/Library/Caches/RadarView/obs/fmi/`. FMI is asked in whole 6-hour blocks (00, 06,
+  12 and 18 UTC), so the extra hour usually costs no download;
 - the credit line names the observations while the overlay is on.
 
 From the command line, `--stations [minutes]` draws them in `--render-png` images (chapter 12). Claude turns them
@@ -160,7 +166,11 @@ and station plots give way to the label, and it keeps clear of the legends.
 - The line is as long as the group of stations it was fitted to, plus 10 km at each end. It is shown from 30 min
   before the first passage to 30 min after the last.
 - The front is fitted once per download, over the whole span fetched. A passage needs observations from 30 min
-  before it to 20 min after it, so load volumes from at least an hour before the time you are interested in.
+  before it to 20 min after it; the download reaches an hour before the first loaded volume and half an hour after
+  the last, so the passages within about half an hour of even a single loaded volume are found. A front needs three
+  or more of them that agree, though, and a slow one passes few stations in that time: with only the 14:00 volume of
+  Figure 8.4 loaded, Malmi (13:30), Kumpula and Tapiola (14:00) pass but make no front. Load a longer span (here
+  about 12:30–15:30) to see it.
 
 ![A wind-shift front over Helsinki](img/08-wind-shift.png)
 

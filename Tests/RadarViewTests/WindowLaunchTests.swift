@@ -194,8 +194,9 @@ struct ProvisionalSectionTests {
         model.sectionViewports.map { model.sectionParameters($0) }
     }
 
-    @Test func sectionFollowsTheShownVolumeWhateverFinishedFirst() throws {
-        guard let context = try? RenderContext(), FileManager.default.fileExists(atPath: Self.late.path) else { return }
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5", "fmi-convective/202106221410_fiuta_PVOL.h5"))
+    func sectionFollowsTheShownVolumeWhateverFinishedFirst() throws {
+        let context = try RenderContext()
         let early = try Self.loaded(Self.early, context: context)
         let late = try Self.loaded(Self.late, context: context)
         func model() -> ViewerModel {
@@ -231,7 +232,7 @@ struct ProvisionalSectionTests {
         let moved = model()
         moved.add(early, select: false)
         let i = moved.sectionViewports[0]
-        guard let p = moved.sectionParameters(i) else { return }
+        let p = try #require(moved.sectionParameters(i))
         let own = p.with(start: GeoPoint(latitude: 64.6, longitude: 26.0), end: GeoPoint(latitude: 64.9, longitude: 27.5))
         moved.viewports[i].content = .verticalSection(own)
         moved.add(late, select: true)

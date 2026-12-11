@@ -1,7 +1,7 @@
 # 3. Views and layouts
 
 A RadarView window holds up to four *viewports*. Each viewport shows one view of the data: a PPI, a vertical
-section, a CAPPI, a MAX, an echo top or VIL map, or 3D. The viewports share one 4D cursor (latitude, longitude,
+section, a CAPPI, a MAX, an echo top or VIL map, 3D, or a hodograph of the wind profile. The viewports share one 4D cursor (latitude, longitude,
 height, time), so a point you pick in one view is marked in all the others.
 
 ## Viewports and focus
@@ -10,7 +10,7 @@ height, time), so a point you pick in one view is marked in all the others.
 - Keys act on the focused viewport: a quantity key changes its quantity, **↑**/**↓** its elevation.
 - In multi-view layouts each title starts with a letter, A to D, so captions and the probe can refer to them.
 - **View ▸ Viewport Content** sets what the focused viewport shows: PPI, Vertical section, CAPPI, MAX, Echo
-  top, VIL or 3D.
+  top, VIL, 3D, Hail map or Hodograph.
 - **View ▸ Layout** sets the grid shape: Single, 1 × 2 (side by side), 2 × 1 (stacked), 2 × 2, 1 + 3.
 
 ## Layouts
@@ -150,12 +150,69 @@ rays, columns: bins · 2nd line: VCONF %, < 50 dimmed`. The centre gate (265.2°
 map under the cursor is dimmed the same way. The rows are about 0.5° apart (super-resolution), the columns
 250 m.*
 
+## Comparing two sweeps
+
+**View ▸ Compare Sweeps** puts the focused PPI beside a copy of itself one elevation higher (1 × 2), with pan,
+zoom and time linked and the elevation link off, so **↑**/**↓** moves only the viewport under the pointer. Both
+get one colour range, the wider of their two, unless you have set one (**⌥W**); the adaptive velocity range
+otherwise follows each sweep's Nyquist interval and the same colour would mean different speeds. To compare two
+moments of the same sweep instead, focus B and press a quantity key. Nothing new is linked: it is the 1 × 2
+layout with **View ▸ Link** set as described above, and you can build the same by hand.
+
+The probe reads both at the shared cursor and adds their difference: "B − A +8.5 m/s · VRADDH 0.9° − 0.5° ·
+beam centres 0.83 and 0.65 km ASL · scanned 20:09:00Z and 20:08:28Z". It is given only between values in the same unit (not for hydrometeor
+classes or fold numbers), and it names what differs besides the elevation: the beam heights, the sweeps' times
+when they are 30 s or more apart, and the radars when they are not the same. A difference of radial velocity
+between two elevations is the change along the beam's height *and* range; at the 0.6 km and 0.8 km of
+Figure 3.7 it is a different part of the same circulation, not shear computed for you.
+
+![Two sweeps compared](img/03-compare-sweeps.png)
+
+*Figure 3.7. KTLX 20 May 2013, the 20:08 UTC volume: dealiased velocity at 0.5° (A) and 0.9° (B, scanned 32 s
+later), one colour range ±40 m/s, the cursor pinned on the couplet west of Moore, 26 km from the
+radar.*
+
+![Probe with the difference](img/03-compare-probe.png)
+
+*Figure 3.8. The probe at that cursor, as `--probe-panel` writes it: A reads −4.0 m/s, B 4.5 m/s, and the
+difference line names both elevations, both beam heights and both scan times.*
+
+## Hodograph
+
+**View ▸ Viewport Content ▸ Hodograph** turns a viewport into a hodograph of the volume it shows: the VAD wind
+profile (chapter 6) coloured by height above the radar, with a dot at each level and numbered dots at 1, 3, 6 and
+9 km. With an environment loaded (⌥⇧E, chapter 6) the model's profile at the volume's time is drawn beside it,
+dashed, on the same speed scale. Both mark the storm motion in use (×, the one SRV uses) and their own Bunkers
+right and left movers (R, L); the rings reach out to the fastest wind or marker, so every marker is on the chart,
+and labels are placed where they cover the least of the trace and the other marks. Under each profile:
+
+- bulk shear 0–1, 0–3 and 0–6 km, from the lowest wind; when the VAD starts above the ground the layer says so
+  ("0.1–3 km"), when it starts above 0.5 km there is none, and a layer the profile does not reach says "not
+  reached";
+- storm-relative helicity 0–1 and 0–3 km relative to the × (or, with no storm motion, to the profile's own R);
+- the Bunkers movers: of the VAD only when it covers 0–6 km, of the model as its diagnostics give them
+  (effective layer when the parcel allows, else 0–6 km).
+
+The VAD's heights are above the radar and the model's above the model ground, and the VAD is one volume's fit
+over 40 km around the radar while the model value describes a grid cell: when the two disagree, neither is the
+storm's inflow. The hodograph follows the time steps of its viewport and is not a map: pan and zoom do nothing
+in it. In `--render-png` it is `--plan hodograph`; for Claude it is the content `hodograph`.
+
+![Hodograph viewport](img/03-hodograph.png)
+
+*Figure 3.9. KTLX 20:08 UTC with `--environment`: the 0.5° reflectivity (A) and the hodograph (B), the radar's VAD
+(57 levels to 11.5 km) beside ERA5 at the radar. The × is the VAD mean wind over 0.1–5.9 km, from 218° at 19.7
+m/s, which is what SRV used here. SRH relative to it is small (36 and 44 m²/s²) because the × lies on the VAD's
+hodograph itself, near 2–3 km: a mean wind is not the motion of a right-moving supercell (R).*
+
 ## Probe, status bar and timeline
 
-There are no screenshots of these: they are window panels that the offscreen renderer does not draw.
+There are no screenshots of the panels themselves: they are window panels that the offscreen renderer does not
+draw. `--probe-panel` writes the probe's text as an image (Figure 3.8).
 
 - **Probe panel.** It reads the 4D cursor. With several viewports it first gives one line per viewport (its
-  quantity and value at the cursor), then every quantity at the gate of one PPI, and the gate's geometry:
+  quantity and value at the cursor) and the differences between PPIs in the same unit (above), then every
+  quantity at the gate of one PPI, and the gate's geometry:
   azimuth and ray, ground and slant range, bin, and the beam-centre height with the half-power bottom and top,
   in km above sea level. "Outside the sweep's coverage" and "No ray at this azimuth (gap)" say why there is no
   value. A pinned cursor reads "Pinned cursor · Esc releases".

@@ -295,6 +295,8 @@ extension ViewerModel {
         lines.append("Dealiasing \(Presentation.utcDateTime(volume.nominalTime)) · input \(a.dealiasInput?.name ?? "—") · \(chain)")
         if let source = a.dealiasFirstGuess, let mode = a.dealiasFirstGuessMode {
             lines.append("  first guess: model wind of " + source + " projected on the beams (" + mode.title + ")")
+        } else if a.dealiasFirstGuessStamp != nil {
+            lines.append("  first guess: none (" + (a.dealiasInput == nil ? "no radial velocity to dealias" : "the model wind has no levels") + ")")
         } else if analysis.settings.dealiasFirstGuess != .off {
             lines.append("  first guess: none (no environment wind for this volume; ⌥⇧E fetches one)")
         }

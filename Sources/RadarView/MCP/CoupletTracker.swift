@@ -13,8 +13,11 @@ import RadarMCP
 ///   most `maximumGate`) of where the track is expected: moved by the storm motion when one is known, or by the track's
 ///   own motion fitted to its positions (stationary before it has two volumes), whichever is nearer. Either alone fails:
 ///   Moore's default storm motion (the VAD mean, from 220° at 19.6 m/s) is 13 m/s off the tornado's own motion (towards
-///   72° at 8.6 m/s), 3.4 km per 4.3-minute volume; a vortex moving 15 m/s goes 4.5 km in 5 minutes, beyond the gate,
-///   and links only with the storm motion known. Consecutive volumes link before a gap; one missing volume is bridged.
+///   72° at 8.6 m/s), 3.4 km per 4.3-minute volume; a vortex moving 15 m/s goes 4.5 km in 5 minutes, beyond the gate:
+///   without a storm motion (a VAD too shallow to give the default one) the VAD mean wind is tried for a track's first
+///   link before giving up. Not later: tried for every link, it carried an anticyclonic track at Utö (18 Jul 2017, no
+///   storm motion) from 10:05 to 10:15 at 13 m/s, off its own 4 m/s, and rated it moderate.
+///   Consecutive volumes link before a gap; one missing volume is bridged.
 /// - **Same sense only**, and couplets that share an extreme with an opposite-sense pair and are capped as likely one jet
 ///   (`MCPToolbox.jetNotes`), and broad shear, never link: they join the feature of their volume they lie by, or stand
 ///   alone. A jet seen as rotation both ways, volume after volume (Utö, 18 Jul 2017 10:00–10:15), thus makes no track.
@@ -54,6 +57,9 @@ nonisolated enum CoupletTracker {
         /// Mean of the linking members' midpoints (of all members when none links), m east and north of the radar.
         var x = 0.0, y = 0.0
         var links = true
+        /// Linked to the track's previous feature by the VAD mean wind (a first link: no storm motion known, a stationary
+        /// vortex not within the gate).
+        var byMeanWind = false
     }
 
     struct Track: Sendable {
@@ -68,9 +74,13 @@ nonisolated enum CoupletTracker {
     }
 
     /// Tracks of `members` over `times` (the window's volumes in time order; a member's volume is the index whose key
-    /// matches its couplet's). `motion`: each volume's storm motion (nil: none known). Tracks in order of their first
-    /// volume, then of their first feature.
-    static func tracks(_ members: [Member], keys: [String], times: [Date], site: LatLon, motion: [WindVector?]) -> [Track] {
+    /// matches its couplet's). `motion`: each volume's storm motion (nil: none known). `meanWind`: each volume's VAD
+    /// mean wind, tried only for a track's first link (before it has a motion of its own), where no storm motion is
+    /// known and the stationary prediction is not within the gate (the VAD mean is the default storm motion only when
+    /// its levels reach 4 km; a shallower one still says how a vortex may move faster than the gate allows). Tracks in
+    /// order of their first volume, then of their first feature.
+    static func tracks(_ members: [Member], keys: [String], times: [Date], site: LatLon, motion: [WindVector?],
+                       meanWind: [WindVector?]? = nil) -> [Track] {
         let volumeOf = Dictionary(keys.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let xy = members.map { site.planeCoordinates(of: $0.couplet.midpoint) }
         // Strongest first; ties by sweep and gates, so the order does not depend on the input's.
@@ -107,7 +117,7 @@ nonisolated enum CoupletTracker {
         }
         var tracks: [Track] = []
         for v in keys.indices {
-            var candidates: [(gap: Bool, distance: Double, track: Int, feature: Int)] = []
+            var candidates: [(gap: Bool, distance: Double, track: Int, feature: Int, byMeanWind: Bool)] = []
             for (k, f) in features[v].enumerated() where f.links {
                 let sense = members[f.members[0]].couplet.measurement.sense
                 for (t, track) in tracks.enumerated() {
@@ -115,20 +125,31 @@ nonisolated enum CoupletTracker {
                     let dt = times[v].timeIntervalSince(times[last.volume])
                     guard dt > 0 else { continue }
                     var predictions: [(x: Double, y: Double)] = []
-                    if let m = motion[v] ?? motion[last.volume] { predictions.append((last.x + m.u * dt, last.y + m.v * dt)) }
-                    if let own = fit(track.features, times: times) {
+                    let storm = motion[v] ?? motion[last.volume]
+                    if let m = storm { predictions.append((last.x + m.u * dt, last.y + m.v * dt)) }
+                    let own = fit(track.features, times: times)
+                    if let own {
                         predictions.append((last.x + own.velocity.u * dt, last.y + own.velocity.v * dt))
                     } else {
                         predictions.append((last.x, last.y))
                     }
-                    let d = predictions.map { hypot(f.x - $0.x, f.y - $0.y) }.min() ?? .infinity
-                    if d <= gate(dt) { candidates.append((last.volume < v - 1, d, t, k)) }
+                    var d = predictions.map { hypot(f.x - $0.x, f.y - $0.y) }.min() ?? .infinity
+                    var byMeanWind = false
+                    // A first link (no motion of the track's own yet), no storm motion and nothing within the gate: the
+                    // VAD mean wind before giving up. Once the track has its own motion, a jump off it is not rescued.
+                    if d > gate(dt), storm == nil, own == nil, let m = meanWind?[v] ?? meanWind?[last.volume] {
+                        d = hypot(f.x - (last.x + m.u * dt), f.y - (last.y + m.v * dt))
+                        byMeanWind = true
+                    }
+                    if d <= gate(dt) { candidates.append((last.volume < v - 1, d, t, k, byMeanWind)) }
                 }
             }
             candidates.sort { ($0.gap ? 1 : 0, $0.distance, $0.track, $0.feature) < ($1.gap ? 1 : 0, $1.distance, $1.track, $1.feature) }
             var takenTracks = Set<Int>(), takenFeatures = Set<Int>()
             for c in candidates where !takenTracks.contains(c.track) && !takenFeatures.contains(c.feature) {
-                tracks[c.track].features.append(features[v][c.feature])
+                var linked = features[v][c.feature]
+                linked.byMeanWind = c.byMeanWind
+                tracks[c.track].features.append(linked)
                 takenTracks.insert(c.track)
                 takenFeatures.insert(c.feature)
             }
@@ -141,6 +162,30 @@ nonisolated enum CoupletTracker {
 
     /// The farthest a feature may lie from where a track is expected after `dt` seconds (m).
     static func gate(_ dt: Double) -> Double { min(maximumGate, max(1500, 10 * dt)) }
+
+    /// What set_view_state's settings.calipers takes to measure `couplet` again: its volume, sweep, the two gate
+    /// centres (each snaps back to its gate: 1 m of rounding against gates of 125 m or more) and the velocity measured.
+    static func caliper(_ couplet: MCPCouplet) -> JSONValue {
+        let m = couplet.measurement
+        return ["volume": .string(couplet.key), "sweep": .int(m.sweepIndex),
+                "from": [.rounded(m.outbound.position.latitude, 5), .rounded(m.outbound.position.longitude, 5)],
+                "to": [.rounded(m.inbound.position.latitude, 5), .rounded(m.inbound.position.longitude, 5)],
+                "quantity": .string(m.velocityQuantity.name)]
+    }
+
+    /// A view document for set_view_state that shows `couplet` measured (a track's strongest supported member): its
+    /// volume's time, viewport A a PPI of its sweep and velocity centred on it 10 km out (of `radar`, given in a
+    /// multi-radar session), and its `caliper` as settings.calipers (which replaces the calipers set before). The
+    /// caliper alone is drawn only where a viewport shows that volume, sweep and a velocity.
+    static func show(_ couplet: MCPCouplet, radar: String? = nil) -> JSONValue {
+        let m = couplet.measurement
+        var viewport: [String: JSONValue] = [
+            "index": .int(0), "content": "ppi", "quantity": .string(m.velocityQuantity.name), "sweep": .int(m.sweepIndex),
+            "camera": ["lat": .rounded(couplet.midpoint.latitude, 5), "lon": .rounded(couplet.midpoint.longitude, 5), "range_km": .number(10)],
+        ]
+        if let radar { viewport["radar"] = .string(radar) }
+        return ["time": .string(ISOTime.string(couplet.time)), "viewports": [.object(viewport)], "settings": ["calipers": [caliper(couplet)]]]
+    }
 
     /// How far apart (m) two couplets of one volume on different sweeps may lie and be one feature.
     static func vertical(_ a: CoupletCaliper.Measurement, _ b: CoupletCaliper.Measurement) -> Double {
@@ -205,7 +250,10 @@ extension MCPToolbox {
                        settings: (minimumVrot: Double, minimumDBZ: Double, minimumReliability: Int, rankBy: String, maxResults: Int),
                        preset: (CoupletPreset, Double)?) -> ToolResult {
         let words = ["low", "moderate", "higher"]
-        let all = CoupletTracker.tracks(members, keys: keys, times: times, site: site, motion: keys.map { motions[$0]?.vector })
+        // The VAD mean wind of volumes without a storm motion (too shallow to be the default one, `VADMeanWind`).
+        let meanWinds = keys.map { motions[$0] == nil ? model.analysis.analysis($0)?.meanWind?.wind : nil }
+        let all = CoupletTracker.tracks(members, keys: keys, times: times, site: site, motion: keys.map { motions[$0]?.vector },
+                                        meanWind: meanWinds)
         let listed = all.filter { $0.features.contains { $0.members.contains { members[$0].inside } } }
         let rated = listed.map { (track: $0, reliability: CoupletTracker.reliability($0, members: members, times: times)) }
         func strongest(_ t: CoupletTracker.Track, supported: Bool = false) -> CoupletTracker.Member? {
@@ -306,10 +354,7 @@ extension MCPToolbox {
             ]
             if let m = strongest(t) { o["strongest"] = memberJSON(m) }
             if let m = strongest(t, supported: true) ?? strongest(t) {
-                // What set_view_state's settings.calipers takes: the window then shows this couplet (the strongest supported one).
-                o["caliper"] = ["volume": .string(m.couplet.key), "sweep": .int(m.couplet.measurement.sweepIndex),
-                                "from": [.rounded(m.couplet.measurement.outbound.position.latitude, 5), .rounded(m.couplet.measurement.outbound.position.longitude, 5)],
-                                "to": [.rounded(m.couplet.measurement.inbound.position.latitude, 5), .rounded(m.couplet.measurement.inbound.position.longitude, 5)]]
+                o["show"] = CoupletTracker.show(m.couplet, radar: model.isMultiRadar ? radar : nil)
             }
             o["max_half_delta_v_supported_ms"] = .rounded(strongest(t, supported: true)?.couplet.measurement.rotationalVelocity, 1)
             if let fit = CoupletTracker.fit(t.features, times: times) {
@@ -324,6 +369,8 @@ extension MCPToolbox {
                 if case .object(var x) = m { x["source"] = .string(storm.title); m = .object(x) }
                 o["storm_motion"] = m
             }
+            let byMeanWind = t.features.count(where: \.byMeanWind)
+            if byMeanWind > 0 { o["links_by_vad_mean_wind"] = .int(byMeanWind) }
             tracksJSON.append(.object(o))
             lines.append(text(n + 1, rated[i]))
         }
@@ -335,12 +382,21 @@ extension MCPToolbox {
         if order.count > settings.maxResults { summary += " The best \(settings.maxResults) are listed (max_results)." }
         summary += lines.isEmpty ? "" : " " + lines.joined(separator: " ")
         if droppedWeak > 0 { summary += " \(droppedWeak) weaker-echo candidate(s) dropped (min_dbz)." }
+        let unmoved = keys.count { motions[$0] == nil }
+        if unmoved > 0 {
+            let withMean = meanWinds.count { $0 != nil }
+            let links = all.reduce(0) { $0 + $1.features.count(where: \.byMeanWind) }
+            summary += " No storm motion for \(unmoved) of \(keys.count) volume(s)"
+                + (withMean == 0 ? " and no VAD mean wind: first links only within the gate of a stationary vortex."
+                   : "; the VAD mean wind of \(withMean) was tried for first links (\(links) made by it).")
+        }
         if let (p, _) = preset { summary += " Preset \(p.rawValue): " + p.summary + "." }
         let method = "Couplets of one sense (sense; default rotation, each sense apart) linked over the window's volumes, from the circle and "
             + "12 km around it. Within a volume, couplets on different sweeps are one feature when their midpoints lie within r1 + r2 + 1 km "
             + "+ half their height difference (r: half the separation, at most 1.5 km), one per sweep, strongest first. A feature continues "
             + "a track when it lies within 10 m/s × Δt (1.5–6 km; 3 km at 5 min) of where the track is expected: moved by the storm motion "
-            + "(when known) or by the track's own fitted motion (stationary before two volumes), the nearer; consecutive volumes first; "
+            + "(when known) or by the track's own fitted motion (stationary before two volumes), the nearer (with no storm motion and "
+            + "the first link not within the gate, by the volume's VAD mean wind: links_by_vad_mean_wind); consecutive volumes first; "
             + "one missing volume is bridged. Couplets capped as likely one jet (an extreme shared with an opposite-sense pair) and broad "
             + "shear never link: they join a feature of their volume or stand alone. path: per volume, the mean position of the linking "
             + "couplets, with max_supported_ms among the supported ones. motion: a least-squares fit of the path (rms_km: scatter about it); storm_motion: the analysis' motion. "
@@ -349,7 +405,7 @@ extension MCPToolbox {
             + "volumes and two thirds of the track's, on 2 or more sweeps in 2 or more volumes, and a path within 1.5 km RMS of a "
             + "straight line; moderate otherwise. Tracks with a couplet in the circle are listed, by rank_by (reliability: then "
             + "volumes, then max ΔV/2). Member reliability as in group_by time; members: id time/sweep, which find_couplets with that "
-            + "start, end and sweep near the member gives in full. caliper: for set_view_state settings.calipers (shows the strongest supported member)."
+            + "start, end and sweep near the member gives in full. show: a set_view_state document that shows the strongest supported member with its caliper."
         var result: [String: JSONValue] = [
             "radar": .string(radar), "centre": centre.json, "radius_km": .rounded(radius / 1000, 0), "group_by": "track",
             "sense": .string(sense), "volumes_searched": .int(keys.count), "min_vrot_ms": .number(settings.minimumVrot),

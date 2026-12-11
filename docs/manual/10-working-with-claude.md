@@ -113,19 +113,21 @@ Things to know:
   for mesocyclone shear (ΔV/separation ≥ 2.5 m/s per km), or `max_separation_km`; wider pairs are broad shear,
   listed with `broad_shear`. Any search circle that covers a couplet returns the same numbers. Two pairs of
   opposite sense on one extreme gate are flagged as one jet, not rotation, and rated moderate at most, unless one
-  is clearly stronger: 1.5 times the Vrot, or twice the support of the other sense, and corroborated.
+  is clearly stronger: 1.5 times the Vrot, or twice the support of the other sense, and corroborated. The strongest
+  couplet of moderate or higher reliability is never such a pair while an unflagged one qualifies.
 - **Waterspouts and landspouts.** `find_couplets` with `preset: "waterspout"` searches 10 km around the point on
   the sweeps up to 3° except the 125 m dual-PRF ones (their unfolding errors are as large as the Vrot sought) for
   Vrot of 3 m/s or more in echo down to 5 dBZ (the noise test still applies), pairs at most 2.5 km apart; weak
-  echo then caps a couplet at moderate rather than low. For AzShear images, set the fine LLSD kernel.
+  echo then caps a couplet at moderate rather than low, but a likely jet in weak echo is low (the two caps stack).
+  For AzShear images, set the fine LLSD kernel.
 - **Couplets as tracks.** `find_couplets` with `group_by: "track"` links couplets of one sense over the sweeps of a
-  volume (midpoints within about their half-widths plus 1 km, more with height for tilt) and over volumes (within
-  10 m/s × the time step, 3 km at 5 min, of where the storm motion or the track's own motion puts it; one missing
-  volume is bridged). Pairs flagged as one jet never link. Each track gives its path, depth, Vrot per volume, size,
-  fitted motion beside the storm motion, its members' reliabilities and a reliability of its own with reasons, and a
-  caliper to show its strongest couplet in the window. On Moore (20 May 2013) the tornado is one track of 5 volumes,
-  0.6–1.7 km deep, moving towards 72° at 8.6 m/s, rated higher; at Utö (18 July 2017) the jet pairs make no track
-  above low.
+  volume (midpoints within about their half-widths plus 1 km, more with height for tilt) and over volumes (within 10
+  m/s × the time step, 3 km at 5 min, of where the storm motion or the track's own motion puts it, or, for a first
+  link without a storm motion, the VAD mean wind; one missing volume is bridged). Pairs flagged as one jet never
+  link. Each track gives its path, depth, Vrot per volume, size, fitted motion beside the storm motion, its members'
+  reliabilities and a reliability of its own with reasons, and a view that shows its strongest couplet with the
+  caliper in the window. On Moore (20 May 2013) the tornado is one track of 5 volumes, 0.6–1.7 km deep, moving
+  towards 72° at 8.6 m/s, rated higher; at Utö (18 July 2017) the jet pairs make no track above low.
 - **Images count against the client's tool-output limit.** `render_image` returns a copy at most 1280 px on its
   longer side by default (`inline_max_px`, up to 2000); the full-size file is in the output folder.
 - **No web access.** The server only downloads radar, lightning and station data from the supported providers.

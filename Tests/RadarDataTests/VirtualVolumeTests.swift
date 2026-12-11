@@ -170,7 +170,7 @@ struct VirtualVolumeTests {
         #expect(await virtual.ingest(other, sourceID: "meteogate").isEmpty)
     }
 
-    @Test func runsFeedsAndFetchesOnlyNewParts() async throws {
+    @Test(.timeLimit(.minutes(2))) func runsFeedsAndFetchesOnlyNewParts() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VolumeStore(cacheDirectory: directory)
@@ -185,7 +185,9 @@ struct VirtualVolumeTests {
         let virtual = VirtualVolume(site: vihti, store: store)
         let runner = Task { try await virtual.run([ordFeed, fmiFeed]) }
         defer { runner.cancel() }
-        #expect(await waitUntil(timeout: .seconds(20)) { await virtual.current?.volume.sweeps.count == 13 })
+        // Both replay feeds are local and certain to arrive: waited for however slow the machine is.
+        await until { await virtual.current?.volume.sweeps.count == 13 }
+        #expect(await virtual.current?.volume.sweeps.count == 13)
         let snapshot = try #require(await virtual.current)
         #expect(snapshot.feedStatus["meteogate"] == .connected("broker"))
         // A multi-part reference whose only part was already ingested fetches nothing.

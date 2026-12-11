@@ -77,13 +77,13 @@ struct DMIReaderTests {
         #expect(volume.nominalTime == utc(2026, 12, 8, 18, 5))
     }
 
-    @Test func multiChunkEdgeCropAgainstH5dump() throws {
+    @Test(.enabled(if: H5dump.available, H5dump.missing)) func multiChunkEdgeCropAgainstH5dump() throws {
         // 360 × 474 uint8 in 90 × 119 chunks: the last chunk column holds 116 valid bins of 119.
         let volume = try ODIMReader.read(url: Self.bornholm, quantities: [.dbzh])
         let sweep = volume.sweeps[0]
         let moment = try #require(sweep.moments[.dbzh])
         for start in [(85, 110), (178, 350), (300, 440)] {
-            guard let raw = try h5dumpSubset(url: Self.bornholm, dataset: "/dataset1/data1/data", start: start, count: (10, 34)) else { return }
+            let raw = try #require(try h5dumpSubset(url: Self.bornholm, dataset: "/dataset1/data1/data", start: start, count: (10, 34)))
             #expect(raw.count == 340)
             for (k, value) in raw.enumerated() {
                 let expected: UInt16 = value == 255 ? MomentEncoding.nodataCode : UInt16(value)

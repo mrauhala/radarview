@@ -29,7 +29,7 @@ struct PointTargetTests {
     @Test func shipOnShortGateSweepLeftOut() throws {
         let cell = try #require(try CellSegmentation(volume: Self.shipVolume(rain: 45, spot: 65)).segment().first)
         #expect(abs(cell.maxReflectivity - 45) < 0.6)
-        #expect(cell.maxLeftOutCount == 1)
+        #expect(cell.maxLeftOutCount == 1 && !cell.maxIsPointTarget)
         let text = try #require(cell.maxLeftOut.first)
         #expect(text.hasPrefix("0.4° 125 m point target of 65.0 dBZ left out (20 dB above 0.5° 500 m)"), "\(text)")
         // Per elevation: the 0.4° maximum is the rain, not the ship.
@@ -43,6 +43,31 @@ struct PointTargetTests {
         #expect(abs(cell.maxReflectivity - 54) < 0.6)
         #expect(cell.maxLeftOutCount == 0)
         #expect(cell.maxLocation.sweepIndex == 2)
+    }
+
+    /// A cell of clutter only: 6 rays × 8 bins of 50 dBZ with one gate of 65.5 on the 0.4° 125 m sweep, no echo on
+    /// the 0.5° and 1.5° 500 m sweeps. Every gate is a point target (fewer than the 64 passed over), so the largest
+    /// stands as the cell's maximum, flagged (`maxIsPointTarget`), and is not also listed as left out.
+    @Test func cellOfPointTargetsOnlyKeepsItsMaximumOnce() throws {
+        let volume = Synthetic.volume([(0.5, 500.0), (1.5, 500.0), (0.4, 125.0)].map { e, step in
+            let bins = Int(80_000 / step)
+            let field: Synthetic.Field = { azimuth, range, _ in
+                let ray = Int(azimuth), bin = Int(range / step)
+                guard step < 400, (0..<6).contains(ray), (320..<328).contains(bin) else { return -.infinity }
+                return ray == 2 && bin == 323 ? 65.5 : 50
+            }
+            return Synthetic.sweep(elevation: e, bins: bins, rangeStep: step,
+                                   moments: [.dbzh: Synthetic.moment(.dbzh, rays: 360, bins: bins, rangeStep: step, elevation: e,
+                                                                     encoding: DerivedEncoding.decibel, field: field)])
+        })
+        var options = CellSegmentation.Options()
+        options.minimumVolume = 0.01
+        let cell = try #require(try CellSegmentation(volume: volume, options: options).segment().first)
+        #expect(abs(cell.maxReflectivity - 65.5) < 0.6)
+        #expect(cell.maxLocation.sweepIndex == 2)
+        #expect(cell.maxLeftOutCount == 0 && cell.maxLeftOut.isEmpty, "\(cell.maxLeftOut)")
+        #expect(cell.sweepMaxima.isEmpty)
+        #expect(cell.maxIsPointTarget)
     }
 
     /// 500 m sweeps with ZDR and RHOHV: rain of 40 dBZ within 6 km of (0, 40 km); at its centre either one gate of

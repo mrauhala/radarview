@@ -402,7 +402,8 @@ struct SavedEventTests {
         return (MCPToolbox(host: Host(model: model, renderer: renderer), output: output), model)
     }
 
-    @Test func viewRoundTrip() throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func viewRoundTrip() throws {
         guard let (box, model) = try loadedBox() else { return }
         let site = try #require(model.current?.volume.site)
         let setup: JSONValue = [
@@ -463,7 +464,8 @@ struct SavedEventTests {
         #expect(model.viewports[0].quantity == .dbzh, "the rest of the viewport still applies")
     }
 
-    @Test func mcpSaveRefusesToOverwrite() throws {
+    @Test(.requiresMetal, .requiresFixtures("fmi-convective/202106221400_fiuta_PVOL.h5"))
+    func mcpSaveRefusesToOverwrite() throws {
         #expect(MCPToolbox.setViewSchema["properties"]?["save_as"] != nil)
         #expect(MCPToolbox.viewSchema["properties"]?["save_as"] == nil, "render_image's view does not save")
         guard let (box, _) = try loadedBox() else { return }

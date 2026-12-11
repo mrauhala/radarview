@@ -67,7 +67,7 @@ extension MCPToolbox {
         }
         func point(_ p: GeoPoint) -> JSONValue { [.rounded(p.latitude, 7), .rounded(p.longitude, 7)] }
         switch state.content {
-        case .ppi:
+        case .ppi, .hodograph:
             break
         case .verticalSection(let p):
             o["section"] = [
@@ -246,6 +246,7 @@ extension MCPToolbox {
         case .vil: "vil"
         case .hail: "hail"
         case .volume3D: "volume3d"
+        case .hodograph: "hodograph"
         }
     }
 
@@ -271,7 +272,7 @@ extension MCPToolbox {
             return (b ?? bottom, t ?? top)
         }
         switch content {
-        case .ppi:
+        case .ppi, .hodograph:
             return content
         case .verticalSection(var p):
             if let s = point("start") { p.start = s }
@@ -490,7 +491,11 @@ extension MCPToolbox {
         }
         if let motion, motion != model.analysis.settings.motion { model.setStormMotion(motion) }
         if let cursor {
-            if model.viewports.indices.contains(cursor.viewport) {
+            if let (c, viewport) = model.pinned, viewport == cursor.viewport, abs(c.point.latitude - cursor.point.latitude) <= 1e-7,
+               abs(c.point.longitude - cursor.point.longitude) <= 1e-7, Self.same(c.height, cursor.height, within: 1e-3),
+               Self.same(c.time?.timeIntervalSince1970, cursor.time?.timeIntervalSince1970, within: 1) {
+                // Pinned so already (to get_view_state's precision), also where the layout no longer has that viewport.
+            } else if model.viewports.indices.contains(cursor.viewport) {
                 model.pinned = (Cursor4D(point: cursor.point, height: cursor.height, time: cursor.time), cursor.viewport)
             } else {
                 notes.append("settings.cursor: viewport \(cursor.viewport) is not in the layout; not applied.")
@@ -510,6 +515,12 @@ extension MCPToolbox {
     static func visibleFloor(_ p: Volume3DParameters, quantity: Quantity?) -> Double? {
         guard let quantity else { return nil }
         return Volume3DAutomatic.visibilityThreshold(p, quantity: quantity)
+    }
+
+    /// Both nil, or both within `tolerance`.
+    static func same(_ a: Double?, _ b: Double?, within tolerance: Double) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return abs(a - b) <= tolerance
     }
 
     /// The opacity shift that makes `floor` the lowest value shown (nil: MIP or nothing visible).

@@ -176,9 +176,9 @@ import Testing
     /// no high-Nyquist check.
     /// Off the main actor: reading and dealiasing the whole volume takes about a minute in a debug build under the
     /// full suite, and every other test of this target (MainActor by default) waits for the main thread meanwhile.
-    @Test(.timeLimit(.minutes(5))) func mooreTornadoCoupletIsNotNoise() async throws {
+    @Test(.requiresFixtures("nexrad/KTLX20130520_200811_V06.gz"), .timeLimit(.minutes(5)))
+    func mooreTornadoCoupletIsNotNoise() async throws {
         let url = Self.fixtures.appendingPathComponent("nexrad/KTLX20130520_200811_V06.gz")
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
         let (found, upper) = try await Task.detached(priority: .userInitiated) { () throws -> ([MCPCouplet], [MCPCouplet]) in
             let raw = try NEXRADReader.read(url: url)
             let volume = VelocityDealiaser.dealias(volume: raw).applied(to: raw)
