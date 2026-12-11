@@ -11,6 +11,8 @@ public enum WindowLevel {
     public static let centrePerPixel = 1.0 / 400.0
     /// Narrowest span, as a fraction of the default span.
     public static let minimumSpanFraction = 0.02
+    /// Where a dragged range may go (data units): as far as set_view_state's colour_range reaches, so it round-trips.
+    public static let limits = -1000.0...1000.0
 
     /// The range after dragging by `delta` pixels (x right, y down) from `start`.
     /// Right widens, left narrows; up raises the centre, down lowers it.
@@ -29,6 +31,9 @@ public enum WindowLevel {
             upper = min(upper, 1)
             lower = min(lower, upper - 1e-6)
         }
+        // Kept within `limits`: moved back (its width kept), cut only when wider than the limits.
+        if lower < limits.lowerBound { upper = min(upper + limits.lowerBound - lower, limits.upperBound); lower = limits.lowerBound }
+        if upper > limits.upperBound { lower = max(lower - (upper - limits.upperBound), limits.lowerBound); upper = limits.upperBound }
         if !(lower < upper) { upper = lower + 1e-6 }
         lower = rounded(lower, span: upper - lower)
         upper = rounded(upper, span: upper - lower)

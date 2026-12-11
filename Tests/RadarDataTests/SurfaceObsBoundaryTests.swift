@@ -186,6 +186,29 @@ import Testing
         #expect(analysis.passages.contains { $0.station.id == "far" })
     }
 
+    /// Stations at the corners of squares (and on octagons): the spread is the same in every direction, so the
+    /// eigenvalue discriminant is 0 and rounding made it a tiny negative (NaN): the fit was refused. A front moving
+    /// north at 5 m/s is fitted for every one of them.
+    @Test func evenlySpreadStationsAreFitted() throws {
+        for lat in [60.0, 70.0] {
+            for d in stride(from: 5_000.0, through: 50_000.0, by: 2_500.0) {
+                for (count, rotation) in [(4, 45.0), (4, 0.0), (4, 10.0), (8, 0.0)] {
+                    let centre = LatLon(latitude: lat, longitude: 25)
+                    let passages = (0..<count).map { i -> BoundaryPassage in
+                        let p = centre.destination(azimuth: rotation + Double(i) * 360 / Double(count), distance: d)
+                        let station = SurfaceObsStation(id: "\(i)", name: nil, latitude: p.latitude, longitude: p.longitude)
+                        let north = centre.distanceAndAzimuth(to: p)
+                        let t = Self.start.addingTimeInterval(3 * 3600 + north.0 * cos(north.1 * .pi / 180) / 5)
+                        return BoundaryPassage(station: station, time: t, directionBefore: 220, directionAfter: 320, turn: 100, speedBefore: 5,
+                                               speedAfter: 4, heldMinutes: 60, support: ["temperature fell 2.0 K"], reliability: .high, reasons: [])
+                    }
+                    let fit = try #require(BoundaryFrontFit.fit(passages), "lat \(lat), \(d) m, \(count) stations, \(rotation)°")
+                    #expect(abs(1 / (fit.sx * fit.sx + fit.sy * fit.sy).squareRoot() - 5) < 0.1)
+                }
+            }
+        }
+    }
+
     /// The rule's edges on one station: a 35° turn, a turn that returns within 20 min, and a turn in calm air are not
     /// shifts; a 50° turn that holds is.
     @Test func shiftNeedsTurnHoldAndWind() {

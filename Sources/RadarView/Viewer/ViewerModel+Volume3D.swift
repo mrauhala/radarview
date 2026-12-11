@@ -27,6 +27,20 @@ struct OpacityDrag {
 
 /// The 3D view: camera, transfer function, clipping, region, picking.
 extension ViewerModel {
+    /// What the 3D view's controls reach, and what a saved view or set_view_state accepts back (one range each, so
+    /// every value the view can be given round-trips).
+    static let exaggerationRange = 0.5...20.0
+    static let opacityShiftRange = -100.0...100.0
+    static let floorCeilingRange = -1000.0...30_000.0
+    /// The box of interest's half width (m): as set_view_state's volume3d.region.half_size_km (5–250 km).
+    static let regionHalfSizes = 5_000.0...250_000.0
+
+    /// A floor or ceiling height as the 3D view takes it: within `floorCeilingRange`; nil for NaN or infinity
+    /// (the ⌥C form parses "nan" and "inf").
+    static func floorCeiling(_ height: Double) -> Double? {
+        height.isFinite ? min(max(height, floorCeilingRange.lowerBound), floorCeilingRange.upperBound) : nil
+    }
+
     var volume3DViewports: [Int] { viewports.indices.filter { viewports[$0].content.kind == .volume3D } }
 
     func volume3DParameters(_ i: Int) -> Volume3DParameters? {
@@ -190,7 +204,7 @@ extension ViewerModel {
     func scaleExaggeration(_ factor: Double) {
         guard let i = target3D else { return }
         edit3D(i) { p, g in
-            let e = min(20, max(0.5, (g.exaggeration * factor * 4).rounded() / 4))
+            let e = min(Self.exaggerationRange.upperBound, max(Self.exaggerationRange.lowerBound, (g.exaggeration * factor * 4).rounded() / 4))
             // Keep the target's apparent place: scale the world distance with the box height ratio.
             p.exaggeration = e
             if var c = p.camera { c.distance *= (1 + (e / g.exaggeration - 1) * 0.3); p.camera = c }
@@ -295,10 +309,11 @@ extension ViewerModel {
     func setFloorCeiling(floor: Double?, ceiling: Double?) {
         guard let i = target3D else { return }
         edit3D(i) { p, _ in
-            p.floor = floor
-            p.ceiling = ceiling
+            p.floor = floor.flatMap(Self.floorCeiling)
+            p.ceiling = ceiling.flatMap(Self.floorCeiling)
         }
-        let text = [floor.map { "floor " + Presentation.altitude($0) }, ceiling.map { "ceiling " + Presentation.altitude($0) }]
+        let text = [floor.flatMap(Self.floorCeiling).map { "floor " + Presentation.altitude($0) },
+                    ceiling.flatMap(Self.floorCeiling).map { "ceiling " + Presentation.altitude($0) }]
             .compactMap { $0 }.joined(separator: ", ")
         note(text.isEmpty ? "3D floor and ceiling off" : "3D " + text)
     }
@@ -385,7 +400,9 @@ extension ViewerModel {
         var region = edit.start
         switch edit.kind {
         case .move: region.centre = edit.start.centre + (local - edit.anchor)
-        case .resize: region.halfSize = max(5_000, max(abs(local.x - region.centre.x), abs(local.y - region.centre.y)))
+        case .resize:
+            region.halfSize = min(max(abs(local.x - region.centre.x), abs(local.y - region.centre.y)), Self.regionHalfSizes.upperBound)
+            region.halfSize = max(region.halfSize, Self.regionHalfSizes.lowerBound)
         }
         let previous = p.region?.centre ?? edit.start.centre
         p.region = region
@@ -457,7 +474,8 @@ extension ViewerModel {
         drag.moved = drag.moved || simd_length(d) > 2
         opacityDrag = drag
         p.opacityGain = min(8, max(0.1, drag.startGain * pow(2, d.x / WindowLevel.pixelsPerDoubling)))
-        p.opacityShift = drag.startShift - d.y * WindowLevel.centrePerPixel * drag.span
+        p.opacityShift = min(max(drag.startShift - d.y * WindowLevel.centrePerPixel * drag.span, Self.opacityShiftRange.lowerBound),
+                             Self.opacityShiftRange.upperBound)
         // Adjusting the window is a choice of the preset in effect: the data no longer switches it.
         if drag.moved, p.preset == nil, let q = viewports[safe: drag.viewport]?.quantity { p.preset = p.transferPreset(for: q).id }
         updateContent(.volume3D(p), viewport: drag.viewport, interactive: true)

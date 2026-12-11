@@ -340,26 +340,212 @@ struct SavedViewRoundTripTests {
         #expect(notes.contains { $0.contains("MIP") })
     }
 
-    /// Hostile or newer settings: a bad value is refused with its path and changes nothing; an unknown key is a note.
+    /// Hostile or newer settings: a bad value is left out with a note naming its path and the rest of its block
+    /// applies; an unknown key is a note.
     @Test func settingsAreChecked() throws {
         guard let s = try Self.session() else { return }
         let (box, model) = Self.model(s)
         model.showContent(.verticalSection, viewport: 0)
-        let before = model.viewports[0].content
-        #expect(throws: ToolFailure.self) {
-            try box.applyView(["viewports": [["index": 0, "settings": ["section": ["top_m": 9000, "bottom_m": 1e9]]]]])
-        }
-        #expect(throws: ToolFailure.self) {
-            try box.applyView(["viewports": [["index": 0, "settings": ["section": ["sweeps": "every"]]]]])
-        }
-        #expect(model.viewports[0].content == before)
-        #expect(throws: ToolFailure.self) { try box.applyView(["settings": ["storm_motion": ["u_ms": 1, "v_ms": 2, "label": "a\u{202E}b"]]]) }
-        #expect(throws: ToolFailure.self) { try box.applyView(["settings": ["calipers": .array(Array(repeating: ["volume": "x"], count: 30))]]) }
-        let notes = try box.applyView(["settings": ["colours_locked": true, "from_the_future": 1]])
+        guard case .verticalSection(let before) = model.viewports[0].content else { Issue.record("no section"); return }
+        let notes = try box.applyView(["viewports": [["index": 0, "settings": ["section": ["top_m": 9000, "bottom_m": 1e9, "sweeps": "every",
+                                                                                           "slab_m": 3000]]]]])
+        guard case .verticalSection(let p) = model.viewports[0].content else { Issue.record("no section"); return }
+        #expect(p.bottom == before.bottom && p.selection == before.selection)
+        #expect(p.top == 9000 && p.slabHalfWidth == 3000)
+        #expect(notes.contains { $0.contains("viewports[0].settings.section.bottom_m") })
+        #expect(notes.contains { $0.contains("viewports[0].settings.section.sweeps") })
+        // A top below the bottom: neither applied.
+        let layerNotes = try box.applyView(["viewports": [["index": 0, "settings": ["section": ["top_m": 1000, "bottom_m": 2000]]]]])
+        #expect(layerNotes.contains { $0.contains("top_m must be above bottom_m") })
+        #expect(model.viewports[0].content == .verticalSection(p))
+        let motion = model.analysis.settings.motion
+        let calipers = model.analysis.settings.calipers
+        let topNotes = try box.applyView(["settings": [
+            "storm_motion": ["u_ms": 1, "v_ms": 2, "label": "a\u{202E}b"],
+            "calipers": .array(Array(repeating: ["volume": "x"], count: 30)), "colours_locked": true, "from_the_future": 1,
+        ]])
+        #expect(model.analysis.settings.motion == motion && model.analysis.settings.calipers == calipers)
+        #expect(topNotes.contains { $0.contains("settings.storm_motion.label") })
+        #expect(topNotes.contains { $0.contains("settings.calipers") })
         #expect(model.coloursLocked)
-        #expect(notes.contains { $0.contains("from_the_future") })
+        #expect(topNotes.contains { $0.contains("from_the_future") })
+        #expect((notes + layerNotes + topNotes).allSatisfy(MCPToolbox.isRefusal), "each says it was not applied")
         // A section's settings in a PPI viewport: a note, nothing else.
         let ppiNotes = try box.applyView(["viewports": [["index": 0, "content": "ppi", "settings": ["section": ["top_m": 5000]]]]])
         #expect(ppiNotes.contains { $0.contains("settings.section") })
+    }
+
+    /// One bad value in a viewport's block (or one bad part of it) is left out with a note; the rest applies.
+    @Test func oneBadValueLeavesTheRestOfTheBlock() throws {
+        guard let s = try Self.session() else { return }
+        let (box, model) = Self.model(s)
+        model.showContent(.volume3D, viewport: 0)
+        guard case .volume3D(let before) = model.viewports[0].content else { Issue.record("no 3D"); return }
+        let notes = try box.applyView(["viewports": [["index": 0, "settings": ["volume3d": [
+            "exaggeration": 50, "shadow": "yes", "opacity_gain": 2, "floor_m": 2500, "fusion": "a b",
+            "region": ["x_m": 0, "y_m": 0, "half_m": 1e9, "bottom_m": 0, "top_m": 9000],
+            "clip": ["point_m": [0, 0, 0], "normal": [0, 0, 1]],
+        ]]]]])
+        guard case .volume3D(let p) = model.viewports[0].content else { Issue.record("no 3D"); return }
+        #expect(p.opacityGain == 2 && p.floor == 2500 && p.clipPlane?.normal == SIMD3(0, 0, 1))
+        #expect(p.exaggeration == before.exaggeration && p.showsShadow == before.showsShadow && p.region == before.region && p.fusion == before.fusion)
+        for path in ["volume3d.exaggeration", "volume3d.shadow", "volume3d.fusion", "volume3d.region.half_m"] {
+            #expect(notes.contains { $0.contains("viewports[0].settings." + path) }, "\(path): \(notes)")
+        }
+        #expect(notes.allSatisfy(MCPToolbox.isRefusal), "each says it was not applied: \(notes)")
+    }
+
+    /// Numbers where a whole number is needed (radar indices, sweeps, the protocol, a track, the cursor's viewport):
+    /// 1e19, −1e19, 2.5 and NaN are refused with a note, never converted. `Int(1e19)` trapped: set_view_state with
+    /// {"settings":{"composite":{"diagnostic":[1e19,0]}}}, or a saved event holding it, ended the app.
+    @Test func hostileNumbersAreRefusedNotConverted() throws {
+        guard let s = try Self.session() else { return }
+        let (box, model) = Self.model(s)
+        let diagnostic = model.compositeSettings.diagnostic
+        let pairs: [JSONValue] = [[1e19, 0], [-1e19, 0], [0, 1e19], [0.5, 1], [.number(.nan), 1], [-1, 0], [0, 0], [0, 7], [0], "1,0"]
+        for (n, pair) in pairs.enumerated() {
+            let notes = try box.applyView(["settings": ["composite": ["diagnostic": pair, "tolerance_s": .number(Double(60 * (n + 1)))]]])
+            #expect(notes.contains { $0.contains("settings.composite.diagnostic") }, "\(pair): \(notes)")
+            #expect(model.compositeSettings.diagnostic == diagnostic)
+            #expect(model.compositeSettings.tolerance == Double(60 * (n + 1)), "the rest of composite applies")
+        }
+        _ = try box.applyView(["settings": ["composite": ["diagnostic": [1, 0]]]])
+        #expect(model.compositeSettings.diagnostic == .difference(1, 0))
+        let protocolNumber = model.protocolNumber
+        for bad: JSONValue in [1e19, -1e19, 2.5, .number(.nan)] {
+            let notes = try box.applyView(["settings": [
+                "protocol": bad, "loop_length": bad, "cells": ["track": bad],
+                "cursor": ["lat": 64.9, "lon": 26.3, "viewport": bad],
+                "calipers": [["volume": "x", "sweep": bad, "from": [64.8, 26.0]]],
+                "radars": [["id": "fiuta", "weight": bad == 2.5 ? 1e19 : bad]],
+            ]])
+            for path in ["settings.protocol", "settings.loop_length", "settings.cells.track", "settings.cursor.viewport",
+                         "settings.calipers[0].sweep", "settings.radars[0].weight"] {
+                #expect(notes.contains { $0.contains(path) }, "\(bad) \(path): \(notes)")
+            }
+            #expect(model.protocolNumber == protocolNumber)
+        }
+        // A viewport's sweep list and section points.
+        model.setLayout(.twoByTwo)
+        model.showContent(.verticalSection, viewport: 1)
+        let notes = try box.applyView(["viewports": [["index": 1, "settings": ["section": ["sweeps": [1e19], "start": [1e19, 0], "slab_m": 1e19]]]]])
+        for key in ["sweeps", "start", "slab_m"] { #expect(notes.contains { $0.contains("section.\(key)") }) }
+        // From a saved-event file: the view is applied with a note, the app keeps running.
+        let event = SavedEvent(name: "Hostile", note: "", saved: Self.t1400, start: Self.t1400, end: Self.t1405,
+                               radars: [.init(source: "fmi", sites: ["fiuta", "finur"])],
+                               view: ["settings": ["composite": ["diagnostic": [1e19, 0]], "protocol": 1e19, "colours_locked": true]],
+                               writer: "RadarView test")
+        let reread = try SavedEventStore.decode(SavedEventStore.encode(event))
+        let (freshBox, fresh) = Self.model(s)
+        let savedNotes = freshBox.applySavedView(try #require(reread.view))
+        #expect(savedNotes.contains { $0.contains("settings.composite.diagnostic") }, "\(savedNotes)")
+        #expect(fresh.coloursLocked)
+    }
+
+    // MARK: Extremes
+
+    /// A model's view at the ends of what its own controls reach.
+    struct Extreme {
+        var name: String
+        var kinds: [ViewportContentKind]
+        var reach: (ViewerModel) -> Void
+    }
+
+    static func extremes(low: Bool) -> [Extreme] {
+        let sign = low ? -1.0 : 1.0
+        return [
+            Extreme(name: low ? "low ends" : "high ends", kinds: [.ppi, .verticalSection, .volume3D, .cappi]) { model in
+                // 3D (viewport 2): the keys, the drags and the forms.
+                model.focus(2)
+                model.scaleExaggeration(low ? 0.01 : 100)
+                _ = model.beginOpacityWindow(viewport: 2, pixel: SIMD2(300, 300))
+                model.moveOpacityWindow(to: SIMD2(300 + sign * 100_000, 300 - sign * 100_000))
+                _ = model.endOpacityWindow()
+                model.setFloorCeiling(floor: low ? -1e9 : 1e9, ceiling: low ? .nan : 1e12)
+                if case .volume3D(var p) = model.viewports[2].content, let g = model.geometry3D(2) {
+                    // The box's resize handle reaches these (moveRegionEdit); set directly.
+                    p.region = VolumeRegion(centre: g.region.centre, halfSize: low ? ViewerModel.regionHalfSizes.lowerBound
+                                                : ViewerModel.regionHalfSizes.upperBound, bottom: 0, top: 15_000)
+                    model.updateContent(.volume3D(p), viewport: 2)
+                }
+                let centre = SIMD2<Double>(Double(model.rect(2).midX), Double(model.rect(2).midY))
+                for _ in 0..<40 { model.zoom3D(viewport: 2, by: low ? 0.2 : 5, aboutPixel: centre) }
+                model.orbit3D(viewport: 2, byPixels: SIMD2(sign * 777, sign * 1e6))
+                // Section (1), CAPPI (3), map (0) and its colour range.
+                model.stepSlab(low ? -20 : 20, viewport: 1)
+                model.focus(1)
+                model.stepSectionTop(low ? -20 : 20)
+                model.stepCAPPI(low ? -500 : 500, viewport: 3)
+                model.setCamera(Camera(centre: GeoPoint(latitude: 64.9, longitude: 26.2),
+                                       metresPerPixel: low ? Camera.scaleLimits.lowerBound : Camera.scaleLimits.upperBound), viewport: 0)
+                if model.coloursLocked { model.toggleColourLock() }
+                _ = model.beginWindowLevel(viewport: 0, pixel: SIMD2(100, 100))
+                model.moveWindowLevel(to: SIMD2(100 + sign * 100_000, 100 - sign * 100_000))
+                _ = model.endWindowLevel()
+                // Window-level settings: the forms' and menus' ends.
+                model.setFreezingLevel(low ? -499 : 7_999)
+                model.setStormMotion(.fixed(u: low ? 0 : 141, v: low ? 0.1 : 141, label: low ? "entered" : "cell 4"))
+                model.setRadarWeight("fiuta", low ? 0 : 1e6)
+                model.setCompositeTolerance(minutes: low ? 3 : 15)
+                model.setLightningWindow(low ? 0 : 1e6)
+                model.setStationTolerance(low ? 0 : 1e6)
+                model.loopRange = model.loopRange.adjusted(by: low ? -100 : 1, count: model.timeline.count)
+                model.setCellThreshold(low ? CellAnalyzer.thresholds.min()! : CellAnalyzer.thresholds.max()!)
+            },
+            Extreme(name: low ? "echo top low" : "echo top high", kinds: [.echoTop, .vil, .max, .hail]) { model in
+                model.stepEchoTopThreshold(low ? -100 : 100, viewport: 0)
+                model.focus(2)
+                model.setCamera(Camera(centre: GeoPoint(latitude: 64.6, longitude: 26.8),
+                                       metresPerPixel: low ? Camera.scaleLimits.lowerBound : Camera.scaleLimits.upperBound), viewport: 3)
+            },
+        ]
+    }
+
+    /// The model's reachable extremes of every numeric view setting come back as they were, through a saved-event
+    /// file (savedView → applySavedView) and through get_view_state → set_view_state (its document checked against
+    /// set_view_state's schema first, as the MCP server does). Each is reached with the model's own control where it
+    /// has one. Before, a saved view refused the 3D view's ×0.5 exaggeration and its opacity window beyond ±100
+    /// (dropping the whole 3D block), the slab's 25 km step, a freezing level below 0 or above 6 km, an elevation of
+    /// 89.5° (reported as 90), a camera range under 1 km and more.
+    @Test(arguments: [true, false]) func reachableExtremesRoundTrip(low: Bool) throws {
+        guard let s = try Self.session() else { return }
+        var failures: [String] = []
+        for extreme in Self.extremes(low: low) {
+            let (box, model) = Self.model(s)
+            Self.showing(extreme.kinds)(model)
+            extreme.reach(model)
+            if model.viewports.count > 2, model.viewports[2].content.kind == .volume3D, let g = model.geometry3D(2) {
+                // Zooming out stops at 20 scene radii (it went on without end: 3e31 m after 40 steps).
+                #expect(g.camera.distance <= Volume3DGeometry.zoomOutRadii * g.sceneRadius * 1.001, "\(g.camera.distance) m")
+            }
+            let original = Self.viewLeaves(model)
+
+            // Through a saved-event file.
+            let event = try #require(box.savedEvent(named: "Extremes"))
+            let reread = try SavedEventStore.decode(SavedEventStore.encode(event))
+            let (savedBox, saved) = Self.model(s)
+            let notes = savedBox.applySavedView(try #require(reread.view)).filter { !$0.contains("no environment is loaded") }
+            if !notes.isEmpty { failures.append("\(extreme.name), saved view: notes \(notes)") }
+            failures += Self.mismatches(original, Self.viewLeaves(saved)).map { "\(extreme.name), saved view: \($0)" }
+
+            // get_view_state → set_view_state: its restorable part (what save_as keeps; the whole document also
+            // holds read-only keys set_view_state's schema does not take), checked as the MCP server checks it.
+            let state = box.savedView()
+            let problems = SchemaValidator.validate(state, against: MCPToolbox.setViewSchema)
+            if !problems.isEmpty { failures.append("\(extreme.name), set_view_state schema: \(problems)") }
+            let (setBox, set) = Self.model(s)
+            let setNotes = try setBox.applyView(state).filter { !$0.contains("no environment is loaded") }
+            if !setNotes.isEmpty { failures.append("\(extreme.name), set_view_state: notes \(setNotes)") }
+            failures += Self.mismatches(original, Self.viewLeaves(set)).map { "\(extreme.name), set_view_state: \($0)" }
+        }
+        #expect(failures.isEmpty, "\(failures.count):\n\(failures.prefix(40).joined(separator: "\n"))")
+    }
+
+    static func mismatches(_ original: [String: Leaf], _ restored: [String: Leaf]) -> [String] {
+        Set(original.keys).union(restored.keys).sorted().compactMap { path in
+            let a = original[path], b = restored[path]
+            if let a, let b, a.matches(b) { return nil }
+            return "\(path): \(a.map { "\($0)" } ?? "—") → \(b.map { "\($0)" } ?? "—")"
+        }
     }
 }

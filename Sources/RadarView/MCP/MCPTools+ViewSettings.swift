@@ -168,7 +168,7 @@ extension MCPToolbox {
             }
             let site = item["radar"]?.stringValue ?? model.radarID(i)
             guard let v = site.flatMap({ model.nearestVolume(site: $0, to: t) }) else {
-                notes.append("Viewport \(i): no volume of \(site ?? "its radar") near \(ISOTime.string(t)).")
+                notes.append("Viewport \(i): no volume of \(site ?? "its radar") near \(ISOTime.string(t)); its time not applied.")
                 continue
             }
             if model.viewports[i].volumeKey != v.key { model.setTime(v.key, source: i) }
@@ -177,21 +177,22 @@ extension MCPToolbox {
         return notes
     }
 
-    /// `viewports[i].settings` (after the named parts of the viewport): everything in it is checked before anything
-    /// changes.
+    /// `viewports[i].settings` (after the named parts of the viewport). A value that cannot be used (out of range,
+    /// wrong type) is left out with a note and the rest applies; so does a part that is all or nothing (a camera, a
+    /// 3D box) when something in it is missing or wrong.
     func applyViewportSettings(_ value: JSONValue, viewport i: Int) throws -> [String] {
         var r = try SettingsReader(value, path: "viewports[\(i)].settings")
         _ = r.value("time")  // applied first (applyViewportTimes)
-        let quantities = try r.strings("quantities", maxCount: 12, maxLength: 20)
-        let radar = try r.nullableString("radar", maxLength: 40)
-        let bearing = try r.nullableNumber("section_bearing_deg", -360...720)
-        var camera: Camera?
-        if r.has("camera") {
-            var g = try r.object("camera")
-            let lat = try g.required("lat", -90...90), lon = try g.required("lon", -180...180), range = try g.required("range_m", 10...3_000_000)
-            r.notes += g.finish()
-            let rect = model.rect(i)
-            camera = Camera(centre: GeoPoint(latitude: lat, longitude: lon), metresPerPixel: range / max(1, Double(min(rect.width, rect.height)) / 2))
+        let quantities = r.strings("quantities", maxCount: 12, maxLength: 20)
+        let radar = r.nullableString("radar", maxLength: 40)
+        let bearing = r.nullableNumber("section_bearing_deg", -360...720)
+        let rect = model.rect(i)
+        let camera = r.part("camera") { g in
+            let lat = try g.required("lat", -90...90), lon = try g.required("lon", -180...180)
+            let range = try g.required("range_m", Self.cameraRanges)
+            let scale = range / max(1, Double(min(rect.width, rect.height)) / 2)
+            return Camera(centre: GeoPoint(latitude: lat, longitude: lon),
+                          metresPerPixel: min(max(scale, Camera.scaleLimits.lowerBound), Camera.scaleLimits.upperBound))
         }
         var content = model.viewports[i].content
         var notes: [String] = []
@@ -200,16 +201,12 @@ extension MCPToolbox {
             _ = r.value(key)
             notes.append("Viewport \(i) shows \(Self.contentName(content)), so settings.\(key) was not applied.")
         }
-        if r.has(kindKey) {
-            var c = try r.object(kindKey)
-            content = try Self.readContent(&c, into: content)
-            notes += c.finish()
-        }
+        if r.has(kindKey), let read = r.part(kindKey, { c in Self.readContent(&c, into: content) }) { content = read }
         notes += r.finish()
         // Apply.
         if let radar, radar != model.viewports[i].radar {
             if let id = radar, !radarIDs.contains(id) {
-                notes.append("Viewport \(i): radar \(id) is not loaded.")
+                notes.append("Viewport \(i): radar \(id) is not loaded; not applied.")
             } else {
                 model.setRadar(radar, composite: model.viewports[i].composite, viewport: i)
             }
@@ -232,6 +229,13 @@ extension MCPToolbox {
         return notes
     }
 
+    /// `camera.range_m` (centre to the nearest edge): every zoom `Camera.scaleLimits` allows, at any viewport size.
+    static let cameraRanges = 0.001...1e8
+    /// The freezing level (m MSL): what the ⌥F form takes (−0.5 … 8 km).
+    static let freezingLevels = -500.0...8000.0
+    /// A fixed storm motion's components (m/s): the form takes up to 80 m/s, a cell's track can give more.
+    static let stormMotionComponents = -200.0...200.0
+
     static func settingsKey(_ kind: ViewportContentKind) -> String {
         switch kind {
         case .ppi: "ppi"
@@ -245,215 +249,205 @@ extension MCPToolbox {
         }
     }
 
-    /// The content's parameters with the settings' values (all checked; nothing applied on an error).
-    static func readContent(_ r: inout SettingsReader, into content: ViewportContent) throws -> ViewportContent {
+    /// The content's parameters with the settings' values; a value that cannot be used keeps the current one (noted).
+    static func readContent(_ r: inout SettingsReader, into content: ViewportContent) -> ViewportContent {
         let km30 = 0.0...30_000.0
-        func point(_ key: String) throws -> GeoPoint? {
-            guard let p = try r.numbers(key, count: 2) else { return nil }
-            guard (-90...90).contains(p[0]), (-180...180).contains(p[1]) else { throw ToolFailure("\(r.path).\(key): not a latitude, longitude.") }
+        func point(_ key: String) -> GeoPoint? {
+            guard let p = r.numbers(key, count: 2) else { return nil }
+            guard (-90...90).contains(p[0]), (-180...180).contains(p[1]) else {
+                r.refuse(key, "a latitude, longitude")
+                return nil
+            }
             return GeoPoint(latitude: p[0], longitude: p[1])
+        }
+        /// bottom_m and top_m as a pair: both left out when the top would not be above the bottom.
+        func layer(_ bottom: Double, _ top: Double) -> (Double, Double) {
+            let b = r.number("bottom_m", km30), t = r.number("top_m", km30)
+            guard b != nil || t != nil else { return (bottom, top) }
+            guard (t ?? top) > (b ?? bottom) else {
+                r.notes.append("\(r.path): top_m must be above bottom_m; top_m and bottom_m not applied.")
+                return (bottom, top)
+            }
+            return (b ?? bottom, t ?? top)
         }
         switch content {
         case .ppi:
             return content
         case .verticalSection(var p):
-            if let s = try point("start") { p.start = s }
-            if let e = try point("end") { p.end = e }
-            if let b = try r.number("bottom_m", km30) { p.bottom = b }
-            if let t = try r.number("top_m", km30) { p.top = t }
-            guard p.top > p.bottom else { throw ToolFailure("\(r.path): top_m must be above bottom_m.") }
-            if let a = try r.bool("auto_height") { p.autoHeight = a }
-            if let s = try r.number("slab_m", 0...20_000) { p.slabHalfWidth = s }
-            if let o = try r.word("slab_operator", operatorWords) { p.slabOperator = o }
-            if let m = try r.word("mode", samplingWords) { p.mode = m }
-            if let b = try r.bool("beam_lines") { p.beamCentreLines = b }
-            if let s = try r.sweeps("sweeps") { p.selection = s }
+            if let s = point("start") { p.start = s }
+            if let e = point("end") { p.end = e }
+            (p.bottom, p.top) = layer(p.bottom, p.top)
+            if let a = r.bool("auto_height") { p.autoHeight = a }
+            if let s = r.number("slab_m", 0...ViewerModel.slabSteps.last!) { p.slabHalfWidth = s }
+            if let o = r.word("slab_operator", operatorWords) { p.slabOperator = o }
+            if let m = r.word("mode", samplingWords) { p.mode = m }
+            if let b = r.bool("beam_lines") { p.beamCentreLines = b }
+            if let s = r.sweeps("sweeps") { p.selection = s }
             return .verticalSection(p)
         case .cappi(var p):
-            if let h = try r.number("height_m", km30) { p.height = h }
-            if let b = try r.bool("pseudo") { p.pseudo = b }
-            if let m = try r.word("mode", samplingWords) { p.mode = m }
-            if let s = try r.sweeps("sweeps") { p.selection = s }
+            if let h = r.number("height_m", km30) { p.height = h }
+            if let b = r.bool("pseudo") { p.pseudo = b }
+            if let m = r.word("mode", samplingWords) { p.mode = m }
+            if let s = r.sweeps("sweeps") { p.selection = s }
             return .cappi(p)
         case .max(var p):
-            if let b = try r.number("bottom_m", km30) { p.bottom = b }
-            if let t = try r.number("top_m", km30) { p.top = t }
-            guard p.top > p.bottom else { throw ToolFailure("\(r.path): top_m must be above bottom_m.") }
-            if let o = try r.word("operator", operatorWords) { p.operator = o }
-            if let b = try r.bool("side_panels") { p.sidePanels = b }
-            if let m = try r.word("panel_mode", samplingWords) { p.panelMode = m }
-            if let s = try r.sweeps("sweeps") { p.selection = s }
+            (p.bottom, p.top) = layer(p.bottom, p.top)
+            if let o = r.word("operator", operatorWords) { p.operator = o }
+            if let b = r.bool("side_panels") { p.sidePanels = b }
+            if let m = r.word("panel_mode", samplingWords) { p.panelMode = m }
+            if let s = r.sweeps("sweeps") { p.selection = s }
             return .max(p)
         case .echoTop(var p):
-            if let t = try r.number("threshold_dbz", -10...80) { p.threshold = t }
-            if let o = try r.word("output", echoTopWords) { p.output = o }
-            if let s = try r.sweeps("sweeps") { p.selection = s }
+            if let t = r.number("threshold_dbz", -10...80) { p.threshold = t }
+            if let o = r.word("output", echoTopWords) { p.output = o }
+            if let s = r.sweeps("sweeps") { p.selection = s }
             return .echoTop(p)
         case .vil(var p):
-            if let c = try r.number("cap_dbz", 30...80) { p.cap = c }
-            if let s = try r.sweeps("sweeps") { p.selection = s }
+            if let c = r.number("cap_dbz", 30...80) { p.cap = c }
+            if let s = r.sweeps("sweeps") { p.selection = s }
             return .vil(p)
         case .hail(var p):
-            if let w = try r.word("product", HailProduct.allCases.map { ($0.rawValue, $0) }) { p.product = w }
+            if let w = r.word("product", HailProduct.allCases.map { ($0.rawValue, $0) }) { p.product = w }
             return .hail(p)
         case .volume3D(var p):
-            if let m = try r.word("mode", modeWords) { p.mode = m }
-            if let preset = try r.nullableString("preset", maxLength: 20) {
-                if let id = preset, !presetNames.contains(id) { throw ToolFailure("\(r.path).preset: unknown preset \(id).") }
-                p.preset = preset
+            if let m = r.word("mode", modeWords) { p.mode = m }
+            if let preset = r.nullableString("preset", maxLength: 20) {
+                if let id = preset, !presetNames.contains(id) {
+                    r.refuse("preset", "one of " + presetNames.joined(separator: ", "))
+                } else {
+                    p.preset = preset
+                }
             }
-            if let q = try r.word("quality", qualityWords) { p.quality = q }
-            if let s = try r.word("sampling", samplingWords) { p.sampling = s }
-            if let e = try r.nullableNumber("exaggeration", 1...20) { p.exaggeration = e }
-            if let f = try r.nullableNumber("floor_m", -1000...30_000) { p.floor = f }
-            if let c = try r.nullableNumber("ceiling_m", -1000...30_000) { p.ceiling = c }
-            if let b = try r.bool("clip_on") { p.clipEnabled = b }
-            if let b = try r.bool("section_clip") { p.sectionClip = b }
-            if let s = try r.number("opacity_shift", -100...100) { p.opacityShift = s }
-            if let g = try r.number("opacity_gain", 0.05...20) { p.opacityGain = g }
-            if let b = try r.bool("shadow") { p.showsShadow = b }
-            if let b = try r.bool("cones") { p.showsSweepCones = b }
-            if let f = try r.string("fusion", maxLength: 20) {
+            if let q = r.word("quality", qualityWords) { p.quality = q }
+            if let s = r.word("sampling", samplingWords) { p.sampling = s }
+            if let e = r.nullableNumber("exaggeration", ViewerModel.exaggerationRange) { p.exaggeration = e }
+            if let f = r.nullableNumber("floor_m", ViewerModel.floorCeilingRange) { p.floor = f }
+            if let c = r.nullableNumber("ceiling_m", ViewerModel.floorCeilingRange) { p.ceiling = c }
+            if let b = r.bool("clip_on") { p.clipEnabled = b }
+            if let b = r.bool("section_clip") { p.sectionClip = b }
+            if let s = r.number("opacity_shift", ViewerModel.opacityShiftRange) { p.opacityShift = s }
+            if let g = r.number("opacity_gain", 0.05...20) { p.opacityGain = g }
+            if let b = r.bool("shadow") { p.showsShadow = b }
+            if let b = r.bool("cones") { p.showsSweepCones = b }
+            if let f = r.string("fusion", maxLength: 20) {
                 switch f {
                 case "none": p.fusion = .none
                 case "height": p.fusion = .height
-                default:
-                    guard f.wholeMatch(of: /[A-Za-z0-9_]{1,20}/) != nil else { throw ToolFailure("\(r.path).fusion: not a quantity.") }
-                    p.fusion = .quantity(Quantity(f.uppercased()))
+                case _ where f.wholeMatch(of: /[A-Za-z0-9_]{1,20}/) != nil: p.fusion = .quantity(Quantity(f.uppercased()))
+                default: r.refuse("fusion", "none, height or a quantity")
                 }
             }
-            let far = -2_000_000.0...2_000_000.0
-            if r.has("region") {
-                if var g = try r.nullableObject("region") {
-                    let region = VolumeRegion(centre: SIMD2(try g.required("x_m", far), try g.required("y_m", far)),
-                                              halfSize: try g.required("half_m", 1000...1_000_000),
-                                              bottom: try g.required("bottom_m", -1000...30_000), top: try g.required("top_m", 0...40_000))
-                    guard region.top > region.bottom else { throw ToolFailure("\(r.path).region: top_m must be above bottom_m.") }
-                    _ = g.finish()
-                    p.region = region
-                } else {
-                    p.region = nil
-                }
+            // Local metres from the radar: as far as dragging the box on a zoomed-out map, or zooming the camera out
+            // about a point off its target, takes them.
+            let far = -2e7...2e7
+            if let region = r.nullablePart("region", { g in
+                let region = VolumeRegion(centre: SIMD2(try g.required("x_m", far), try g.required("y_m", far)),
+                                          halfSize: try g.required("half_m", 1000...ViewerModel.regionHalfSizes.upperBound),
+                                          bottom: try g.required("bottom_m", -1000...30_000), top: try g.required("top_m", 0...40_000))
+                guard region.top > region.bottom else { throw ToolFailure("\(g.path).top_m must be above bottom_m") }
+                return region
+            }) {
+                p.region = region
             }
-            if r.has("camera") {
-                if var g = try r.nullableObject("camera") {
-                    guard let t = try g.numbers("target_m", count: 3), t.allSatisfy({ far.contains($0) }) else {
-                        throw ToolFailure("\(r.path).camera.target_m: three numbers (m) expected.")
-                    }
-                    p.camera = OrbitCamera(target: SIMD3(t[0], t[1], t[2]), azimuth: try g.required("azimuth_deg", -720...720),
-                                           elevation: try g.required("elevation_deg", -90...90), distance: try g.required("distance_m", 1...10_000_000))
-                    _ = g.finish()
-                } else {
-                    p.camera = nil
-                }
+            if let camera = r.nullablePart("camera", { g in
+                let t = try g.requiredNumbers("target_m", count: 3, far)
+                return OrbitCamera(target: SIMD3(t[0], t[1], t[2]), azimuth: try g.required("azimuth_deg", -720...720),
+                                   elevation: try g.required("elevation_deg", -90...90), distance: try g.required("distance_m", 1...1e8))
+            }) {
+                p.camera = camera
             }
-            if r.has("clip") {
-                if var g = try r.nullableObject("clip") {
-                    guard let pt = try g.numbers("point_m", count: 3), pt.allSatisfy({ far.contains($0) }),
-                          let n = try g.numbers("normal", count: 3), n.allSatisfy({ (-1.0...1.0).contains($0) }), n.contains(where: { $0 != 0 }) else {
-                        throw ToolFailure("\(r.path).clip: point_m and normal (three numbers each) expected.")
-                    }
-                    p.clipPlane = ClipPlane3D(point: SIMD3(pt[0], pt[1], pt[2]), normal: SIMD3(n[0], n[1], n[2]))
-                    _ = g.finish()
-                } else {
-                    p.clipPlane = nil
-                }
+            if let clip = r.nullablePart("clip", { g in
+                let pt = try g.requiredNumbers("point_m", count: 3, far), n = try g.requiredNumbers("normal", count: 3, -1...1)
+                guard n.contains(where: { $0 != 0 }) else { throw ToolFailure("\(g.path).normal must not be zero") }
+                return ClipPlane3D(point: SIMD3(pt[0], pt[1], pt[2]), normal: SIMD3(n[0], n[1], n[2]))
+            }) {
+                p.clipPlane = clip
             }
             return .volume3D(p)
         }
     }
 
-    /// The top-level `settings` (applied last): everything in it is checked before anything changes.
+    /// The top-level `settings` (applied last). As in a viewport's: a value that cannot be used is left out with a
+    /// note, a part that is all or nothing (the storm motion, the cursor, one caliper) likewise, and the rest applies.
     func applyViewSettings(_ value: JSONValue) throws -> [String] {
         var r = try SettingsReader(value, path: "settings")
-        let protocolNumber = try r.nullableNumber("protocol", 1...9).map { $0.map { Int($0) } }
-        let locked = try r.bool("colours_locked")
-        let follow = try r.bool("sections_follow_cursor")
-        let loop = try r.nullableNumber("loop_length", 2...1000).map { $0.map { Int($0) } }
-        let freezing = try r.nullableNumber("freezing_level_m", 0...8000)
-        var composite: CompositeSettings?
-        if r.has("composite") {
-            var g = try r.object("composite")
+        let protocolNumber = r.nullableInteger("protocol", 1...9)
+        let locked = r.bool("colours_locked")
+        let follow = r.bool("sections_follow_cursor")
+        let loop = r.nullableInteger("loop_length", 2...100_000)
+        let freezing = r.nullableNumber("freezing_level_m", Self.freezingLevels)
+        let radarCount = model.radars.count
+        let composite = r.part("composite") { [model] g in
             var c = model.compositeSettings
-            if let m = try g.word("method", Self.methodWords) { c.method = m }
-            if g.has("diagnostic") {
-                if let pair = try g.numbers("diagnostic", count: 2, quiet: true) {
-                    let a = Int(pair[0]), b = Int(pair[1])
-                    guard model.radars.indices.contains(a), model.radars.indices.contains(b), a != b else {
-                        throw ToolFailure("settings.composite.diagnostic: radars \(a) and \(b) are not both loaded.")
-                    }
+            if let m = g.word("method", Self.methodWords) { c.method = m }
+            if case .array(let pair)? = g.value("diagnostic") {
+                // Indices of loaded radars: 1e19, −1, 0.5 or NaN are refused, never converted.
+                if pair.count == 2, let a = SettingsReader.integer(pair[0], 0...max(0, radarCount - 1)),
+                   let b = SettingsReader.integer(pair[1], 0...max(0, radarCount - 1)), a != b {
                     c.diagnostic = .difference(a, b)
-                } else if let w = try g.word("diagnostic", [("value", CompositeDiagnostic.value), ("source", .source),
-                                                            ("beam_height", .beamHeight), ("coverage", .coverage)]) {
-                    c.diagnostic = w
+                } else {
+                    g.refuse("diagnostic", "two different indices of loaded radars (0…\(max(0, radarCount - 1)))")
                 }
+            } else if let w = g.word("diagnostic", [("value", CompositeDiagnostic.value), ("source", .source),
+                                                     ("beam_height", .beamHeight), ("coverage", .coverage)]) {
+                c.diagnostic = w
             }
-            if let t = try g.number("tolerance_s", 0...7200) { c.tolerance = t }
-            if let b = try g.bool("dual_doppler") { c.dualDoppler = b }
-            if let s = try g.number("range_scale_m", 1000...2_000_000) { c.weighting.rangeScale = s }
-            if let s = try g.number("height_scale_m", 10...100_000) { c.weighting.heightScale = s }
-            if let u = try g.number("undetect_dbz", -100...20) { c.weighting.undetectValue = u }
-            r.notes += g.finish()
-            composite = c
+            if let t = g.number("tolerance_s", 0...7200) { c.tolerance = t }
+            if let b = g.bool("dual_doppler") { c.dualDoppler = b }
+            if let s = g.number("range_scale_m", 1000...2_000_000) { c.weighting.rangeScale = s }
+            if let s = g.number("height_scale_m", 10...100_000) { c.weighting.heightScale = s }
+            if let u = g.number("undetect_dbz", -100...20) { c.weighting.undetectValue = u }
+            return c
         }
         var radarSettings: [(id: String, visible: Bool?, weight: Double?)] = []
-        for (n, item) in (try r.array("radars", maxCount: 16) ?? []).enumerated() {
-            var g = try SettingsReader(item, path: "settings.radars[\(n)]")
-            guard let id = try g.string("id", maxLength: 40) else { throw ToolFailure("settings.radars[\(n)].id is missing.") }
-            radarSettings.append((id, try g.bool("visible"), try g.number("weight", 0.05...10)))
-            r.notes += g.finish()
+        for (n, item) in (r.array("radars", maxCount: 16) ?? []).enumerated() {
+            let read = SettingsReader.read(item, path: "settings.radars[\(n)]", into: &r.notes) { g in
+                guard let id = g.string("id", maxLength: 40) else { throw ToolFailure("\(g.path).id is missing") }
+                return (id: id, visible: g.bool("visible"), weight: g.number("weight", 0.05...10))
+            }
+            if let read { radarSettings.append(read) }
         }
-        var cells: (like: Bool?, follow: Bool?, track: Int??) = (nil, nil, nil)
-        if r.has("cells") {
-            var g = try r.object("cells")
-            cells = (try g.bool("like_with_like"), try g.bool("follow"), try g.nullableNumber("track", 0...1_000_000).map { $0.map { Int($0) } })
-            r.notes += g.finish()
+        let cells = r.part("cells") { g in
+            (like: g.bool("like_with_like"), follow: g.bool("follow"), track: g.nullableInteger("track", 0...Int(Int32.max)))
         }
-        var panels: [String: Bool] = [:]
-        if r.has("panels") {
-            var g = try r.object("panels")
-            for key in ["cells", "vad", "qvp", "dealias", "environment"] { if let b = try g.bool(key) { panels[key] = b } }
-            r.notes += g.finish()
-        }
-        let firstGuess = try r.word("first_guess", Self.firstGuessWords)
-        var calipers: [CaliperRequest]?
-        if let items = try r.array("calipers", maxCount: 20) {
-            calipers = try items.enumerated().map { n, item in
-                var g = try SettingsReader(item, path: "settings.calipers[\(n)]")
-                guard let key = try g.string("volume", maxLength: 2048), let sweep = try g.number("sweep", 0...60),
-                      let from = try g.numbers("from", count: 2) else { throw ToolFailure("settings.calipers[\(n)]: volume, sweep and from are needed.") }
-                var to: [Double]?
-                if let raw = g.value("to"), raw != .null { to = try g.numbers("to", count: 2) }
-                let quantity = try g.nullableString("quantity", maxLength: 20) ?? nil
-                r.notes += g.finish()
-                for p in [from, to].compactMap({ $0 }) where !(-90...90).contains(p[0]) || !(-180...180).contains(p[1]) {
-                    throw ToolFailure("settings.calipers[\(n)]: not a latitude, longitude.")
+        let panels = r.part("panels") { g -> [String: Bool] in
+            var panels: [String: Bool] = [:]
+            for key in ["cells", "vad", "qvp", "dealias", "environment"] { if let b = g.bool(key) { panels[key] = b } }
+            return panels
+        } ?? [:]
+        let firstGuess = r.word("first_guess", Self.firstGuessWords)
+        let calipers = r.array("calipers", maxCount: 20).map { items in
+            items.enumerated().compactMap { n, item in
+                SettingsReader.read(item, path: "settings.calipers[\(n)]", into: &r.notes) { g in
+                    guard let key = g.string("volume", maxLength: 2048) else { throw ToolFailure("\(g.path).volume is missing") }
+                    let sweep = try g.requiredInteger("sweep", 0...60)
+                    let from = try g.requiredNumbers("from", count: 2, -180...180)
+                    let to = g.value("to") == nil || g.object["to"] == .null ? nil : try g.requiredNumbers("to", count: 2, -180...180)
+                    let quantity = g.nullableString("quantity", maxLength: 20) ?? nil
+                    for p in [from, to].compactMap({ $0 }) where !(-90...90).contains(p[0]) {
+                        throw ToolFailure("\(g.path): not a latitude, longitude")
+                    }
+                    return CaliperRequest(volumeKey: key, sweepIndex: sweep, from: LatLon(latitude: from[0], longitude: from[1]),
+                                          to: to.map { LatLon(latitude: $0[0], longitude: $0[1]) }, quantity: quantity.map { Quantity($0.uppercased()) })
                 }
-                return CaliperRequest(volumeKey: key, sweepIndex: Int(sweep), from: LatLon(latitude: from[0], longitude: from[1]),
-                                      to: to.map { LatLon(latitude: $0[0], longitude: $0[1]) }, quantity: quantity.map { Quantity($0.uppercased()) })
             }
         }
-        var motion: StormMotion?
-        if r.has("storm_motion") {
-            var g = try r.object("storm_motion")
-            let u = try g.required("u_ms", -100...100), v = try g.required("v_ms", -100...100)
-            let label = try g.string("label", maxLength: 80) ?? "saved view"
-            guard !label.unicodeScalars.contains(where: SavedEvent.isUnsafeScalar) else { throw ToolFailure("settings.storm_motion.label: control characters.") }
-            r.notes += g.finish()
-            motion = .fixed(u: u, v: v, label: label)
+        let motion = r.part("storm_motion") { g -> StormMotion in
+            let u = try g.required("u_ms", Self.stormMotionComponents), v = try g.required("v_ms", Self.stormMotionComponents)
+            let label = g.string("label", maxLength: 80) ?? "saved view"
+            guard !label.unicodeScalars.contains(where: SavedEvent.isUnsafeScalar) else { throw ToolFailure("\(g.path).label has control characters") }
+            return .fixed(u: u, v: v, label: label)
         }
-        var cursor: (point: GeoPoint, height: Double?, time: Date?, viewport: Int)?
-        if r.has("cursor") {
-            var g = try r.object("cursor")
+        let cursor = r.part("cursor") { g -> (point: GeoPoint, height: Double?, time: Date?, viewport: Int) in
             let lat = try g.required("lat", -90...90), lon = try g.required("lon", -180...180)
-            let height = try g.nullableNumber("height_m", -1000...40_000) ?? nil
-            let time = try g.nullableString("time", maxLength: 40).flatMap { $0 }.map { text in
-                guard let t = SavedEvent.parseTime(text) else { throw ToolFailure("settings.cursor.time must be a UTC time.") }
-                return t
+            let height = g.nullableNumber("height_m", -1000...40_000) ?? nil
+            var time: Date?
+            if let text = g.nullableString("time", maxLength: 40) ?? nil {
+                guard let t = SavedEvent.parseTime(text) else { throw ToolFailure("\(g.path).time must be a UTC time") }
+                time = t
             }
-            let viewport = Int(try g.required("viewport", 0...3))
-            r.notes += g.finish()
-            cursor = (GeoPoint(latitude: lat, longitude: lon), height, time, viewport)
+            let viewport = try g.requiredInteger("viewport", 0...3)
+            return (GeoPoint(latitude: lat, longitude: lon), height, time, viewport)
         }
         var notes = r.finish()
 
@@ -472,15 +466,15 @@ extension MCPToolbox {
         }
         for s in radarSettings {
             guard let radar = model.radars.first(where: { $0.id == s.id }) else {
-                notes.append("settings.radars: \(s.id) is not loaded.")
+                notes.append("settings.radars: \(s.id) is not loaded; not applied.")
                 continue
             }
             if let v = s.visible, v != radar.visible { model.setRadarVisible(s.id, v) }
             if let w = s.weight, w != radar.weight { model.setRadarWeight(s.id, w) }
         }
-        if let like = cells.like, like != model.analysis.settings.likeWithLike { model.toggleLikeWithLike() }
-        if let track = cells.track, track != model.analysis.settings.selectedTrack { model.selectTrack(track) }
-        if let f = cells.follow, f != model.analysis.settings.followCell { model.toggleFollowCell() }
+        if let like = cells?.like, like != model.analysis.settings.likeWithLike { model.toggleLikeWithLike() }
+        if let track = cells?.track, track != model.analysis.settings.selectedTrack { model.selectTrack(track) }
+        if let f = cells?.follow, f != model.analysis.settings.followCell { model.toggleFollowCell() }
         if let b = panels["cells"], b != model.analysis.settings.cellPanel { model.toggleCellPanel() }
         if let b = panels["dealias"], b != model.analysis.settings.dealiasPanel { model.toggleDealiasPanel() }
         if let b = panels["vad"] { model.analysis.settings.vadPanel = b }
@@ -499,7 +493,7 @@ extension MCPToolbox {
             if model.viewports.indices.contains(cursor.viewport) {
                 model.pinned = (Cursor4D(point: cursor.point, height: cursor.height, time: cursor.time), cursor.viewport)
             } else {
-                notes.append("settings.cursor: viewport \(cursor.viewport) is not in the layout.")
+                notes.append("settings.cursor: viewport \(cursor.viewport) is not in the layout; not applied.")
             }
         }
         if let protocolNumber { model.protocolNumber = protocolNumber }
@@ -523,12 +517,14 @@ extension MCPToolbox {
         var unshifted = p
         unshifted.opacityShift = 0
         guard let base = visibleFloor(unshifted, quantity: quantity) else { return nil }
-        return max(-100, min(100, floor - base))
+        return min(max(floor - base, ViewerModel.opacityShiftRange.lowerBound), ViewerModel.opacityShiftRange.upperBound)
     }
 }
 
-/// Reads one settings object: typed, range-checked values; keys it does not know become notes (a newer
-/// RadarView's settings), never errors.
+/// Reads one settings object: typed, range-checked values. A value it cannot use (wrong type, out of range, not a
+/// whole number where one is needed) is left out with a note and the rest of the object still applies; keys it does
+/// not know become notes too (a newer RadarView's settings). Nothing here throws but a part that is all or nothing
+/// (`required`), and `part` turns that into a note.
 struct SettingsReader {
     let object: [String: JSONValue]
     let path: String
@@ -536,8 +532,8 @@ struct SettingsReader {
     var notes: [String] = []
 
     init(_ value: JSONValue, path: String) throws {
-        guard case .object(let o) = value else { throw ToolFailure("\(path) must be an object.") }
-        guard o.count <= 64 else { throw ToolFailure("\(path) has too many entries.") }
+        guard case .object(let o) = value else { throw ToolFailure("\(path) must be an object") }
+        guard o.count <= 64 else { throw ToolFailure("\(path) has too many entries") }
         object = o
         self.path = path
     }
@@ -549,113 +545,181 @@ struct SettingsReader {
         return object[key]
     }
 
-    private func fail(_ key: String, _ what: String) -> ToolFailure { ToolFailure("\(path).\(key) must be \(what).") }
+    /// Leaves `key` out, with a note saying what it must be.
+    mutating func refuse(_ key: String, _ what: String) {
+        notes.append("\(path).\(key) must be \(what); not applied.")
+    }
 
-    mutating func bool(_ key: String) throws -> Bool? {
+    private mutating func refused<T>(_ key: String, _ what: String) -> T? {
+        refuse(key, what)
+        return nil
+    }
+
+    static func describe(_ range: ClosedRange<Double>) -> String { "a number in \(range.lowerBound)…\(range.upperBound)" }
+    static func describe(_ range: ClosedRange<Int>) -> String { "a whole number in \(range.lowerBound)…\(range.upperBound)" }
+
+    /// A finite number in `range`.
+    static func number(_ value: JSONValue, _ range: ClosedRange<Double>) -> Double? {
+        guard let n = value.doubleValue, n.isFinite, range.contains(n) else { return nil }
+        return n
+    }
+
+    /// A whole number in `range`: 1e19, 2.5 and NaN are refused, never converted (`Int(_:)` traps on them).
+    static func integer(_ value: JSONValue, _ range: ClosedRange<Int>) -> Int? {
+        guard let d = value.doubleValue, let n = Int(exactly: d), range.contains(n) else { return nil }
+        return n
+    }
+
+    mutating func bool(_ key: String) -> Bool? {
         guard let v = value(key) else { return nil }
-        guard let b = v.boolValue else { throw fail(key, "true or false") }
+        guard let b = v.boolValue else { return refused(key, "true or false") }
         return b
     }
 
-    mutating func number(_ key: String, _ range: ClosedRange<Double>) throws -> Double? {
+    mutating func number(_ key: String, _ range: ClosedRange<Double>) -> Double? {
         guard let v = value(key) else { return nil }
-        guard let n = v.doubleValue, n.isFinite, range.contains(n) else { throw fail(key, "a number in \(range.lowerBound)…\(range.upperBound)") }
+        guard let n = Self.number(v, range) else { return refused(key, Self.describe(range)) }
         return n
     }
 
-    mutating func required(_ key: String, _ range: ClosedRange<Double>) throws -> Double {
-        guard let n = try number(key, range) else { throw ToolFailure("\(path).\(key) is missing.") }
+    mutating func integer(_ key: String, _ range: ClosedRange<Int>) -> Int? {
+        guard let v = value(key) else { return nil }
+        guard let n = Self.integer(v, range) else { return refused(key, Self.describe(range)) }
         return n
     }
 
-    /// nil: absent; .some(nil): null.
-    mutating func nullableNumber(_ key: String, _ range: ClosedRange<Double>) throws -> Double?? {
+    /// nil: absent or refused; .some(nil): null.
+    mutating func nullableNumber(_ key: String, _ range: ClosedRange<Double>) -> Double?? {
         guard let v = value(key) else { return nil }
         if v == .null { return .some(nil) }
-        return .some(try number(key, range))
+        return number(key, range).map { .some($0) }
     }
 
-    mutating func string(_ key: String, maxLength: Int) throws -> String? {
+    /// nil: absent or refused; .some(nil): null.
+    mutating func nullableInteger(_ key: String, _ range: ClosedRange<Int>) -> Int?? {
+        guard let v = value(key) else { return nil }
+        if v == .null { return .some(nil) }
+        return integer(key, range).map { .some($0) }
+    }
+
+    /// In a part that is all or nothing: missing or unusable, the part is left out (see `part`).
+    mutating func required(_ key: String, _ range: ClosedRange<Double>) throws -> Double {
+        guard let v = value(key) else { throw ToolFailure("\(path).\(key) is missing") }
+        guard let n = Self.number(v, range) else { throw ToolFailure("\(path).\(key) must be \(Self.describe(range))") }
+        return n
+    }
+
+    mutating func requiredInteger(_ key: String, _ range: ClosedRange<Int>) throws -> Int {
+        guard let v = value(key) else { throw ToolFailure("\(path).\(key) is missing") }
+        guard let n = Self.integer(v, range) else { throw ToolFailure("\(path).\(key) must be \(Self.describe(range))") }
+        return n
+    }
+
+    /// Exactly `count` numbers in `range`.
+    mutating func requiredNumbers(_ key: String, count: Int, _ range: ClosedRange<Double>) throws -> [Double] {
+        guard let v = value(key) else { throw ToolFailure("\(path).\(key) is missing") }
+        guard let items = v.arrayValue, items.count == count else { throw ToolFailure("\(path).\(key) must be \(count) numbers") }
+        let numbers = items.compactMap { Self.number($0, range) }
+        guard numbers.count == count else { throw ToolFailure("\(path).\(key) must be \(count) numbers in \(range.lowerBound)…\(range.upperBound)") }
+        return numbers
+    }
+
+    mutating func string(_ key: String, maxLength: Int) -> String? {
         guard let v = value(key) else { return nil }
         guard let s = v.stringValue, s.count <= maxLength, !s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
-            throw fail(key, "a string of at most \(maxLength) characters")
+            return refused(key, "a string of at most \(maxLength) characters")
         }
         return s
     }
 
-    mutating func nullableString(_ key: String, maxLength: Int) throws -> String?? {
+    /// nil: absent or refused; .some(nil): null.
+    mutating func nullableString(_ key: String, maxLength: Int) -> String?? {
         guard let v = value(key) else { return nil }
         if v == .null { return .some(nil) }
-        return .some(try string(key, maxLength: maxLength))
+        return string(key, maxLength: maxLength).map { .some($0) }
     }
 
-    mutating func word<T>(_ key: String, _ table: [(String, T)]) throws -> T? {
+    mutating func word<T>(_ key: String, _ table: [(String, T)]) -> T? {
         guard let v = value(key) else { return nil }
         guard let s = v.stringValue, let hit = table.first(where: { $0.0 == s }) else {
-            throw fail(key, "one of " + table.map(\.0).joined(separator: ", "))
+            return refused(key, "one of " + table.map(\.0).joined(separator: ", "))
         }
         return hit.1
     }
 
-    /// Exactly `count` numbers; `quiet`: nil (not an error) when the value is not an array.
-    mutating func numbers(_ key: String, count: Int, quiet: Bool = false) throws -> [Double]? {
+    /// Exactly `count` finite numbers.
+    mutating func numbers(_ key: String, count: Int) -> [Double]? {
         guard let v = value(key) else { return nil }
-        guard let items = v.arrayValue else {
-            if quiet { return nil }
-            throw fail(key, "\(count) numbers")
-        }
+        guard let items = v.arrayValue, items.count == count else { return refused(key, "\(count) numbers") }
         let numbers = items.compactMap(\.doubleValue).filter(\.isFinite)
-        guard items.count == count, numbers.count == count else { throw fail(key, "\(count) numbers") }
+        guard numbers.count == count else { return refused(key, "\(count) numbers") }
         return numbers
     }
 
-    mutating func strings(_ key: String, maxCount: Int, maxLength: Int) throws -> [String]? {
+    mutating func strings(_ key: String, maxCount: Int, maxLength: Int) -> [String]? {
         guard let v = value(key) else { return nil }
-        guard let items = v.arrayValue, items.count <= maxCount else { throw fail(key, "a list of at most \(maxCount) names") }
-        return try items.map { item in
-            guard let s = item.stringValue, (1...maxLength).contains(s.count), s.wholeMatch(of: /[A-Za-z0-9_]+/) != nil else {
-                throw fail(key, "a list of quantity names")
-            }
+        guard let items = v.arrayValue, items.count <= maxCount else { return refused(key, "a list of at most \(maxCount) names") }
+        let names = items.compactMap { item -> String? in
+            guard let s = item.stringValue, (1...maxLength).contains(s.count), s.wholeMatch(of: /[A-Za-z0-9_]+/) != nil else { return nil }
             return s
         }
+        guard names.count == items.count else { return refused(key, "a list of quantity names") }
+        return names
     }
 
-    mutating func array(_ key: String, maxCount: Int) throws -> [JSONValue]? {
+    mutating func array(_ key: String, maxCount: Int) -> [JSONValue]? {
         guard let v = value(key) else { return nil }
-        guard let items = v.arrayValue, items.count <= maxCount else { throw fail(key, "a list of at most \(maxCount) items") }
+        guard let items = v.arrayValue, items.count <= maxCount else { return refused(key, "a list of at most \(maxCount) items") }
         return items
     }
 
-    mutating func object(_ key: String) throws -> SettingsReader {
-        guard let v = value(key) else { throw ToolFailure("\(path).\(key) is missing.") }
-        return try SettingsReader(v, path: "\(path).\(key)")
+    /// A part that is all or nothing (a camera, a 3D box, the storm motion), read by `read`: when something in it is
+    /// missing or unusable (`read` throws) the whole part is left out with a note. Its own notes are kept.
+    mutating func part<T>(_ key: String, _ read: (inout SettingsReader) throws -> T) -> T? {
+        guard let v = value(key) else { return nil }
+        return Self.read(v, path: "\(path).\(key)", into: &notes, read)
     }
 
-    /// nil: null (or absent).
-    mutating func nullableObject(_ key: String) throws -> SettingsReader? {
-        guard let v = value(key), v != .null else { return nil }
-        return try SettingsReader(v, path: "\(path).\(key)")
+    /// nil: absent or left out; .some(nil): null.
+    mutating func nullablePart<T>(_ key: String, _ read: (inout SettingsReader) throws -> T) -> T?? {
+        guard let v = value(key) else { return nil }
+        if v == .null { return .some(nil) }
+        return part(key, read).map { .some($0) }
+    }
+
+    /// `value` read by `read` as the settings object at `path`; nil, with a note in `notes`, when it cannot be.
+    static func read<T>(_ value: JSONValue, path: String, into notes: inout [String], _ read: (inout SettingsReader) throws -> T) -> T? {
+        do {
+            var reader = try SettingsReader(value, path: path)
+            let result = try read(&reader)
+            notes += reader.finish()
+            return result
+        } catch {
+            let reason = (error as? ToolFailure)?.message ?? "\(path) could not be read"
+            notes.append(reason + "; \(path) not applied.")
+            return nil
+        }
     }
 
     /// `all`, `low_prf`, `doppler` or a list of sweep indices.
-    mutating func sweeps(_ key: String) throws -> SweepSelection? {
+    mutating func sweeps(_ key: String) -> SweepSelection? {
         guard let v = value(key) else { return nil }
         switch v {
         case .string("all"): return .all
         case .string("low_prf"): return .coarseGates
         case .string("doppler"): return .fineGates
         case .array(let items):
-            let n = items.compactMap(\.intValue)
-            guard n.count == items.count, items.count <= 60, n.allSatisfy({ (0...60).contains($0) }) else { throw fail(key, "a list of sweep indices") }
+            let n = items.compactMap { Self.integer($0, 0...60) }
+            guard n.count == items.count, items.count <= 60 else { return refused(key, "a list of sweep indices") }
             return .sweeps(Set(n))
         default:
-            throw fail(key, "all, low_prf, doppler or a list of sweep indices")
+            return refused(key, "all, low_prf, doppler or a list of sweep indices")
         }
     }
 
     /// The notes for keys nobody read (with the notes gathered so far).
     func finish() -> [String] {
         let unknown = Set(object.keys).subtracting(used).sorted()
-        return notes + (unknown.isEmpty ? [] : ["\(path): " + unknown.joined(separator: ", ") + " not known to this RadarView; left out."])
+        return notes + (unknown.isEmpty ? [] : ["\(path): " + unknown.joined(separator: ", ") + " not known to this RadarView; not applied."])
     }
 }

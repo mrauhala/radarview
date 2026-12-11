@@ -474,7 +474,9 @@ and `mesh`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hai
 
 Saved events (chapter 2): `open_event` with `saved: "NAME"` loads a saved event of public data (its radars, source
 options and span; `start`, `end` and the radar arguments are then not needed) and applies its view when the
-loading is done; events made from local files open in the window only. `set_view_state` with `save_as: "NAME"`
+loading is done; events made from local files open in the window only. It loads at most four of the event's radars;
+the others, and any its source no longer lists, are named with the reason in the summary and in
+`saved_event.radars_left_out`. `set_view_state` with `save_as: "NAME"`
 applies the view and then saves the session under that name; a name that is already saved is refused, and nothing
 changes, unless `overwrite_saved: true` is given. `session_status` lists the 20 newest saved events (name, data,
 span; not the notes). Claude cannot delete or rename a saved event.
@@ -483,8 +485,9 @@ span; not the notes). Claude cannot delete or rename a saved event.
 (metres, m/s) — a section's automatic height and slab operator, the VIL cap, the 3D floor, ceiling, clip plane
 and opacity window, each viewport's time and exact camera, the protocol, composite options and radars, panels,
 calipers, the pinned cursor, and the storm motion with its name. `set_view_state` takes them as given (an unknown
-key is a note, not an error), so a `get_view_state` document sets the view back exactly; saved events keep their
-view this way. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
+key is a note, not an error; a value it cannot use, out of range or of the wrong type, is left out with a note and the
+rest applies), so a `get_view_state` document sets the view back exactly, at any value the view's own controls
+reach; saved events keep their view this way. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
 window/level), not the floor height (`settings.volume3d.floor_m`), and has no effect in MIP. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
 
 ## File formats

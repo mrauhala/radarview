@@ -180,9 +180,12 @@ final class SavedEventStore {
         } else {
             url = try newFileURL(for: newName, excluding: [old.url])
         }
+        // Decided before writing: on a case-insensitive volume "Rain A-B 2.json" is "rain a-b 2.json", and removing
+        // the old name would remove what was just written.
+        let sameFile = Self.isSameFile(url, old.url)
         try write(event, to: url)
-        if url != old.url { try? FileManager.default.removeItem(at: old.url) }
-        return Entry(event: event, url: url)
+        if !sameFile { try? FileManager.default.removeItem(at: old.url) }
+        return Entry(event: event, url: sameFile ? old.url : url)
     }
 
     /// A copy under a free name ("Kuopio copy", "Kuopio copy 2", …), saved now.
@@ -272,6 +275,17 @@ final class SavedEventStore {
 
     // MARK: File names
 
+    /// Whether two URLs name one file: their paths equal ignoring case, and, where both exist, the file system says
+    /// they are the same file (on a case-sensitive volume two names differing in case are two files).
+    static func isSameFile(_ a: URL, _ b: URL) -> Bool {
+        guard a.standardizedFileURL.path.lowercased() == b.standardizedFileURL.path.lowercased() else { return false }
+        let key: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        if let x = try? a.resourceValues(forKeys: key).fileResourceIdentifier, let y = try? b.resourceValues(forKeys: key).fileResourceIdentifier {
+            return x.isEqual(y)
+        }
+        return true
+    }
+
     /// A file name (without extension) for an event name: path separators and colons replaced, control and
     /// text-direction characters dropped, white space collapsed, leading and trailing dots and spaces removed, at
     /// most 80 characters and 200 bytes; "Event" when nothing is left.
@@ -296,15 +310,16 @@ final class SavedEventStore {
         return stem.isEmpty ? "Event" : stem
     }
 
-    /// A free file in the folder for `name` (case-insensitive: the Mac's file systems usually are).
+    /// A free file in the folder for `name` (case-insensitive: the Mac's file systems usually are). A file of
+    /// `excluding` (the event's own, when renaming) counts as free, and is returned as it is named on disk.
     private func newFileURL(for name: String, excluding: [URL] = []) throws -> URL {
         let stem = Self.fileStem(for: name)
         let existing = Set(((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).map { $0.lowercased() })
-        let excluded = Set(excluding.map { $0.lastPathComponent.lowercased() })
         for n in 1...9_999 {
             let candidate = (n == 1 ? stem : "\(stem) \(n)") + "." + Self.fileExtension
             let lower = candidate.lowercased()
-            if excluded.contains(lower) || !existing.contains(lower) { return directory.appendingPathComponent(candidate) }
+            if let own = excluding.first(where: { $0.lastPathComponent.lowercased() == lower }) { return own }
+            if !existing.contains(lower) { return directory.appendingPathComponent(candidate) }
         }
         throw SavedEventError.io("No free file name for \"\(name)\" in \(directory.path).")
     }

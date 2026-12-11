@@ -40,7 +40,14 @@ final class SavedEventsModel {
 
     var selected: Row? { rows.first { $0.id == selection } }
 
-    func reload(from store: SavedEventStore, select name: String? = nil) {
+    /// The note field differs from the selected event's saved note.
+    var hasUnsavedNote: Bool { selected.map { noteDraft != $0.note } ?? false }
+
+    /// Reloads the list (after a rename, delete, duplicate, import or a save elsewhere), selecting `name` if given.
+    /// The note being typed stays while the same event is selected, also when it was renamed (`renamed`: its old
+    /// name); it is reset only when another event is selected.
+    func reload(from store: SavedEventStore, select name: String? = nil, renamed: String? = nil) {
+        let previous = selection
         let listing = store.list()
         rows = listing.entries.map { entry in
             let e = entry.event
@@ -53,7 +60,8 @@ final class SavedEventsModel {
         folder = store.directory.path
         if let name { selection = SavedEvent.key(name) }
         if selection == nil || !rows.contains(where: { $0.id == selection }) { selection = rows.first?.id }
-        noteDraft = selected?.note ?? ""
+        let sameEvent = selection == previous || (previous != nil && previous == renamed.map(SavedEvent.key))
+        if !sameEvent { noteDraft = selected?.note ?? "" }
     }
 }
 
@@ -125,7 +133,8 @@ struct SavedEventsView: View {
                         .font(.caption).foregroundStyle(row.missing.isEmpty ? Color.secondary : Color.orange)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 1) {
-                            ForEach(row.files, id: \.self) { path in
+                            // By position: a file listed twice is two rows (as ids they would collide).
+                            ForEach(Array(row.files.enumerated()), id: \.offset) { _, path in
                                 Text((row.missing.contains(path) ? "✕ " : "") + path).font(.caption2.monospaced())
                                     .foregroundStyle(row.missing.contains(path) ? Color.orange : Color.secondary)
                                     .textSelection(.enabled)
@@ -184,10 +193,11 @@ final class SavedEventsWindowController: NSWindowController {
     /// The viewer window the manager was last opened from.
     static var currentViewer: ViewerWindowController? { shared?.viewer }
 
-    /// Reloads the open manager (after a save elsewhere).
+    /// Reloads the open manager (after a save elsewhere). `name` is selected unless a note is being typed for
+    /// the selected event.
     static func refresh(select name: String? = nil) {
         guard let shared, shared.window?.isVisible == true else { return }
-        shared.model.reload(from: shared.store, select: name)
+        shared.model.reload(from: shared.store, select: shared.model.hasUnsavedNote ? nil : name)
     }
 
     private init() {
@@ -233,13 +243,13 @@ final class SavedEventsWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     /// Runs a store action and shows its result (or error) in the status line, then reloads the list.
-    private func perform(select name: String? = nil, _ body: () throws -> String) {
+    private func perform(select name: @autoclosure () -> String? = nil, renamed: String? = nil, _ body: () throws -> String) {
         do {
             let text = try body()
-            model.reload(from: store, select: name)
+            model.reload(from: store, select: name(), renamed: renamed)
             model.status = text
         } catch {
-            model.reload(from: store, select: name)
+            model.reload(from: store, select: name(), renamed: renamed)
             model.status = error.localizedDescription
         }
     }
@@ -255,15 +265,25 @@ final class SavedEventsWindowController: NSWindowController {
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let newName = SavedEvent.cleanName(field.stringValue)
-        perform(select: newName) {
-            do {
-                try store.rename(name, to: newName, overwrite: false)
-            } catch SavedEventError.exists(let other) {
-                guard ViewerWindowController.confirmReplace(other, store: store) else { return "Not renamed" }
-                try store.rename(name, to: newName, overwrite: true)
-            }
-            return "Renamed to “\(newName)”"
+        let store = store
+        var outcome = (text: "Not renamed", select: name)
+        perform(select: outcome.select, renamed: name) {
+            outcome = try Self.rename(name, to: newName, in: store) { ViewerWindowController.confirmReplace($0, store: store) }
+            return outcome.text
         }
+    }
+
+    /// Renames `name`; when another event is called `newName`, replaces it only if `confirmReplace` says so. The
+    /// result's `select` is the event to select afterwards: the renamed one, or `name` when it was not renamed.
+    static func rename(_ name: String, to newName: String, in store: SavedEventStore,
+                       confirmReplace: (String) -> Bool) throws -> (text: String, select: String) {
+        do {
+            try store.rename(name, to: newName, overwrite: false)
+        } catch SavedEventError.exists(let other) {
+            guard confirmReplace(other) else { return ("Not renamed", name) }
+            try store.rename(name, to: newName, overwrite: true)
+        }
+        return ("Renamed to “\(newName)”", newName)
     }
 
     private func delete(_ name: String) {

@@ -1,6 +1,7 @@
 import Foundation
 import RadarData
 import RadarMCP
+import RadarModel
 
 // MARK: MCP (M7)
 
@@ -27,22 +28,61 @@ extension MCPToolbox {
         return event
     }
 
-    /// The radars of a saved event, each from its own source.
-    func savedEventTargets(_ event: SavedEvent) async throws -> [EventTarget] {
+    /// Radars open_event loads at once (its `sites` and `max_radars` take at most 4).
+    static let maximumEventRadars = 4
+
+    /// The radars of a saved event that open_event loads, each from its own source, and those it leaves out with the
+    /// reason (a source this RadarView does not have, a radar its source does not list now, more radars than
+    /// open_event loads): `{"site", "source", "reason"}`. Throws only when none can be loaded.
+    func savedEventTargets(_ event: SavedEvent) async throws -> (targets: [EventTarget], leftOut: [JSONValue]) {
+        let (targets, leftOut) = await Self.savedEventSelection(event, limit: Self.maximumEventRadars,
+                                                                source: { RadarSources.source(id: $0) }, sites: { await Self.sites(of: $0) })
+        guard !targets.isEmpty else {
+            let reasons = leftOut.compactMap { o in o["site"]?.stringValue.map { "\($0) (\(o["reason"]?.stringValue ?? ""))" } }
+            throw ToolFailure("Saved event \"\(event.name)\": no radar can be loaded" + (reasons.isEmpty ? "." : ": " + reasons.joined(separator: "; ") + "."))
+        }
+        return (targets, leftOut)
+    }
+
+    /// `savedEventTargets` with the sources and their radar lists given (tests).
+    static func savedEventSelection(_ event: SavedEvent, limit: Int, source: (String) -> (any RadarSource)?,
+                                  sites: (any RadarSource) async -> [RadarSite]?) async -> (targets: [EventTarget], leftOut: [JSONValue]) {
         var targets: [EventTarget] = []
+        var leftOut: [JSONValue] = []
+        func leave(_ site: String, _ group: SavedEvent.Radars, _ reason: String) {
+            leftOut.append(["site": .string(site), "source": .string(group.source), "reason": .string(reason)])
+        }
         for group in event.radars {
-            guard let source = RadarSources.source(id: group.source) else { continue }
-            let sites = await Self.sites(of: source) ?? []
+            guard let source = source(group.source) else {
+                for id in group.sites { leave(id, group, "source \(group.source) is not in this RadarView") }
+                continue
+            }
+            let listed = await sites(source)
             for id in group.sites {
                 let folded = SiteSearch.fold(id)
-                guard let site = sites.first(where: { SiteSearch.fold($0.id) == folded }) else {
-                    throw ToolFailure("Saved event \"\(event.name)\": \(source.name) does not list radar \(id) now (offline, or the radar is gone).")
+                guard let listed else {
+                    leave(id, group, "\(source.name)'s radar list could not be fetched")
+                    continue
+                }
+                guard let site = listed.first(where: { SiteSearch.fold($0.id) == folded }) else {
+                    leave(id, group, "\(source.name) does not list it now")
+                    continue
+                }
+                guard targets.count < limit else {
+                    leave(id, group, "open_event loads at most \(limit) radars")
+                    continue
                 }
                 targets.append(EventTarget(source: source, site: site, distance: nil, options: group.options))
             }
         }
-        guard !targets.isEmpty else { throw ToolFailure("Saved event \"\(event.name)\" names no radars.") }
-        return Array(targets.prefix(4))
+        return (targets, leftOut)
+    }
+
+    /// " Left out of the saved event: dkrom (dmi does not list it now); fiika (open_event loads at most 4 radars)."
+    /// Empty when nothing was.
+    nonisolated static func leftOutText(_ leftOut: [JSONValue]) -> String {
+        let items = leftOut.compactMap { o in o["site"]?.stringValue.map { "\($0) (\(o["reason"]?.stringValue ?? "left out"))" } }
+        return items.isEmpty ? "" : " Left out of the saved event: " + items.joined(separator: "; ") + "."
     }
 
     /// `set_view_state` `save_as`: the session (what is loaded and the resulting view) saved under `name`. An
@@ -59,6 +99,7 @@ extension MCPToolbox {
         guard let event = savedEvent(named: name) else { throw ToolFailure("Nothing is loaded to save.") }
         do {
             let entry = try store.save(event, overwrite: overwrite)
+            SavedEventsWindowController.refresh()  // an open manager lists it; the user's selection and note stay
             return ["name": .string(entry.event.name), "data": .string(event.dataSummary), "span": .string(event.spanText),
                     "file": .string(entry.url.lastPathComponent)]
         } catch {

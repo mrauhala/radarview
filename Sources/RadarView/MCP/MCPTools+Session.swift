@@ -86,7 +86,9 @@ extension MCPToolbox {
         let perRadar = args.int("max_volumes_per_radar") ?? EventPlanner.maximumVolumes
         let interval = DateInterval(start: start, end: end)
         let waitForAll = (args.string("wait") ?? "all") != "first"
-        let targets = if let saved { try await savedEventTargets(saved) } else { try await eventTargets(args, interval: interval) }
+        // A saved event's radars beyond what open_event loads (or no longer listed) are left out and said so.
+        let targets: [EventTarget], leftOut: [JSONValue]
+        if let saved { (targets, leftOut) = try await savedEventTargets(saved) } else { (targets, leftOut) = (try await eventTargets(args, interval: interval), []) }
         await context.progress(0, of: nil, "Listing volumes of " + targets.prefix(args.strings("sites")?.count ?? (args.int("max_radars") ?? 1))
             .map(\.site.id).joined(separator: ", ") + (args.strings("sites") == nil ? " (or the next nearest radars)" : ""))
 
@@ -204,7 +206,7 @@ extension MCPToolbox {
                 "job_id": .string(job.id), "state": "loading", "load": job.json,
                 "storm_motion_cleared": motionCleared.map { .string($0) } ?? .null,
                 "loaded_volumes": .int(model.volumes.count), "first_loaded": Self.iso(first?.time),
-                "shown_time": Self.iso(model.current?.time),
+                "shown_time": Self.iso(model.current?.time), "radars_left_out": leftOut.isEmpty ? .null : .array(leftOut),
                 "note": .string("Loading continues in the background. session_status shows the progress and, when it is done, "
                     + "the full report (scan types, failures, high-Nyquist sweeps). Tools that need the whole range (list_cells, "
                     + "find_couplets, column_history, render_animation) wait for it; single-volume tools use what is loaded."),
@@ -215,7 +217,7 @@ extension MCPToolbox {
             } ?? ""
             return .data("Loading \(job.total) volume(s) of \(job.sites.joined(separator: ", ")) in the background (\(job.id)); "
                          + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + memory + thinning
-                         + Self.skippedText(skipped) + motionText
+                         + Self.skippedText(skipped) + Self.leftOutText(leftOut) + motionText
                          + (saved?.view != nil ? " The saved view is applied when loading is done." : ""), result)
         }
         guard var report = job.report, job.state == .done else {
@@ -256,10 +258,16 @@ extension MCPToolbox {
                 + Self.skippedText(skipped)
         }
         if let saved, case .object(var o) = report {
-            o["saved_event"] = ["name": .string(saved.name), "view_applied": .bool(saved.view != nil),
-                                "view_notes": .array(viewNotes.notes.map { .string($0) })]
-            summary += "\nSaved event \"\(saved.name)\" opened" + (saved.view == nil ? " (it has no saved view)." : " with its view")
-                + (viewNotes.notes.isEmpty ? (saved.view == nil ? "" : ".") : "; notes: " + viewNotes.notes.prefix(4).joined(separator: " "))
+            // view_applied: the whole saved view, nothing refused (what was is in view_notes, which also holds plain notes).
+            let refused = viewNotes.notes.filter(Self.isRefusal)
+            o["saved_event"] = ["name": .string(saved.name), "has_view": .bool(saved.view != nil),
+                                "view_applied": .bool(saved.view != nil && refused.isEmpty),
+                                "view_notes": .array(viewNotes.notes.map { .string($0) }), "radars_left_out": .array(leftOut)]
+            summary += "\nSaved event \"\(saved.name)\" opened" + (saved.view == nil ? " (it has no saved view)."
+                                                                  : refused.isEmpty ? " with its view" : " with its view in part")
+                + (viewNotes.notes.isEmpty ? (saved.view == nil ? "" : ".")
+                   : "; notes: " + (refused + viewNotes.notes.filter { !Self.isRefusal($0) }).prefix(4).joined(separator: " "))
+                + Self.leftOutText(leftOut)
             return .data(summary, .object(o))
         }
         return .data(summary, report)

@@ -205,6 +205,10 @@ extension MCPToolbox {
         return candidates.map { Quantity($0) }.first { ScaleGroup($0) == group }
     }
 
+    /// A note on a part of a view that was not applied (refused, not valid here, or not fitting the loaded data).
+    /// Every such note says "not applied": the settings reader's, set_view_state's and the saved view's own.
+    nonisolated static func isRefusal(_ note: String) -> Bool { note.contains("not applied") }
+
     /// `doc` with every part the view schema refuses left out (a whole top-level field, one field of a viewport,
     /// one annotation or colour range), and the names of what was left out.
     static func prunedView(_ doc: JSONValue) -> (document: JSONValue, dropped: [String]) {
@@ -263,18 +267,18 @@ extension MCPToolbox {
     /// the elevation when that sweep no longer fits —, then its camera, section and other settings, then cursor,
     /// overlays, analysis settings, colour ranges, annotations, storm motion and focus): a part that no longer
     /// fits the loaded data is skipped with a note instead of stopping the rest. Colour ranges become exactly the
-    /// saved ones. Returns the notes.
+    /// saved ones. Returns the notes; those for a part not applied say so (`isRefusal`).
     func applySavedView(_ raw: JSONValue) -> [String] {
         guard !model.volumes.isEmpty else { return ["Nothing is loaded, so the saved view was not applied."] }
         let (doc, dropped) = Self.prunedView(raw)
-        var notes: [String] = dropped.isEmpty ? [] : ["Left out of the saved view (not valid in this RadarView): "
+        var notes: [String] = dropped.isEmpty ? [] : ["Not valid in this RadarView, so not applied: "
                                                       + dropped.prefix(6).joined(separator: ", ") + (dropped.count > 6 ? ", …" : "") + "."]
         func apply(_ part: JSONValue, _ what: String) -> Bool {
             do {
                 notes += try applyView(part)
                 return true
             } catch {
-                notes.append("\(what): \(error.localizedDescription)")
+                notes.append("\(what) not applied: \(error.localizedDescription)")
                 return false
             }
         }
@@ -303,7 +307,7 @@ extension MCPToolbox {
                 if !ok, let elevation = item["elevation"] {
                     _ = apply(["viewports": [["index": index, "elevation": elevation]]], name(item))
                 } else if !ok {
-                    notes.append("\(name(item)): sweep \(sweep.intValue ?? 0) is not in the loaded volume.")
+                    notes.append("\(name(item)): sweep \(sweep.intValue ?? 0) is not in the loaded volume; not applied.")
                 }
             } else if let elevation = item["elevation"] {
                 _ = apply(["viewports": [["index": index, "elevation": elevation]]], name(item))

@@ -440,7 +440,9 @@ struct BoundaryFrontFit {
         let det = sxx * syy - sxy * sxy
         // Nearly collinear stations (the smaller spread under 2 km): the direction is not determined.
         let trace = sxx + syy
-        let smaller = (trace - ((trace * trace - 4 * det).squareRoot())) / 2
+        // trace² − 4·det = (sxx − syy)² + 4·sxy² ≥ 0; for stations spread evenly (a square) it is 0 and rounding can
+        // make it a tiny negative, whose root is NaN.
+        let smaller = (trace - max(0, trace * trace - 4 * det).squareRoot()) / 2
         guard det > 0, smaller / Double(xy.count) > 2000 * 2000 else { return nil }
         let sx = (syy * sxt - sxy * syt) / det, sy = (sxx * syt - sxy * sxt) / det
         guard (sx * sx + sy * sy).squareRoot() > 1e-6 else { return nil }   // slower than 1 km per 1000 s: undetermined

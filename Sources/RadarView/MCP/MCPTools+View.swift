@@ -56,7 +56,7 @@ extension MCPToolbox {
             "composite": Schema.boolean("Show the composite of all loaded radars"),
             "camera": Schema.object([
                 "lat": Schema.latitude(), "lon": Schema.longitude(),
-                "range_km": Schema.number("Distance from the centre to the nearest edge", minimum: 1, maximum: 1500),
+                "range_km": Schema.number("Distance from the centre to the nearest edge", minimum: 0.001, maximum: 40_000),
             ], description: "Map views: centre and extent (linked map views follow)."),
             "section": Schema.object([
                 "start": Schema.point("Start of the section line"), "end": Schema.point("End of the section line"),
@@ -69,14 +69,14 @@ extension MCPToolbox {
                 ], description: "Instead of start/end: through lat/lon, or a cell's core (from start, else the radar)."),
                 "top_km": km("Top of the section (km MSL)"), "bottom_km": km("Bottom (km MSL)"),
                 "mode": Schema.string("Sampling between sweeps", enum: ["beam", "nearest", "interpolated"]),
-                "slab_km": Schema.number("Half-width of a slab across the line (0 = a plane)", minimum: 0, maximum: 20),
+                "slab_km": Schema.number("Half-width of a slab across the line (0 = a plane)", minimum: 0, maximum: 25),
             ], description: "Vertical section parameters."),
             "cappi": Schema.object(["height_km": km("CAPPI height (km MSL)")], description: "CAPPI parameters."),
             "max": Schema.object([
                 "bottom_km": km("Layer bottom"), "top_km": km("Layer top"),
                 "operator": Schema.string("Column operator (mean: dB mean of the echo gates)", enum: ["max", "mean", "min"]),
             ], description: "MAX (column maximum) parameters."),
-            "echo_top": Schema.object(["threshold_dbz": Schema.number("Echo-top threshold", minimum: 0, maximum: 70)],
+            "echo_top": Schema.object(["threshold_dbz": Schema.number("Echo-top threshold", minimum: -10, maximum: 80)],
                                       description: "Echo-top parameters (height: beam top)."),
             "volume3d": Schema.object([
                 "preset": Schema.string("Look: cores, shell (isosurfaces), hail, winter, faint, columns/zdr (ZDR), lowrho (RHOHV)",
@@ -92,9 +92,9 @@ extension MCPToolbox {
                 "camera": Schema.object([
                     "azimuth_deg": Schema.number("Direction the camera looks from (degrees from north)", minimum: 0, maximum: 360),
                     "elevation_deg": Schema.number("Camera elevation above the horizon", minimum: 2, maximum: 89.5),
-                    "distance_km": Schema.number("Camera distance (default: frames the box)", minimum: 1, maximum: 2000),
+                    "distance_km": Schema.number("Camera distance (default: frames the box)", minimum: 0.1, maximum: 100_000),
                 ], description: "Orbit camera around the box."),
-                "exaggeration": Schema.number("Vertical exaggeration", minimum: 1, maximum: 20),
+                "exaggeration": Schema.number("Vertical exaggeration", minimum: 0.5, maximum: 20),
                 "floor_dbz": Schema.number("Lowest value shown", minimum: -30, maximum: 80),
                 "quality": Schema.string("Brick resolution", enum: ["standard", "high"]),
             ], description: "3D view parameters."),
@@ -152,12 +152,12 @@ extension MCPToolbox {
                                               enum: ShearKernel.allCases.map(\.rawValue)),
             ], description: "Velocity mode and dealiasing options."),
             "analysis": Schema.object([
-                "freezing_level_km": Schema.number("Freezing level (km MSL) for POH in the viewer's cells", minimum: 0, maximum: 6),
+                "freezing_level_km": Schema.number("Freezing level (km MSL) for POH in the viewer's cells", minimum: -0.5, maximum: 8),
                 "freezing_level_estimate": Schema.boolean("true: use each volume's melting-layer estimate instead of a set value"),
             ], description: "Analysis settings."),
             "storm_motion": Schema.object([
                 "from_deg": Schema.number("Direction the storm moves from", minimum: 0, maximum: 360),
-                "speed_ms": Schema.number("Speed", minimum: 0, maximum: 80),
+                "speed_ms": Schema.number("Speed", minimum: 0, maximum: 200),
                 "vad": Schema.boolean("Use each volume's VAD mean wind instead (only if its levels reach 4 km AGL)"),
                 "model": Schema.string("From the environment (environment tool)", enum: ["bunkers_right", "bunkers_left", "mean_wind_0_6km"]),
             ], description: "Storm motion for SRV and the couplet checks; from_deg/speed_ms holds for this event only (open_event of another clears it)."),
@@ -263,7 +263,7 @@ extension MCPToolbox {
                 let r = model.rect(i)
                 let range = camera.metresPerPixel * Double(min(r.width, r.height)) / 2
                 o["camera"] = ["lat": .rounded(camera.centre.latitude, 4), "lon": .rounded(camera.centre.longitude, 4),
-                               "range_km": .rounded(range / 1000, 1)]
+                               "range_km": .rounded(range / 1000, range < 10_000 ? 3 : 1)]
             }
             switch state.content {
             case .verticalSection(let p):
@@ -288,7 +288,7 @@ extension MCPToolbox {
                     let centre = Volume3DGeometry.geoPoint(g.region.centre, site: site)
                     v["region"] = ["lat": .rounded(centre.latitude, 4), "lon": .rounded(centre.longitude, 4),
                                    "half_size_km": .rounded(g.region.halfSize / 1000, 1), "top_km": .rounded(g.region.top / 1000, 1)]
-                    v["camera"] = ["azimuth_deg": .rounded(g.camera.azimuth, 0), "elevation_deg": .rounded(g.camera.elevation, 0),
+                    v["camera"] = ["azimuth_deg": .rounded(g.camera.azimuth, 0), "elevation_deg": .rounded(g.camera.elevation, 1),
                                    "distance_km": .rounded(g.camera.distance / 1000, 1)]
                     v["exaggeration"] = .rounded(g.exaggeration, 1)
                 }
@@ -420,7 +420,7 @@ extension MCPToolbox {
         for r in requested {
             guard let now = model.viewports[safe: r.index]?.sweepIndex, now != r.sweep,
                   let volume = model.loaded(r.index)?.volume, volume.sweeps.indices.contains(now), volume.sweeps.indices.contains(r.sweep) else { continue }
-            notes.append(String(format: "Viewport %d was set to sweep %d (%.2f°) but shows sweep %d (%.2f°): ", r.index, r.sweep,
+            notes.append(String(format: "Viewport %d was set to sweep %d (%.2f°), not applied: it shows sweep %d (%.2f°): ", r.index, r.sweep,
                                 volume.sweeps[r.sweep].elevation, now, volume.sweeps[now].elevation)
                          + (model.links.contains(.elevation) ? "the elevation link made it follow a later viewport (set links.elevation=false)."
                                                               : "the quantity is not on that sweep."))
@@ -503,7 +503,7 @@ extension MCPToolbox {
                 let w = WindVector(speed: speed, directionFrom: from)
                 model.setStormMotion(.fixed(u: w.u, v: w.v, label: "set by Claude"))
             } else if m.objectValue?.isEmpty == false {
-                notes.append("storm_motion needs from_deg and speed_ms (or vad: true).")
+                notes.append("storm_motion needs from_deg and speed_ms (or vad: true); not applied.")
             }
         }
         if let s = doc["settings"] { notes += try applyViewSettings(s) }
@@ -585,7 +585,7 @@ extension MCPToolbox {
             switch request {
             case .set(let group, _, let range): model.rangeOverrides[group] = range
             case .clear(let group): model.rangeOverrides[group] = nil
-            case .categorical(let quantity): notes.append("\(quantity.name) has categorical colours; its range cannot be set.")
+            case .categorical(let quantity): notes.append("\(quantity.name) has categorical colours; its range cannot be set, so it was not applied.")
             }
         }
         model.rebuildDerived()
@@ -717,8 +717,9 @@ extension MCPToolbox {
             }
             let r = model.rect(i)
             let range = (c["range_km"]?.doubleValue ?? 40) * 1000
-            model.setCamera(Camera(centre: GeoPoint(latitude: lat, longitude: lon), metresPerPixel: range / (Double(min(r.width, r.height)) / 2)),
-                            viewport: i)
+            let scale = range / max(1, Double(min(r.width, r.height)) / 2)
+            model.setCamera(Camera(centre: GeoPoint(latitude: lat, longitude: lon),
+                                   metresPerPixel: min(max(scale, Camera.scaleLimits.lowerBound), Camera.scaleLimits.upperBound)), viewport: i)
         }
         if let s = item["section"] { try applySection(s, viewport: i) }
         if let c = item["cappi"], let h = c["height_km"]?.doubleValue {
@@ -826,7 +827,7 @@ extension MCPToolbox {
             if let shift = Self.opacityShift(showingFrom: f, p, quantity: model.viewports[i].quantity) {
                 p.opacityShift = shift
             } else {
-                notes.append("floor_dbz has no effect in MIP rendering.")
+                notes.append("floor_dbz has no effect in MIP rendering; not applied.")
             }
         }
         if let q = v["quality"]?.stringValue, let quality = BrickQuality(rawValue: q) { p.quality = quality }
@@ -849,7 +850,7 @@ extension MCPToolbox {
     /// Pins the cursor at a point through the first map view showing it.
     func pinCursor(_ point: GeoPoint) -> [String] {
         guard let i = model.viewports.indices.first(where: { model.viewports[$0].content.isPlanView && model.viewports[$0].camera != nil })
-        else { return ["The cursor needs a map view (PPI, CAPPI, MAX, echo top or VIL) in the layout."] }
+        else { return ["The cursor needs a map view (PPI, CAPPI, MAX, echo top or VIL) in the layout; not applied."] }
         model.pin(point, viewport: i)
         return model.pinned == nil ? ["The point is outside the data; no cursor pinned."] : []
     }

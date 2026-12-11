@@ -19,6 +19,8 @@ public struct Volume3DGeometry: Sendable {
     public let aspect: Double
     public let near: Double
     public let far: Double
+    /// Half the scene's diagonal (box and ground footprint, world units) plus 1 km.
+    public let sceneRadius: Double
 
     public init(region: VolumeRegion, exaggeration: Double, camera: OrbitCamera, size: SIMD2<Double>) {
         self.region = region
@@ -37,6 +39,7 @@ public struct Volume3DGeometry: Sendable {
         // Depth range: the whole scene (box and ground footprint) in front of the eye.
         let lo = SIMD3(region.minimum.x, region.minimum.y, 0), hi = SIMD3(region.maximum.x, region.maximum.y, region.top * exaggeration)
         let radius = simd_length(hi - lo) / 2 + 1_000
+        sceneRadius = radius
         let centreDistance = simd_length((lo + hi) / 2 - eye)
         far = max(10_000, centreDistance + 2 * radius)
         near = max(1, (centreDistance - radius) * 0.5, far * 1e-5)
@@ -117,12 +120,17 @@ public struct Volume3DGeometry: Sendable {
 
     // MARK: Camera edits that keep a point fixed
 
+    /// How far `zoomed` goes out, in scene radii.
+    public static let zoomOutRadii = 20.0
+
     /// Zoomed by `factor` (< 1 closer) about a world point (the pick under the pointer).
     public func zoomed(by factor: Double, about point: SIMD3<Double>?) -> OrbitCamera {
         var c = camera
         let f = min(max(factor, 0.2), 5)
         let target = world(camera.target)
-        let newDistance = min(max(camera.distance * f, 500), far * 4)
+        // Out to 20 scene radii (the box a small fraction of the view); `far` grows with the distance, so a limit of
+        // `far * 4` let each zoom-out go 5× further, without end (3e31 m after 40 steps).
+        let newDistance = min(max(camera.distance * f, 500), max(camera.distance, Self.zoomOutRadii * sceneRadius))
         let applied = newDistance / camera.distance
         if let point {
             let moved = point + (target - point) * applied

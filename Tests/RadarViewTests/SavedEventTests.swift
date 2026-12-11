@@ -39,6 +39,97 @@ struct SavedEventTests {
 
     // MARK: Store
 
+    /// The manager keeps the note being typed while the same event stays selected (a save elsewhere, a rename of
+    /// it, another event deleted); another event selected resets it. Declining to replace on a rename keeps the old
+    /// name selected. Before, every reload reset the note, and a declined rename selected the other event.
+    @Test func managerKeepsTheNoteBeingTyped() throws {
+        let store = makeStore()
+        defer { cleanup(store) }
+        try store.save(sample("Alpha"), overwrite: false)
+        try store.save(sample("Beta"), overwrite: false)
+        let manager = SavedEventsModel()
+        manager.reload(from: store, select: "Alpha")
+        manager.noteDraft = "typed, not saved"
+        try store.save(sample("Gamma"), overwrite: false)  // a save elsewhere (the viewer, Claude)
+        manager.reload(from: store)
+        #expect(manager.selection == SavedEvent.key("Alpha") && manager.noteDraft == "typed, not saved" && manager.hasUnsavedNote)
+        try store.rename("Alpha", to: "Alpha 2", overwrite: false)
+        manager.reload(from: store, select: "Alpha 2", renamed: "Alpha")
+        #expect(manager.noteDraft == "typed, not saved")
+        try store.delete("Gamma")
+        manager.reload(from: store)
+        #expect(manager.noteDraft == "typed, not saved")
+        manager.reload(from: store, select: "Beta")
+        #expect(manager.noteDraft == sample().note)
+
+        let declined = try SavedEventsWindowController.rename("Beta", to: "alpha 2", in: store) { _ in false }
+        #expect(declined.text == "Not renamed" && declined.select == "Beta")
+        #expect(Set(store.list().entries.map(\.event.name)) == ["Alpha 2", "Beta"])
+        let replaced = try SavedEventsWindowController.rename("Beta", to: "alpha 2", in: store) { _ in true }
+        #expect(replaced.select == "alpha 2" && store.list().entries.map(\.event.name) == ["alpha 2"])
+    }
+
+    /// open_event of a saved event loads what it can (four radars) and says what it left out and why: a source this
+    /// RadarView does not have, a radar its source no longer lists or whose list could not be fetched, a fifth radar.
+    /// Before, unknown sources were skipped and radars beyond four dropped without a word. No network: the radar
+    /// lists are given.
+    @Test func savedEventRadarsLeftOutAreSaid() async throws {
+        let event = SavedEvent(name: "Many radars", note: "", saved: date("2026-12-10T09:41:00Z"), start: date("2021-06-22T14:00:00Z"),
+                               end: date("2021-06-22T15:00:00Z"),
+                               radars: [.init(source: "fmi", sites: ["fikuo", "FIUTA", "fivan", "figone"]), .init(source: "nosuch", sites: ["x1"]),
+                                        .init(source: "dmi", sites: ["dkrom", "dkste"]), .init(source: "smhi", sites: ["sella"])],
+                               view: nil, writer: "RadarView test")
+        func site(_ id: String) -> RadarSite { RadarSite(id: id, name: id, latitude: 60, longitude: 25, height: 100) }
+        let (targets, leftOut) = await MCPToolbox.savedEventSelection(event, limit: 4, source: { RadarSources.source(id: $0) }) { source in
+            switch source.id {
+            case "fmi": [site("fikuo"), site("fiuta"), site("fivan")]
+            case "dmi": [site("dkrom"), site("dkste")]
+            default: nil
+            }
+        }
+        #expect(targets.map(\.site.id) == ["fikuo", "fiuta", "fivan", "dkrom"])
+        let reasons = Dictionary(uniqueKeysWithValues: leftOut.map { ($0["site"]?.stringValue ?? "?", $0["reason"]?.stringValue ?? "") })
+        #expect(reasons.count == 4, "\(reasons)")
+        #expect(reasons["figone"]?.contains("does not list it now") == true)
+        #expect(reasons["x1"]?.contains("nosuch is not in this RadarView") == true)
+        #expect(reasons["dkste"]?.contains("at most 4 radars") == true)
+        #expect(reasons["sella"]?.contains("could not be fetched") == true)
+        let text = MCPToolbox.leftOutText(leftOut)
+        #expect(text.contains("Left out of the saved event: figone") && text.contains("dkste (open_event loads at most 4 radars)"))
+        #expect(MCPToolbox.leftOutText([]) == "")
+    }
+
+    /// "Rain A/B" (Rain A-B.json) and "rain a-b" (rain a-b 2.json): renaming the second to "Rain A\\B" (stem
+    /// "Rain A-B", whose next free name is its own file in another case) keeps it; the old code wrote it and then
+    /// removed the old name, which on a case-insensitive volume is the file just written.
+    @Test func renameOntoItsOwnFileInAnotherCaseKeepsIt() throws {
+        let store = makeStore()
+        defer { cleanup(store) }
+        try store.save(sample("Rain A/B"), overwrite: false)
+        let second = try store.save(sample("rain a-b"), overwrite: false)
+        #expect(second.url.lastPathComponent == "rain a-b 2.json")
+        let renamed = try store.rename("rain a-b", to: "Rain A\\B", overwrite: false)
+        #expect(FileManager.default.fileExists(atPath: renamed.url.path))
+        let listing = store.list()
+        #expect(Set(listing.entries.map(\.event.name)) == ["Rain A/B", "Rain A\\B"])
+        #expect(listing.entries.count == 2 && listing.problems.isEmpty)
+        #expect(try store.entry(named: "Rain A\\B").event.note == sample().note)
+        // A plain case-only rename: one file, the new spelling.
+        try store.rename("Rain A\\B", to: "RAIN A\\B", overwrite: false)
+        #expect(Set(store.list().entries.map(\.event.name)) == ["Rain A/B", "RAIN A\\B"])
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.directory.path).filter { $0.hasSuffix(".json") }
+        #expect(files.count == 2)
+        // Save, overwrite, duplicate and delete across case: the same events, no stray files.
+        try store.save(sample("rain a\\b"), overwrite: true)
+        #expect(store.list().entries.count == 2)
+        let copy = try store.duplicate("rain a\\b")
+        #expect(copy.event.name == "rain a\\b copy" && store.list().entries.count == 3)
+        try store.delete("RAIN A\\B COPY")
+        try store.delete("RAIN A/B")
+        #expect(store.list().entries.map(\.event.name) == ["rain a\\b"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: store.directory.path).filter { $0.hasSuffix(".json") }.count == 1)
+    }
+
     @Test func storeRoundTrip() throws {
         let store = makeStore()
         defer { cleanup(store) }
@@ -352,6 +443,7 @@ struct SavedEventTests {
         model.rangeOverrides[ScaleGroup(Quantity("ZDR"))] = -1...3
         #expect(box.savedView() != saved)
         let notes = box.applySavedView(try #require(reread.view))
+        #expect(notes.filter(MCPToolbox.isRefusal).isEmpty, "the whole view applied (open_event: view_applied true): \(notes)")
         #expect(notes.isEmpty, "\(notes)")
         let restored = box.savedView()
         for key in Set(saved.objectValue?.keys.map { $0 } ?? []).union(restored.objectValue?.keys.map { $0 } ?? []) {
@@ -366,6 +458,8 @@ struct SavedEventTests {
         let partialNotes = box.applySavedView(.object(partial))
         #expect(partialNotes.contains { $0.contains("future_field") })
         #expect(partialNotes.contains { $0.contains("nosuch") })
+        // What was left out says so (open_event: view_applied false, these in view_notes).
+        #expect(partialNotes.filter { $0.contains("future_field") || $0.contains("nosuch") }.allSatisfy(MCPToolbox.isRefusal), "\(partialNotes)")
         #expect(model.viewports[0].quantity == .dbzh, "the rest of the viewport still applies")
     }
 
