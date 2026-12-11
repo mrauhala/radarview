@@ -187,7 +187,7 @@ struct MCPArgumentTests {
         let stop = try #require(stopped.instant.withLock { $0 })
         #expect(cancelled.duration(to: stop) < .seconds(1))
         #expect(throws: CancellationError.self) { try result.get() }
-        // The couplet scan checks the flag at every centre: once set, nothing more is searched.
+        // The couplet scan checks the flag as it goes: once set, nothing more is searched.
         let flag = CancellationFlag()
         flag.set()
         let sweep = Sweep(sourceIndex: 1, elevation: 0.5, rayCount: 360, binCount: 400, rangeStart: 0, rangeStep: 250,
@@ -195,9 +195,8 @@ struct MCPArgumentTests {
                           hasMeasuredAzimuths: true)
         let volume = RadarVolume(site: RadarSite(id: "t", name: "T", latitude: 60, longitude: 25, height: 100), nominalTime: Date(),
                                  sweeps: [sweep], beamWidthH: 1, beamWidthV: 1)
-        let centres = (0..<2000).map { LatLon(latitude: 60.1 + Double($0) * 1e-4, longitude: 25.1) }
-        #expect(MCPToolbox.scanCouplets(key: "k", time: Date(), volume: volume, sweeps: [0], centres: centres, minimumVrot: 0,
-                                        cancelled: flag).couplets.isEmpty)
+        #expect(MCPToolbox.scanCouplets(key: "k", time: Date(), volume: volume, sweeps: [0], centre: LatLon(latitude: 60.3, longitude: 25.1),
+                                        radius: 50_000, minimumVrot: 0, cancelled: flag).couplets.isEmpty)
     }
 
     // MARK: sweep_data

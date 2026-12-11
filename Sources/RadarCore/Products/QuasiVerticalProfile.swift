@@ -31,6 +31,9 @@ public enum QuasiVerticalProfile {
         public var minimumRange: Double = 1000
         public var beam: BeamGeometry = .standard
         public var zdrAveraging: Averaging = .linear
+        /// Reflectivity (dBZ) counted in `Profile.strongEchoFraction`: convective cores, which a stratiform ring does
+        /// not hold (a bright band's own gates stay below it).
+        public var strongEchoReflectivity: Double = 45
         public init() {}
 
         public func averaging(for quantity: Quantity) -> Averaging {
@@ -53,6 +56,11 @@ public enum QuasiVerticalProfile {
         public var groundRanges: [Double]
         public var values: [Quantity: [Float]]
         public var validFraction: [Quantity: [Float]]
+        /// Per bin, the fraction of the sweep's rays whose DBZH is at least `Options.strongEchoReflectivity` (nil
+        /// without DBZH among the quantities): convective echo in the ring, which the mean hides.
+        public var strongEchoFraction: [Float]? = nil
+        /// The reflectivity `strongEchoFraction` counts (dBZ).
+        public var strongEchoThreshold: Double = 45
     }
 
     /// The profile of sweep `sweepIndex` (nil: the sweep closest to `preferredElevation` that has the first
@@ -82,16 +90,20 @@ public enum QuasiVerticalProfile {
         }
         let ground = bins.map { options.beam.groundDistance(range: geometry.rangeCenter(bin: $0), elevation: sweep.elevation) }
         var values: [Quantity: [Float]] = [:], fractions: [Quantity: [Float]] = [:]
+        var strong: [Float]?
         for quantity in options.quantities {
             guard let moment = sweep.moments[quantity] else { continue }
             let mode = options.averaging(for: quantity)
             var out = [Float](repeating: .nan, count: bins.count), fraction = out
+            let countStrong = quantity == .dbzh
+            var strongFraction = [Float](repeating: 0, count: countStrong ? bins.count : 0)
             for (k, bin) in bins.enumerated() {
-                var n = 0
+                var n = 0, strongCount = 0
                 var sum = 0.0, sumSin = 0.0, sumCos = 0.0
                 for ray in 0..<sweep.rayCount {
                     guard let v = moment.encoding.value(moment.plane[ray, bin]) else { continue }
                     n += 1
+                    if countStrong, v >= options.strongEchoReflectivity { strongCount += 1 }
                     switch mode {
                     case .linear: sum += pow(10, v / 10)
                     case .circular:
@@ -102,6 +114,7 @@ public enum QuasiVerticalProfile {
                 }
                 let f = Double(n) / Double(max(1, sweep.rayCount))
                 fraction[k] = Float(f)
+                if countStrong { strongFraction[k] = Float(Double(strongCount) / Double(max(1, sweep.rayCount))) }
                 guard n > 0, f >= options.minimumValidFraction else { continue }
                 switch mode {
                 case .linear: out[k] = Float(10 * log10(sum / Double(n)))
@@ -114,10 +127,12 @@ public enum QuasiVerticalProfile {
             }
             values[quantity] = out
             fractions[quantity] = fraction
+            if countStrong { strong = strongFraction }
         }
         guard !values.isEmpty else { throw ProductError.missingQuantity(options.quantities.first ?? .dbzh, sweep: index) }
         return Profile(time: sweep.startTime ?? volume.nominalTime, sweepIndex: index, elevation: sweep.elevation,
-                       heights: heights, groundRanges: ground, values: values, validFraction: fractions)
+                       heights: heights, groundRanges: ground, values: values, validFraction: fractions,
+                       strongEchoFraction: strong, strongEchoThreshold: options.strongEchoReflectivity)
     }
 
     /// Profiles of a series of volumes resampled (linearly between bin heights; circularly for PHIDP) onto a

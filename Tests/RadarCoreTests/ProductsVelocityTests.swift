@@ -299,6 +299,55 @@ struct CoupletTests {
         #expect(m.resolution < 1.5)
     }
 
+    /// A block of 3 rays × 3 gates of +45 m/s beside the outbound side of a Rankine vortex (Vmax 30 m/s) in 40 dBZ echo
+    /// (RHOHV 0.98). Without echo there, or in 20 dBZ of RHOHV 0.5, the block is noise: the extreme is the strongest echo
+    /// gate and the block is named. In 50 dBZ of RHOHV 0.5 (hail, debris) it is echo and the extreme.
+    @Test func noiseGatesAreNotExtremes() throws {
+        let azimuth = 30.5, range = 20_000.0
+        let c = Synthetic.xy(azimuth, range, 0.5)
+        let wind = Synthetic.rankine(cx: c.x, cy: c.y, radius: 1500, vmax: 30, background: WindVector(speed: 10, heading: 45))
+        let flow = Synthetic.radial(wind)
+        let centre = LatLon(Synthetic.site).point(x: c.x, y: c.y)
+        func volume(block: (dbz: Double, rhohv: Double)?) -> RadarVolume {
+            let v = Synthetic.moment(.dealiasedVelocity, rays: 360, bins: 500, rangeStep: 250, elevation: 0.5) { a, r, e in
+                Self.inBlock(a, r) && block != nil ? 45 : flow(a, r, e)
+            }
+            let z = Synthetic.moment(.dbzh, rays: 360, bins: 500, rangeStep: 250, elevation: 0.5, encoding: DerivedEncoding.decibel) { a, r, _ in
+                guard let block, Self.inBlock(a, r) else { return 40 }
+                return block.dbz
+            }
+            let rho = Synthetic.moment(.rhohv, rays: 360, bins: 500, rangeStep: 250, elevation: 0.5, encoding: DerivedEncoding.fitting(0...1.1)) { a, r, _ in
+                guard let block, Self.inBlock(a, r) else { return 0.98 }
+                return block.rhohv
+            }
+            return Synthetic.volume([Synthetic.sweep(elevation: 0.5, bins: 500, rangeStep: 250, nyquist: 48,
+                                                     moments: [.dealiasedVelocity: v, .dbzh: z, .rhohv: rho])])
+        }
+        let clean = try #require(CoupletCaliper.find(volume: volume(block: nil), sweepIndex: 0, centre: centre))
+        #expect(clean.outboundNoise == nil && clean.inboundNoise == nil)
+        for (block, isNoise) in [((-Double.infinity, 0.98), true), ((20, 0.5), true), ((50, 0.5), false)] {
+            let noisy = volume(block: block)
+            let m = try #require(CoupletCaliper.find(volume: noisy, sweepIndex: 0, centre: centre))
+            if isNoise {
+                #expect(approx(m.outbound.velocity, clean.outbound.velocity, 0.5), "\(block): \(m.outbound.velocity)")
+                let left = try #require(m.outboundNoise, "\(block)")
+                #expect(approx(left.gate.velocity, 45, 0.1))
+                #expect(left.reason == (block.0.isFinite ? "20.0 dBZ, RHOHV 0.50" : "no echo"), "\(left.reason)")
+                // With the test off, the block is the extreme.
+                var off = CoupletCaliper.Options()
+                off.noiseMinimumDBZ = nil
+                let unmasked = try #require(CoupletCaliper.find(volume: noisy, sweepIndex: 0, centre: centre, options: off))
+                #expect(approx(unmasked.outbound.velocity, 45, 0.1) && unmasked.outboundNoise == nil)
+            } else {
+                #expect(approx(m.outbound.velocity, 45, 0.1) && m.outboundNoise == nil, "\(block)")
+            }
+            #expect(m.inboundNoise == nil && approx(m.inbound.velocity, clean.inbound.velocity, 1e-6))
+        }
+    }
+
+    /// 3 rays × 3 gates 1.5 km beyond the vortex centre, on its outbound (clockwise) side.
+    static func inBlock(_ a: Double, _ r: Double) -> Bool { abs(a - 34.5) < 1.6 && abs(r - 21_000) < 380 }
+
     /// Kuopio, 28 June 2009 14:50, 2.0° (250 m, NI 47.9 m/s, PRF 1200/900 Hz): a block of four rays × 16 gates one
     /// 2·Vh step (31.9 m/s) above a smooth +5 m/s flow passed the caliper's neighbour support and read as a 33 m/s
     /// "couplet". The peak check sees the step; a real vortex of 15 m/s, and the same block on a single-PRF sweep,

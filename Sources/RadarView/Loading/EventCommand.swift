@@ -26,7 +26,14 @@ extension ViewerWindowController {
                 let texts = try await MultiRadarEvent.expand(text)
                 self?.model.note("Event: \(texts.count) radars (\(texts.compactMap { MultiRadarEvent.site(of: $0) }.joined(separator: ", ")))",
                                  duration: 8)
-                for t in texts { self?.openEvent(try EventRequest.parse(t)) }
+                let requests = try texts.map { try EventRequest.parse($0) }
+                // The radars together, before each is resolved: a storm motion set by hand for another event is cleared once.
+                if let first = requests.first {
+                    self?.model.stormMotionForEvent(EventScope(sites: texts.compactMap { MultiRadarEvent.site(of: $0) },
+                                                               start: requests.map(\.start).min() ?? first.start,
+                                                               end: requests.map(\.end).max() ?? first.end))
+                }
+                for r in requests { self?.openEvent(r) }
             } catch {
                 self?.model.note(RadarErrorText.describe(error), isError: true)
             }
@@ -34,6 +41,7 @@ extension ViewerWindowController {
     }
 
     func openEvent(_ request: EventRequest) {
+        SavedEventOptions.remember(request)
         loader.loadEvent(request)
     }
 
@@ -57,11 +65,17 @@ extension ViewerWindowController {
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
         field.stringValue = EventEntryHistory.last ?? "fmi,fiuta,2021-06-21T11:30Z,11:50"
         field.placeholderString = "source,site or place,start,end"
-        alert.accessoryView = field
+        // Saved events: a second section below the line (choosing one opens it instead of the line).
+        let saved = SavedEventPicker(field: field)
+        alert.accessoryView = saved.view
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if let name = saved.chosen {
+            openSavedEvent(named: name)
+            return
+        }
         let text = field.stringValue.trimmingCharacters(in: .whitespaces)
         EventEntryHistory.last = text
         openEvent(text: text)

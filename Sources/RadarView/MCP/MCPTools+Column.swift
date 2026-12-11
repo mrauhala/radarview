@@ -41,6 +41,8 @@ extension MCPToolbox {
                     "stat": Schema.string("max: the largest value (with its position); p90: the 90th percentile", enum: ["max", "p90"],
                                           default: "max"),
                     "first_echo_dbz": Schema.number("Reflectivity that counts as echo for first_echo_aloft", minimum: 5, maximum: 60, default: 30),
+                    "nearest_echo_dbz": Schema.number("Distance/bearing to nearest gate ≥ this (and stroke)"),
+                    "nearest_echo_elevation": Schema.number("Its sweep (default lowest 500 m)"),
                     "image": Schema.boolean("Also render a time–height image", default: false),
                     "filename": Schema.string("Image file name in the output folder", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", maxLength: 100),
                     "detail": Schema.string("full adds per-sweep gate positions", enum: ["summary", "table", "full"], default: "table"),
@@ -155,7 +157,7 @@ extension MCPToolbox {
                           r.time <= probe.time, let f = window.firstIndex(where: { $0.time == r.time }) else { continue }
                     let neighbours = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
                     let isMaximum = neighbours.allSatisfy { d in
-                        let v = samples(i + d.0, j + d.1, frame: f).first { $0.sweepIndex == r.sweepIndex }?.value
+                        let v = samples(i + d.0, j + d.1, frame: f).first { $0.sweepIndex == r.sweepIndex }?.weatherValue
                         return (v ?? -.infinity) <= r.value + overhangMargin
                     }
                     guard isMaximum else { continue }
@@ -355,6 +357,16 @@ extension MCPToolbox {
         let isReflectivity = QuantityFamily(options.quantity) == .reflectivity
         let threshold = args.double("first_echo_dbz") ?? 30
         let first = isReflectivity ? ColumnHistory.firstEchoAloft(columns, threshold: threshold) : nil
+        // A short-gate sweep sharing the lowest 500 m sweep's beam is not the lowest beam: say when it would have blocked the rule.
+        let shortGateBlock: String? = isReflectivity && first != nil
+            && ColumnHistory.firstEchoAloft(columns, threshold: threshold, shortGateLowest: true)?.time != first?.time
+            ? columns.lazy.compactMap { c -> String? in
+                guard let s = ColumnHistory.lowestBeam(c, shortGate: true), let l = ColumnHistory.lowestBeam(c), s.sweepIndex != l.sweepIndex,
+                      let v = s.weatherValue, v >= threshold, (l.weatherValue ?? -.infinity) < threshold else { return nil }
+                return String(format: "the %.1f° %.0f m sweep (%.0f dBZ at %@, %.1f° %.0f m %@) would have blocked it as the lowest beam",
+                              s.elevation, s.gateLength, v, ISOTime.string(c.time), l.elevation, l.gateLength,
+                              l.weatherValue.map { String(format: "%.0f", $0) } ?? "no echo")
+            }.first : nil
 
         // Edge sensitivity: a value whose gate lies within half a beam width (across the beam, at the point's range) of
         // the circle's edge depends on where each beam is taken to point (the azimuth convention, the beam width): it
@@ -389,6 +401,10 @@ extension MCPToolbox {
                 }
                 if let d = s.sameElevationAs { o["same_elevation_as_sweep"] = .int(d) }
                 if let low = s.lowConfidence { o["low_confidence"] = .bool(low) }
+                if s.pointTargetGates > 0 {
+                    o["point_target_gates"] = .int(s.pointTargetGates)
+                    o["value_without_point_targets"] = s.weatherValue.map { .rounded($0, 1) } ?? .null
+                }
                 if (s.highPRF ?? 0) > 0, (s.lowPRF ?? 0) > 0, s.highPRF != s.lowPRF { o["dual_prf"] = true }
                 if let t = s.startTime { o["start"] = Self.iso(t) }
                 if let e = edge[ColumnEdgeKey(column: k, sweep: s.sweepIndex)] {
@@ -415,6 +431,7 @@ extension MCPToolbox {
         hhmm.dateFormat = "HH:mm"
         var tableLines: [String] = ["times (UTC): " + columns.map { hhmm.string(from: $0.time) }.joined(separator: " ")]
         var tableJSON: [JSONValue] = []
+        var pointTargetValues: [(time: Date, sample: ColumnHistory.SweepSample)] = []
         for k in rowKeys {
             var heights: [Double] = []
             var flagged: [Bool] = []
@@ -426,7 +443,8 @@ extension MCPToolbox {
                 heights.append(s.centreHeight)
                 let sensitive = edge[ColumnEdgeKey(column: n, sweep: s.sweepIndex)] != nil
                 flagged.append(sensitive)
-                return s.value.map { String(format: "%.0f", $0) + (sensitive ? "*" : "") } ?? "–"
+                if s.valueIsPointTarget { pointTargetValues.append((c.time, s)) }
+                return s.value.map { String(format: "%.0f", $0) + (sensitive ? "*" : "") + (s.valueIsPointTarget ? "†" : "") } ?? "–"
             }
             let h = heights.isEmpty ? 0 : heights.reduce(0, +) / Double(heights.count)
             tableLines.append(String(format: "%4.1f° %3.0f m %4.1f km: ", k.elevation, k.gate, h / 1000) + values.joined(separator: " "))
@@ -501,6 +519,23 @@ extension MCPToolbox {
                               edgeList.count, halfBeam / 1000)
                 + (changed.isEmpty ? "; none changes by 3 dB or more inside." : "; changing by 3 dB or more inside: " + changed.joined(separator: ", ") + ".")
         }
+        if !pointTargetValues.isEmpty {
+            // A point target (ship, clutter) is a sweep's maximum: first_echo_aloft reads that sweep without it.
+            let listed = pointTargetValues.prefix(6).map { p in
+                String(format: "%@ %.1f° %.0f m %.0f → %@", String(ISOTime.string(p.time).dropFirst(11).prefix(5)) + "Z", p.sample.elevation,
+                       p.sample.gateLength, p.sample.value ?? 0, p.sample.weatherValue.map { String(format: "%.0f", $0) } ?? "none")
+            }
+            summary += "\n† point target (rule in point_targets), the value without it: " + listed.joined(separator: ", ")
+                + (pointTargetValues.count > 6 ? " …" : "") + "; first_echo_aloft uses the values without point targets."
+            result["point_targets"] = [
+                "rule": .string(PointTargetFilter.rule),
+                "values": .array(pointTargetValues.map { p in
+                    ["time": Self.iso(p.time), "elevation_deg": .rounded(p.sample.elevation, 2), "gate_length_m": .rounded(p.sample.gateLength, 0),
+                     "value": p.sample.value.map { .rounded($0, 1) } ?? .null, "gates": .int(p.sample.pointTargetGates),
+                     "without": p.sample.weatherValue.map { .rounded($0, 1) } ?? .null]
+                }),
+            ]
+        }
         if isReflectivity {
             if let f = first {
                 var text = String(format: "first echo ≥ %.0f dBZ aloft at %.1f km (%.1f°, %.0f dBZ) at %@, none aloft at %@", threshold,
@@ -510,6 +545,7 @@ extension MCPToolbox {
                 } else {
                     text += "; the lowest beam had not reached it by the last volume"
                 }
+                if let shortGateBlock { text += "; " + shortGateBlock }
                 result["first_echo_aloft"] = [
                     "time": Self.iso(f.time), "height_km_msl": .rounded(f.height / 1000, 2), "elevation_deg": .rounded(f.elevation, 2),
                     "value": .rounded(f.value, 1), "previous_time": Self.iso(f.previousTime),
@@ -523,7 +559,13 @@ extension MCPToolbox {
             }
             result["first_echo_rule"] = .string(String(format: "Echo ≥ %.0f dBZ on a sweep whose beam centre at the point is ≥ 2 km above the lowest "
                                                        + "beam's, while the lowest beam is below %.0f dBZ, after a volume without it aloft; then the "
-                                                       + "first volume whose lowest beam reaches %.0f dBZ.", threshold, threshold, threshold))
+                                                       + "first volume whose lowest beam reaches %.0f dBZ. Lowest beam: the lowest sweep, a 125 m one "
+                                                       + "only when no 500 m sweep shares its beam; point targets left out.", threshold, threshold, threshold))
+        }
+        if let echo = args.double("nearest_echo_dbz") {
+            let (json, text) = await nearestEchoJSON(inputs, point: point, threshold: echo, elevation: args.double("nearest_echo_elevation"))
+            result["nearest_echo"] = json
+            summary += "\n" + text
         }
         var content: [ContentBlock] = []
         if args.bool("image") ?? false {
@@ -553,6 +595,111 @@ extension MCPToolbox {
         }
         let object = JSONValue.object(result)
         return ToolResult(content: [.text(summary + "\n\n" + object.prettyText)] + content, structured: ToolResult.withSummary(summary, object))
+    }
+
+    /// column_history's `nearest_echo_dbz`: per volume the nearest gate at or above `threshold` on one sweep (the
+    /// lowest 500 m one, or the one nearest `elevation`; point targets left out) and, when lightning is loaded (the
+    /// overlay's strokes: nothing is fetched here), the nearest stroke within the overlay's window. The JSON and a
+    /// summary line.
+    func nearestEchoJSON(_ inputs: [(time: Date, volume: RadarVolume)], point: LatLon, threshold: Double,
+                         elevation: Double?) async -> (JSONValue, String) {
+        let found = await Task.detached(priority: .userInitiated) {
+            inputs.map { input -> NearestEcho.Result? in
+                NearestEcho.sweep(input.volume, elevation: elevation).flatMap {
+                    NearestEcho.search(volume: input.volume, sweep: $0, point: point, threshold: threshold)
+                }
+            }
+        }.value
+        let hhmm = { (t: Date) in String(ISOTime.string(t).dropFirst(11).prefix(5)) }
+        let sweepRule = elevation.map { String(format: "the sweep nearest %.1f° (a 500 m one where two share it)", $0) }
+            ?? "the lowest 500 m sweep (else the lowest)"
+        var rows: [JSONValue] = []
+        var parts: [String] = []
+        var sweepsUsed: [String] = []
+        for (input, r) in zip(inputs, found) {
+            guard let r else {
+                let s = NearestEcho.sweep(input.volume, elevation: elevation).map { input.volume.sweeps[$0] }
+                rows.append(["time": Self.iso(input.time), "distance_km": .null,
+                             "elevation_deg": s.map { .rounded($0.elevation, 2) } ?? .null,
+                             "note": .string(s.map { String(format: "no gate ≥ %.0f dBZ on %.1f°", threshold, $0.elevation) } ?? "no DBZH sweep")])
+                parts.append(hhmm(input.time) + " none")
+                continue
+            }
+            var o: [String: JSONValue] = [
+                "time": Self.iso(input.time), "distance_km": .rounded(r.distance / 1000, 2), "bearing_deg": .rounded(r.bearing, 0),
+                "value": .rounded(r.value, 1), "at": r.location.json, "height_km_msl": .rounded(r.height / 1000, 2),
+                "elevation_deg": .rounded(r.elevation, 2), "gate_length_m": .rounded(r.gateLength, 0),
+                "ray_width_km": .rounded(r.rayWidth / 1000, 2), "at_point": .bool(r.isAtPoint),
+            ]
+            if r.pointTargetsNearer > 0 { o["point_targets_nearer"] = .int(r.pointTargetsNearer) }
+            rows.append(.object(o))
+            let sweepText = String(format: "%.1f° %.0f m", r.elevation, r.gateLength)
+            if !sweepsUsed.contains(sweepText) { sweepsUsed.append(sweepText) }
+            parts.append(hhmm(input.time) + (r.isAtPoint ? " at the point" : String(format: " %.1f km %.0f°", r.distance / 1000, r.bearing)))
+        }
+        let widths = found.compactMap { $0?.rayWidth }
+        let gates = Set(found.compactMap { $0?.gateLength })
+        let precision = gates.isEmpty ? "no echo found" : String(
+            format: "to gate centres: ± half a gate (%@ m) along the beam and ± half the ray's width (%.1f–%.1f km here) across it",
+            gates.sorted().map { String(format: "%.0f", $0 / 2) }.joined(separator: "/"), (widths.min() ?? 0) / 2000, (widths.max() ?? 0) / 2000)
+        var json: [String: JSONValue] = [
+            "threshold_dbz": .number(threshold), "sweep": .string(sweepRule), "precision": .string(precision),
+            "rule": .string(String(format: "Per volume the gate ≥ %.0f dBZ nearest to the point on %@; distance and bearing (° from north) "
+                                   + "from the point to the gate centre; point targets (max_dbz_rule) left out; at_point: the point is "
+                                   + "within the gate's half diagonal.", threshold, sweepRule)),
+            "volumes": .array(rows),
+        ]
+        var text = String(format: "Nearest echo ≥ %.0f dBZ (%@; %@): ", threshold, sweepsUsed.joined(separator: ", "), precision)
+            + parts.prefix(13).joined(separator: ", ") + (parts.count > 13 ? " …" : "") + "."
+        // The nearest stroke, from the lightning already loaded (the overlay's fetch).
+        if let data = model.lightning.data, data.coverage.hasData {
+            let minutes = model.lightningWindowMinutes
+            let b = data.box
+            let mLat = 111_195.0, mLon = 111_195.0 * cos(point.latitude * .pi / 180)
+            let toEdge = min((point.latitude - b.south) * mLat, (b.north - point.latitude) * mLat,
+                             (point.longitude - b.west) * mLon, (b.east - point.longitude) * mLon)
+            var strokeRows: [JSONValue] = []
+            var strokeParts: [String] = []
+            for input in inputs {
+                guard data.interval.contains(input.time) else {
+                    strokeRows.append(["time": Self.iso(input.time), "distance_km": .null, "note": "lightning not loaded for this time"])
+                    strokeParts.append(hhmm(input.time) + " not loaded")
+                    continue
+                }
+                let nearest = data.strokes(around: input.time, minutes: minutes)
+                    .map { (stroke: $0, polar: point.distanceAndAzimuth(to: LatLon(latitude: $0.latitude, longitude: $0.longitude))) }
+                    .min { $0.polar.distance < $1.polar.distance }
+                guard let nearest else {
+                    strokeRows.append(["time": Self.iso(input.time), "distance_km": .null,
+                                       "note": .string(String(format: "no stroke within ±%g min in the loaded area", minutes))])
+                    strokeParts.append(hhmm(input.time) + " none")
+                    continue
+                }
+                var o: [String: JSONValue] = [
+                    "time": Self.iso(input.time), "stroke_time": Self.iso(nearest.stroke.time),
+                    "distance_km": .rounded(nearest.polar.distance / 1000, 1), "bearing_deg": .rounded(nearest.polar.azimuth, 0),
+                    "type": .string(nearest.stroke.isCloudToGround ? "ground" : "cloud"),
+                    "location_accuracy_km": nearest.stroke.locationAccuracyKm.map { .rounded($0, 1) } ?? .null,
+                ]
+                if nearest.polar.distance > toEdge { o["beyond_loaded_area"] = true }
+                strokeRows.append(.object(o))
+                strokeParts.append(hhmm(input.time) + String(format: " %.1f km %.0f° %@", nearest.polar.distance / 1000, nearest.polar.azimuth,
+                                                             nearest.stroke.isCloudToGround ? "ground" : "cloud"))
+            }
+            json["lightning"] = [
+                "window_minutes": .rounded(minutes, 1), "attribution": .string(data.attribution),
+                "rule": .string(String(format: "The stroke nearest to the point within ±%g min of each volume, among the strokes loaded "
+                                       + "for the lightning overlay; beyond_loaded_area: farther than the loaded area's edge, so a "
+                                       + "nearer stroke outside it would not be seen. Positions as the provider gives them "
+                                       + "(location_accuracy_km: its 50 %% ellipse).", minutes)),
+                "volumes": .array(strokeRows),
+            ]
+            text += String(format: "\nNearest stroke within ±%g min: ", minutes)
+                + strokeParts.prefix(13).joined(separator: ", ") + (strokeParts.count > 13 ? " …" : "") + ". " + data.attribution + "."
+        } else {
+            json["lightning"] = "not loaded (turn the lightning overlay on to add the nearest stroke)"
+        }
+        return (.object(json), text)
     }
 
     /// The values of `columns` whose gate (the maximum's) lies within `halfBeam` of the circle's edge: how far inside

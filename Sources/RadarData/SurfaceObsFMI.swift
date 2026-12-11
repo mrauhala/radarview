@@ -374,20 +374,32 @@ enum FMICoverageJSON {
 
 // MARK: - Collection metadata and station list
 
-/// The `opendata` collection's parameter names and station list, cached in memory and on disk (7 days).
+/// An EDR collection's (`opendata` unless given) parameter names and station list, cached in memory and on disk (7 days).
 actor FMIObsMetadata {
     struct Station: Sendable, Hashable {
         var id: String
         var name: String
     }
 
+    /// A listed location: its id (fmisid), name and position.
+    struct Location: Sendable, Hashable {
+        var id: String
+        var name: String
+        var latitude: Double
+        var longitude: Double
+    }
+
     nonisolated let directory: URL?
+    /// The EDR collection (`opendata`; the water temperatures use `opendata_mareograph` and `opendata_buoy`).
+    nonisolated let collection: String
     static let maximumAge: TimeInterval = 7 * 86_400
     private var names: (value: Set<String>, fetched: Date)?
     private var stationTable: (value: [String: Station], fetched: Date)?
+    private var locationList: (value: [Location], fetched: Date)?
 
-    init(directory: URL?) {
+    init(directory: URL?, collection: String = "opendata") {
         self.directory = directory?.appendingPathComponent("fmi", isDirectory: true)
+        self.collection = collection
     }
 
     /// "61.4194,23.6226": how coverages and the station list are matched.
@@ -397,7 +409,7 @@ actor FMIObsMetadata {
 
     func parameterNames(session: URLSession, baseURL: String, retryDelays: [Duration], now: Date) async throws -> Set<String> {
         if let names, now.timeIntervalSince(names.fetched) < Self.maximumAge { return names.value }
-        let data = try await document("collection-opendata.json", url: baseURL + "/collections/opendata", session: session,
+        let data = try await document("collection-\(collection).json", url: baseURL + "/collections/\(collection)", session: session,
                                       retryDelays: retryDelays, now: now)
         let parsed = try Self.parseParameterNames(data)
         names = (parsed, now)
@@ -406,10 +418,20 @@ actor FMIObsMetadata {
 
     func stations(session: URLSession, baseURL: String, retryDelays: [Duration], now: Date) async throws -> [String: Station] {
         if let stationTable, now.timeIntervalSince(stationTable.fetched) < Self.maximumAge { return stationTable.value }
-        let data = try await document("locations-opendata.json", url: baseURL + "/collections/opendata/locations",
+        let data = try await document("locations-\(collection).json", url: baseURL + "/collections/\(collection)/locations",
                                       session: session, retryDelays: retryDelays, now: now)
         let parsed = try Self.parseLocations(data)
         stationTable = (parsed, now)
+        return parsed
+    }
+
+    /// The collection's locations with their positions (cached like `stations`).
+    func locations(session: URLSession, baseURL: String, retryDelays: [Duration], now: Date) async throws -> [Location] {
+        if let locationList, now.timeIntervalSince(locationList.fetched) < Self.maximumAge { return locationList.value }
+        let data = try await document("locations-\(collection).json", url: baseURL + "/collections/\(collection)/locations",
+                                      session: session, retryDelays: retryDelays, now: now)
+        let parsed = try Self.parseLocationList(data)
+        locationList = (parsed, now)
         return parsed
     }
 
@@ -440,19 +462,26 @@ actor FMIObsMetadata {
     }
 
     static func parseLocations(_ data: Data) throws -> [String: Station] {
+        var table: [String: Station] = [:]
+        for l in try parseLocationList(data) {
+            table[coordinateKey(l.latitude, l.longitude)] = Station(id: l.id, name: l.name)
+        }
+        return table
+    }
+
+    static func parseLocationList(_ data: Data) throws -> [Location] {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let features = object["features"] as? [[String: Any]] else {
             throw RadarDataError.malformedListing(source: "FMI EDR locations", reason: "no features")
         }
-        var table: [String: Station] = [:]
-        for feature in features {
+        return features.compactMap { feature in
             guard let geometry = feature["geometry"] as? [String: Any],
-                  let coordinates = geometry["coordinates"] as? [Double], coordinates.count >= 2 else { continue }
+                  let coordinates = geometry["coordinates"] as? [Double], coordinates.count >= 2,
+                  abs(coordinates[1]) <= 90, abs(coordinates[0]) <= 180 else { return nil }
             let id = (feature["id"] as? String) ?? (feature["id"] as? Int).map(String.init)
             let name = (feature["properties"] as? [String: Any])?["name"] as? String
-            guard let id else { continue }
-            table[coordinateKey(coordinates[1], coordinates[0])] = Station(id: id, name: name ?? id)
+            guard let id else { return nil }
+            return Location(id: id, name: name ?? id, latitude: coordinates[1], longitude: coordinates[0])
         }
-        return table
     }
 }

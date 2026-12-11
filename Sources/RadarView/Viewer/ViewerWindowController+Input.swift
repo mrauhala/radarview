@@ -431,6 +431,7 @@ extension ViewerWindowController {
         case .sourceBrowser: showBrowser()
         case .loadLatest: loadLatest(count: 1)
         case .loadLastHour: loadLatest(count: SourceBrowserModel.listCount)
+        case .saveEvent: saveEventAs()
         case .keyboardHelp: KeyboardHelpWindow.show()
         case .cycle3DMode: model.cycle3DMode()
         case .next3DPreset: model.cycle3DPreset(1)
@@ -454,6 +455,7 @@ extension ViewerWindowController {
         case .dimLowConfidence: model.toggleDimLowConfidence()
         case .dealiasPanel: model.toggleDealiasPanel()
         case .cycleShearMask: model.cycleShearMask()
+        case .cycleShearKernel: model.cycleShearKernel()
         case .adaptiveVelocityRange: model.toggleAdaptiveVelocityRange()
         case .freezingLevelEntry: askFreezingLevel()
         case .stormMotionFromCell: model.stormMotionFromCell()
@@ -464,6 +466,7 @@ extension ViewerWindowController {
         case .toggleCellPanel: model.toggleCellPanel()
         case .likeWithLike: model.toggleLikeWithLike()
         case .followCell: model.toggleFollowCell()
+        case .sectionThroughCell: model.sectionThroughSelectedCell()
         case .caliper: model.armCaliper()
         case .clearCalipers: model.clearCalipers()
         case .vadPanel:
@@ -484,6 +487,7 @@ extension ViewerWindowController {
         case .toggleLightning: model.toggleLightning()
         case .lightningWindow: askLightningWindow()
         case .lightningAgeColours: model.toggleLightningAgeColours()
+        case .toggleStations: model.toggleStations()
         // MARK: Live (M4)
         case .toggleLive: live.toggle()
         case .returnToLive: live.returnToLive()
@@ -749,6 +753,8 @@ extension ViewerWindowController: NSMenuItemValidation {
         case .dealiasPanel: item.state = model.analysis.settings.dealiasPanel ? .on : .off
         case .cycleShearMask:
             item.title = "LLSD Confidence Mask: \(model.analysis.settings.shearMask.title)"
+        case .cycleShearKernel:
+            item.title = "LLSD Kernel: \(model.analysis.settings.shearKernel.title)"
         case .adaptiveVelocityRange: item.state = model.analysis.settings.adaptiveVelocityRange ? .on : .off
         case .freezingLevelEntry:
             item.title = "Freezing Level for POH: " + model.freezingLevelTitle() + "…"
@@ -756,6 +762,7 @@ extension ViewerWindowController: NSMenuItemValidation {
         case .toggleCellPanel: item.state = model.analysis.settings.cellPanel ? .on : .off
         case .likeWithLike: item.state = model.analysis.settings.likeWithLike ? .on : .off
         case .followCell: item.state = model.analysis.settings.followCell ? .on : .off
+        case .sectionThroughCell: return hasData && model.analysis.cells != nil && model.analysis.settings.selectedTrack != nil
         case .caliper:
             item.state = model.analysis.caliperArmed ? .on : .off
             return hasData
@@ -778,6 +785,7 @@ extension ViewerWindowController: NSMenuItemValidation {
             item.title = "Lightning Time Window: " + LightningPlanner.window(model.lightningWindowMinutes)
                 + (model.lightning.windowMinutes == nil ? " (Auto)" : "") + "…"
         case .lightningAgeColours: item.state = model.lightning.ageColours ? .on : .off
+        case .toggleStations: item.state = model.stations.shown ? .on : .off
         case .focusNext, .focusPrevious: return model.viewports.count > 1
         case .resetColourRange: return hasData && !model.rangeOverrides.isEmpty
         case .resetView, .zoomIn, .zoomOut, .elevationUp, .elevationDown, .elevation: return hasData
@@ -787,6 +795,7 @@ extension ViewerWindowController: NSMenuItemValidation {
             item.state = live.isFollowing ? .on : .off
             return live.isLive
         case .cancelLoads: return loader.isBusy
+        case .saveEvent: return !model.volumes.isEmpty
         // Multi-radar (M6)
         case .nextRadar, .previousRadar: return model.isMultiRadar
         case .toggleComposite:

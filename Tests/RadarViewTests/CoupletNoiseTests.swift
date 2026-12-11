@@ -145,6 +145,10 @@ import Testing
         // Vihti 14:00, 0.7°: no echo at the inbound extreme on the 0.4° sweep.
         let noEcho = check(low: (7.1, -1.3), reference: (4.2, nil), movedKm: 0.9)
         #expect(noEcho.verdict == "not comparable: no echo at the inbound extreme on the reference sweep" && !noEcho.disagrees)
+        // Kuopio 28 Jun 2009 14:55, 0.3°: no echo at the outbound extreme on the 0.4° sweep, but −11.3 m/s where the
+        // inbound extreme was unfolded to −20.8 (9.5 apart): that extreme alone is evidence of a fold error.
+        let oneSided = check(low: (-3.9, -20.8), reference: (nil, -11.3), movedKm: 1.0)
+        #expect(oneSided.disagrees && oneSided.verdict == "disagrees; no echo at the outbound extreme on the reference sweep", "\(oneSided.verdict)")
         // Moved beyond 5 km: not the same air, even one fold off.
         let far = check(low: (8.2, -22.2), reference: (-12.5, -16.9), movedKm: 5.6)
         #expect(far.verdict == "not comparable: the gates were moved 5.6 km with the storm" && !far.disagrees)
@@ -180,24 +184,32 @@ import Testing
             let volume = VelocityDealiaser.dealias(volume: raw).applied(to: raw)
             let lowest = try #require(volume.sweeps.firstIndex { $0.moments[.vradh] != nil })
             let cut24 = try #require(volume.sweeps.firstIndex { abs($0.elevation - 2.42) < 0.05 && $0.moments[.vradh] != nil })
-            // The grid of the manual's search (35.33 N 97.49 W, 25 km), near the hook.
-            let centres = MCPToolbox.coupletCentres(site: LatLon(volume.site), centre: LatLon(latitude: 35.33, longitude: -97.49),
-                                                    radius: 25_000)
-                .filter { $0.distanceAndAzimuth(to: LatLon(latitude: 35.31, longitude: -97.55)).distance < 9000 }
+            // Near the hook (the search answers the same for any circle that covers a couplet).
             let scan = { (s: Int) in
-                MCPToolbox.scanCouplets(key: "ktlx", time: volume.nominalTime, volume: volume, sweeps: [s], centres: centres,
-                                        minimumVrot: 20, minimumDBZ: 20).couplets
+                MCPToolbox.scanCouplets(key: "ktlx", time: volume.nominalTime, volume: volume, sweeps: [s],
+                                        centre: LatLon(latitude: 35.31, longitude: -97.55), radius: 9000, minimumVrot: 20, minimumDBZ: 20).couplets
             }
             return (scan(lowest), scan(cut24))
         }.value
-        // 2.4°: the tornado's cyclonic pair (−45.7/+25.5 m/s, Vrot 35.6) shares its inbound gate with a convergent pair
-        // of Vrot 36.2 whose midpoint is weak echo. That pair, dropped for the weak echo, must not take the tornado with it.
+        // 2.4°: the tornado's cyclonic pair (−45.7/+25.5 m/s, Vrot 35.6) shares its inbound gate with a convergent pair.
+        // With every gate a candidate, that pair's outbound extreme was a no-echo gate (+26.7 m/s at ray 261, bin 74;
+        // −7.5 dBZ) and its midpoint weak echo, so it was dropped. Noise gates are no longer extremes: the pair is built on
+        // +23.5 m/s in 33 dBZ (RHOHV 0.98) and names the gate it left out. The tornado must not go with either.
+        for c in upper {
+            #expect(c.noiseGates(minimumDBZ: 20).isEmpty, "\(c.measurement.sense) \(c.measurement.rotationalVelocity): an extreme is noise")
+        }
         let tornado24 = try #require(upper.first { $0.measurement.sense == .cyclonic && $0.measurement.rotationalVelocity > 35 },
                                      "\(upper.map { ($0.measurement.sense, $0.measurement.rotationalVelocity) })")
         #expect(abs(tornado24.measurement.rotationalVelocity - 35.6) < 0.1)
         #expect(tornado24.measurement.inbound.ray == 265 && tornado24.measurement.inbound.bin == 96)
-        #expect(!upper.contains { $0.measurement.sense == .convergent && $0.measurement.inbound.ray == 265 && $0.measurement.inbound.bin == 96 },
-                "the weak-echo convergent pair is dropped")
+        // Every local maximum is now an endpoint: that pair is built on +25.0 m/s at ray 273, bin 82 (in echo), and the no-echo
+        // +26.7 m/s gate (ray 261, bin 74) is not beside it. A noise gate is named only within 2 km beyond an extreme.
+        if let convergent = upper.first(where: { $0.measurement.sense == .convergent && $0.measurement.inbound.ray == 265 && $0.measurement.inbound.bin == 96 }) {
+            #expect(convergent.outboundEcho.noise(minimumDBZ: 20) == nil)
+            if let left = convergent.measurement.outboundNoise {
+                #expect(left.gate.position.distanceAndAzimuth(to: convergent.measurement.outbound.position).distance <= 2000)
+            }
+        }
         let tornado = try #require(found.filter { $0.measurement.sense == .cyclonic }.max { $0.measurement.rotationalVelocity < $1.measurement.rotationalVelocity })
         print(String(format: "[couplet noise] Moore 20:08: Vrot %.1f at %.3f %.3f; outbound %@ dBZ RHOHV %@, inbound %@ dBZ RHOHV %@",
                      tornado.measurement.rotationalVelocity, tornado.midpoint.latitude, tornado.midpoint.longitude,

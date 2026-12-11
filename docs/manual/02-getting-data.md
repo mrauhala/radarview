@@ -106,6 +106,121 @@ the status line says so ("37 volumes in the range; loading every 2nd (19)").
 volumes. The view shows the last one, 11:50 UTC. Note the data credit added to the credit line ("Finnish
 Meteorological Institute open data, CC BY 4.0"). Rendered with `--open-event`, the same planner the dialog uses.*
 
+## Saved events
+
+**File ▸ Save Event As…** (⇧⌘S) keeps what is loaded under a name, so the same case opens again later in the
+same view. It saves:
+
+- **the data:** each radar with its source (and source options such as `dmi:fullrange`) and the time span of the
+  loaded volumes, from the first to the last;
+- **local files:** their full paths, for volumes opened from disk. Such an event is marked "local files" in
+  the lists;
+- **the view:** everything set in the view. The layout or protocol and the links; each viewport's content with
+  all its settings (the section line, heights, automatic height and slab; CAPPI, MAX, echo top, VIL and hail map
+  settings; the 3D region, camera, floor, ceiling, clip plane and opacity window), its radar or the composite,
+  quantity, sweep, map camera and time; the cursor, colour ranges, annotations and overlays (lightning with its
+  window, station observations, place names, palettes); velocity and analysis settings (dealiasing, the LLSD
+  kernel, cells, calipers, panels); composite options; the freezing level; and the storm motion with its name.
+  This is the view document Claude reads and sets (chapter 10).
+
+The dialog suggests a name such as `Kuopio 2009-06-28 14:30–15:00` (the first radar, `+ Nurmes` or `+ 2
+radars` for more, and the span in UTC), and takes an optional note. A name that is already saved asks before it
+replaces that event. Names are at most 120 characters, without control characters; case does not matter, so
+`kuopio case` and `Kuopio Case` are one event.
+
+**File ▸ Saved Events** lists the saved events, newest first (the 12 newest; **Manage Saved Events…** shows all).
+The **Open Event** dialog (⌘E) has them too, in the menu below the event line. Opening one stops live mode,
+clears what is loaded and loads the event the same way as **Open Event**: the same check of what the source
+still keeps, at most 36 volumes per radar, the same messages. When the data is in, the saved view is applied
+(if it shows a derived quantity such as dealiased velocity, after that analysis, waiting at most 2 minutes). A
+part of the view that no longer fits (a sweep the radar no longer scans, a radar that did not load) is left out
+and the status line says so.
+
+If files of a local event are gone, the event opens with the rest and the status line names the missing ones:
+"2 of 13 files are gone: 202106221400_fiuta_PVOL.h5, …". If none is left, nothing changes.
+
+Not kept in the view: whether the loop is playing (its length is kept), a held loupe or a drag in progress, the
+last entries of the observer dialog (the lines it drew are annotations and are kept), the window size (a map
+keeps its visible extent, not its scale), and the environment choices in Settings (sources, soundings).
+Lightning, station observations and the model environment are fetched again; with isotherms on, the status line
+says when the environment has to be loaded first. Calipers on volumes that did not load are kept but not drawn.
+
+### Manage Saved Events
+
+**File ▸ Saved Events ▸ Manage Saved Events…** opens a window with every saved event: its name, data (source and
+radars, or the number of local files), span and saved date, and for local events the paths, with the missing
+ones marked. With an event selected:
+
+- **Open**, **Duplicate** (as "Name copy"), **Export…** (writes the event's file anywhere, to use on another Mac);
+- **Rename…**: a name that is already saved asks before it replaces that event;
+- **Delete…** asks first. The cached downloads and the local files stay;
+- **Note**: free text; **Save Note** keeps it.
+
+**Import…** (also in the **Saved Events** menu) adds an exported event file. If an event of that name exists, you
+choose **Keep Both** (the import gets a new name), **Replace…** (asks once more) or **Cancel**. Importing loads
+nothing and fetches nothing; only opening the event does.
+
+### Where they are kept
+
+Each saved event is one JSON file in `~/Library/Application Support/RadarView/Events/`, named after the event
+(characters that cannot be in a file name are replaced). **Show Folder in Finder** in the manager opens the
+folder. A saved event holds only the name and note you typed, the source and radar ids, times, the view and, for
+local files, their paths. RadarView never sends it anywhere.
+
+```json
+{
+  "data" : {
+    "end" : "2009-06-28T15:30:00Z",
+    "kind" : "public data",
+    "radars" : [
+      {
+        "sites" : [
+          "fikuo"
+        ],
+        "source" : "fmi"
+      }
+    ],
+    "start" : "2009-06-28T14:30:00Z"
+  },
+  "format" : "radarview-saved-event",
+  "name" : "Kuopio 2009-06-28 14:30–15:30",
+  "note" : "Large hail reported at Leppävirta.",
+  "saved" : "2026-12-10T09:41:00Z",
+  "version" : 1,
+  "view" : {
+    "protocol" : 2,
+    "time" : "2009-06-28T14:45:00Z",
+    "viewports" : [
+      {
+        "camera" : {
+          "lat" : 63.35,
+          "lon" : 27.3,
+          "range_km" : 35
+        },
+        "content" : "ppi",
+        "elevation" : 0.3,
+        "index" : 0,
+        "quantity" : "DBZH",
+        "sweep" : 0
+      }
+    ]
+  },
+  "writer" : "RadarView 0.2.0"
+}
+```
+
+*The view is shortened here; a saved view lists every viewport and the other settings.*
+
+The files are checked when they are read, as anything from outside would be. A file that is not a saved event,
+is larger than 1 MB, or has a field out of range is skipped, and **Manage Saved Events…** lists it with the reason
+(so does `--list-saved`). A file from a newer RadarView (a higher `version`) is refused with "Saved by a newer
+RadarView … Update RadarView to open it." Fields this version does not know are kept when the event is rewritten. Times are UTC, and a span is
+at most 31 days.
+
+From the command line, `RadarView --list-saved` prints the saved events and `RadarView --open-saved "NAME"` opens
+the window with one (chapter 12). Claude can open a saved event of public data, list them and save one, but not
+replace one unless asked, and not delete one (chapter 10).
+
 ## Live mode
 
 **Time ▸ Live Mode** (⌥⌘L) follows the radar on screen as sweeps arrive. (No screenshot: live mode needs the

@@ -206,7 +206,7 @@ private let hemse = SMHISource.siteTable.first { $0.id == "sehem" }
             "/api/version/1.0/area/hemse/product/qcvol/2026/12/07.json",
             "/api/version/1.0/area/hemse/product/qcvol/2026/12/08.json",
         ])
-        #expect(log.requests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == "RadarView/0.1" })
+        #expect(log.requests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == "RadarView/\(RadarViewVersion.current)" })
 
         // A window across midnight is filtered to the interval, inclusive at both ends.
         let night = try await source.volumes(site: hemse, in: DateInterval(start: utc(2026, 12, 7, 23, 50),

@@ -19,8 +19,15 @@ public struct StormCell: Sendable, Identifiable {
     public var areaBySweep: [Int: Double]
     /// Area of the cell's 2D footprint (column projection), km².
     public var footprintArea: Double
+    /// The largest member value that is not a point target (`PointTargetFilter`), and where.
     public var maxReflectivity: Double
     public var maxLocation: CellPoint
+    /// Point targets larger than `maxReflectivity` that were left out ("0.4° 125 m point target of 65.5 dBZ left
+    /// out (22 dB above 0.5° 500 m)"), largest first, at most 3; `maxLeftOutCount` counts them all.
+    public var maxLeftOut: [String] = []
+    public var maxLeftOutCount = 0
+    /// The maximum of each sweep with member gates (elevation order), point targets left out.
+    public var sweepMaxima: [SweepMaximum] = []
     /// Mass-weighted centroid (weights: gate volume × Z^(4/7), i.e. liquid water content, as SCIT).
     public var centroid: CellPoint
     /// Echo tops over the cell's footprint (highest over the footprint), keyed by threshold (dBZ); NaN where
@@ -118,6 +125,15 @@ public struct CellHailIndices: Sendable, Hashable {
     /// a 50 dBZ echo, with the range the beams allow (low −∞ … high +∞ possible).
     public var top50AboveMinus20: Double?
     public var top50AboveMinus20Range: ClosedRange<Double>?
+}
+
+/// A cell's largest value on one sweep.
+public struct SweepMaximum: Sendable, Hashable {
+    public var sweepIndex: Int
+    public var elevation: Double
+    public var gateLength: Double
+    public var value: Double
+    public var location: CellPoint
 }
 
 public struct CellPoint: Sendable, Hashable {
@@ -221,6 +237,8 @@ public struct CellSegmentation: Sendable {
         public var zdrQuantity: Quantity = .zdr
         public var kdpQuantity: Quantity = .kdp
         public var rhohvQuantity: Quantity = .rhohv
+        /// Leave point targets (`PointTargetFilter`) out of the maxima.
+        public var pointTargets: Bool = true
 
         public init() {}
     }
@@ -261,12 +279,15 @@ public struct CellSegmentation: Sendable {
     let totalGates: Int
     let columnGeometry: ColumnGeometry
     let origin: LatLon
+    /// Keeps point targets from standing as a cell's maximum.
+    let pointTargets: PointTargetFilter
 
     /// Prepares the geometry (a few ms); reuse for several thresholds and seeds on the same volume.
     public init(volume: RadarVolume, options: Options = Options()) throws {
         self.volume = volume
         self.options = options
         origin = LatLon(volume.site)
+        pointTargets = PointTargetFilter(volume: volume, quantity: options.quantity, beam: options.beam)
         columnGeometry = try ColumnGeometry(volume: volume, quantity: options.quantity, beamWidth: options.beamWidth,
                                             sweeps: options.sweeps, beam: options.beam)
         let groups = columnGeometry.groups
@@ -637,6 +658,43 @@ public struct CellSegmentation: Sendable {
 
     // MARK: Statistics
 
+    /// The point of gate `gate` of layer `k`.
+    func cellPoint(gate: Int, layer k: Int) -> CellPoint {
+        let layer = layers[k]
+        let local = gate - layer.base
+        let ray = local / layer.geometry.bins, bin = local % layer.geometry.bins
+        let ground = layer.groundCentre[bin], a = layer.geometry.azimuthCenter[ray] * .pi / 180
+        let x = ground * sin(a), y = ground * cos(a)
+        return CellPoint(position: origin.point(x: x, y: y), x: x, y: y, height: layer.height[bin],
+                         sweepIndex: layer.sweepIndex, ray: ray, bin: bin)
+    }
+
+    /// The largest of `members` (gates of layer `k`) that is not a point target, starting from `first` (their
+    /// largest), and the point targets above it (at most 64 are passed over; then the next value stands).
+    func weatherMaximum(layer k: Int, members: ArraySlice<Int32>, first: (value: Double, gate: Int32),
+                        threshold: Double) -> (best: (value: Double, gate: Int32)?, leftOut: [(value: Double, text: String)]) {
+        let layer = layers[k]
+        let sweep = volume.sweeps[layer.sweepIndex]
+        func reason(_ value: Double, _ gate: Int32) -> PointTargetFilter.Reason? {
+            let local = Int(gate) - layer.base
+            return pointTargets.reason(sweepIndex: layer.sweepIndex, geometry: layer.geometry, ray: local / layer.geometry.bins,
+                                       bin: local % layer.geometry.bins, value: value)
+        }
+        func text(_ r: PointTargetFilter.Reason, _ value: Double) -> String {
+            PointTargetFilter.describe(r, elevation: sweep.elevation, gateLength: sweep.rangeStep, value: value)
+        }
+        guard options.pointTargets, let firstReason = reason(first.value, first.gate) else { return (first, []) }
+        var leftOut = [(first.value, text(firstReason, first.value))]
+        let ordered = members.map { g in (value: layer.encoding.value(layer.plane.samples[Int(g) - layer.base]) ?? threshold, gate: g) }
+            .sorted { ($0.value, $1.gate) > ($1.value, $0.gate) }
+        for candidate in ordered where candidate.gate != first.gate {
+            if leftOut.count >= 64 { return (candidate, leftOut) }
+            guard let r = reason(candidate.value, candidate.gate) else { return (candidate, leftOut) }
+            leftOut.append((candidate.value, text(r, candidate.value)))
+        }
+        return (nil, leftOut)
+    }
+
     func quickVolume(_ members: [Int32]) -> Double {
         var v = 0.0
         for g in members {
@@ -668,6 +726,7 @@ public struct CellSegmentation: Sendable {
         var currentLayer = -1
         var zdr: Moment? = nil, kdp: Moment? = nil, rho: Moment? = nil
         var areaByLayer = [Double](repeating: 0, count: layers.count)
+        var layerMax = [(value: Double, gate: Int32)](repeating: (-.infinity, -1), count: layers.count)
         var li = 0
         for g in sorted {
             while li + 1 < layers.count && layers[li + 1].base <= Int(g) { li += 1 }
@@ -699,11 +758,7 @@ public struct CellSegmentation: Sendable {
             let a = layer.geometry.azimuthCenter[ray] * .pi / 180
             let x = ground * sin(a), y = ground * cos(a)
             let h = layer.height[bin]
-            if dbz > maxZ {
-                maxZ = dbz
-                maxPoint = CellPoint(position: origin.point(x: x, y: y), x: x, y: y, height: h,
-                                     sweepIndex: layer.sweepIndex, ray: ray, bin: bin)
-            }
+            if dbz > layerMax[li].value { layerMax[li] = (dbz, g) }
             let w = gateVolume * pow(10, min(dbz, 56) / 10 * 4 / 7)
             wSum += w; wx += w * x; wy += w * y; wh += w * h
             minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
@@ -715,6 +770,32 @@ public struct CellSegmentation: Sendable {
         for (k, area) in areaByLayer.enumerated() where area > 0 {
             areaBySweep[layers[k].sweepIndex, default: 0] += area
             elevations.insert(layers[k].elevation)
+        }
+        // Each sweep's maximum with point targets left out, and the cell's from them.
+        var sweepMaxima: [SweepMaximum] = []
+        var rejected: [(value: Double, text: String)] = []
+        var start = 0
+        for k in layers.indices where layerMax[k].gate >= 0 {
+            while start < sorted.count && Int(sorted[start]) < layers[k].base { start += 1 }
+            var end = start
+            let limit = layers[k].base + layers[k].geometry.rays * layers[k].geometry.bins
+            while end < sorted.count && Int(sorted[end]) < limit { end += 1 }
+            let found = weatherMaximum(layer: k, members: sorted[start..<end], first: layerMax[k], threshold: threshold)
+            rejected += found.leftOut
+            if let best = found.best {
+                let point = cellPoint(gate: Int(best.gate), layer: k)
+                sweepMaxima.append(SweepMaximum(sweepIndex: layers[k].sweepIndex, elevation: layers[k].elevation,
+                                                gateLength: layers[k].geometry.rangeStep, value: best.value, location: point))
+                if best.value > maxZ { maxZ = best.value; maxPoint = point }
+            }
+            start = end
+        }
+        sweepMaxima.sort { ($0.elevation, $0.sweepIndex) < ($1.elevation, $1.sweepIndex) }
+        let leftOut = rejected.filter { $0.value > maxZ }.sorted { $0.value > $1.value }
+        if maxZ == -.infinity, let first = layerMax.indices.max(by: { layerMax[$0].value < layerMax[$1].value }) {
+            // Every gate a point target (a cell of clutter): its largest value stands.
+            maxZ = layerMax[first].value
+            maxPoint = cellPoint(gate: Int(layerMax[first].gate), layer: first)
         }
         // Bounding box from the plane extremes (corners).
         for (x, y) in [(minX, minY), (minX, maxY), (maxX, minY), (maxX, maxY)] where x.isFinite && y.isFinite {
@@ -855,7 +936,9 @@ public struct CellSegmentation: Sendable {
         return StormCell(id: 0, time: self.volume.nominalTime, threshold: threshold, mask: CellMask(runs: runs),
                          gateCount: members.count, volume: volume, beamVolume: beamVolume, areaBySweep: areaBySweep,
                          footprintArea: Double(footprintPoints.count) * spacing * spacing / 1e6,
-                         maxReflectivity: maxZ, maxLocation: maxPoint, centroid: centroid, echoTops: tops,
+                         maxReflectivity: maxZ, maxLocation: maxPoint,
+                         maxLeftOut: Array(leftOut.prefix(3).map(\.text)), maxLeftOutCount: leftOut.count,
+                         sweepMaxima: sweepMaxima, centroid: centroid, echoTops: tops,
                          echoTopsOpen: open, vil: vil, vilDensity: vild, probabilityOfHail: poh, freezingLevel: freezingLevel,
                          pohEchoTop: poh == nil ? nil : pohTop, pohRange: pohRange, pohReliability: pohReliability, hail: hail,
                          hhi: hhi, hhiRange: hhiRange, hhiFreezingLevel: hhiH0, thi: thi, thiRange: thiRange, openTop45: openTop,

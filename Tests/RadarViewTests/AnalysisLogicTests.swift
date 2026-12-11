@@ -134,12 +134,21 @@ struct ShearMaskAndSettingsTests {
         let s = try JSONDecoder().decode(AnalysisSettings.self, from: Data(old.utf8))
         #expect(!s.dealiased && s.cellsShown && s.cellThreshold == 40)
         #expect(s.chainVolumes && !s.dimLowConfidence && !s.dealiasPanel && s.shearMask == .automatic && s.adaptiveVelocityRange)
+        #expect(s.shearKernel == .standard)
         var changed = s
         changed.chainVolumes = false
         changed.shearMask = .off
+        changed.shearKernel = .fine
         changed.adaptiveVelocityRange = false
         let back = try JSONDecoder().decode(AnalysisSettings.self, from: JSONEncoder().encode(changed))
         #expect(back == changed)
+    }
+
+    @Test func shearKernelPresets() {
+        #expect(ShearKernel.standard.next == .fine && ShearKernel.fine.next == .standard)
+        let standard = ShearKernel.standard.options, fine = ShearKernel.fine.options
+        #expect(standard.azimuthalLength == LLSDShear.Options().azimuthalLength && standard.medianPrefilter)
+        #expect(fine.azimuthalLength == 1000 && fine.radialLength == 500 && !fine.medianPrefilter)
     }
 }
 

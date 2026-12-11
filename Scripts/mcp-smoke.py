@@ -13,7 +13,7 @@ trombi: the weak-signal regression of 16 August 2026 (a landspout-type vortex fi
 fikan 13:00-14:30Z; docs/test-cases.md, last row): session_status during a long open_event, column_history at
 61.365 N 23.41 E against the case study's table (with its azimuth convention and edge-sensitive values), a 2x2 of
 four elevations (elevation link off), VRADDH with a +-8 m/s colour range, observer annotations with the lightning
-overlay, find_couplets near 61.38 N 23.45 E grouped by time step (13:25-13:35 cyclonic couplets in full), sweep_data,
+overlay, find_couplets near 61.38 N 23.45 E grouped by time step (13:40 and 13:45 cyclonic couplets in full; 13:25 broad shear), sweep_data,
 a 16:9 loop with one VRADDH colour range and a 4-column contact sheet, local_wind_profile, lightning_summary and
 surface_obs. Skipped cleanly when the volumes
 are not cached (~/Library/Caches/RadarView/volumes/fmi/fikan/20260816HHMM_fikan_PVOL.h5) and FMI cannot be reached;
@@ -147,6 +147,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     transcript = open(out / "transcript.jsonl", "w", encoding="utf-8")
+    # Saved events go to a fresh folder in the output, never the user's (Application Support/RadarView/Events).
+    saved_events = out / "saved-events"
+    if saved_events.exists():
+        for f in saved_events.iterdir():
+            f.unlink()
+    os.environ["RADARVIEW_SAVED_EVENTS_DIR"] = str(saved_events)
     client = Client([binary, "--mcp", "--headless", "--output-dir", str(out)], transcript)
     failures = []
     images = []
@@ -373,6 +379,34 @@ def main():
             print("    notes: " + "; ".join(comp["notes"]))
         step("run_command", {"name": "next_composite_method"})
 
+    # 9. Saved events: the Kuopio load and its quad view saved under a name (step 6 left that view; the multi-radar
+    # load replaced the data since), a second save under the same name refused, then opened again by name.
+    if event:
+        step("open_event", {"sites": ["fikuo"], "start": "2009-06-28T14:30Z", "end": "2009-06-28T15:30Z"})
+        saved = step("set_view_state", {**view, "time": "2009-06-28T14:50Z", "save_as": "Kuopio smoke"})
+        check(bool(saved) and (saved.get("saved_event") or {}).get("name") == "Kuopio smoke", "set_view_state save_as saved the event")
+        before = (saved or {}).get("view") or {}
+        step("set_view_state", {"protocol": 1, "save_as": "kuopio SMOKE"}, expect_error=True)
+        status = step("session_status")
+        names = [e["name"] for e in ((status or {}).get("saved_events") or {}).get("newest", [])]
+        check(names == ["Kuopio smoke"], f"session_status lists the saved event ({names})")
+        step("open_event", {"lat": 62.49, "lon": 27.79, "max_radars": 2, "start": "2009-06-28T14:40Z", "end": "2009-06-28T14:50Z"})
+        reopened = step("open_event", {"saved": "Kuopio smoke"})
+        check(bool(reopened) and (reopened.get("saved_event") or {}).get("view_applied") is True
+              and reopened["radars"][0].get("loaded", 0) >= 10, "open_event saved: the radars, span and view come back")
+        if reopened:
+            print("    view notes: " + json.dumps(reopened["saved_event"].get("view_notes"), ensure_ascii=False)[:400])
+        back = step("get_view_state")
+        if back:
+            def shape(state):
+                return (state.get("layout"), str(state.get("time"))[:16],
+                        [(v["content"], v.get("quantity"), v.get("elevation")) for v in state.get("viewports", [])])
+            check(shape(back) == shape(before) and shape(back)[1] == "2009-06-28T14:50",
+                  f"the saved view is back ({shape(back)}; saved {shape(before)})")
+        step("open_event", {"saved": "No such event"}, expect_error=True)
+        files = sorted(p.name for p in saved_events.glob("*.json"))
+        check(files == ["Kuopio smoke.json"], f"one saved-event file in the smoke folder ({files})")
+
     step("close_session")
     finish(client, transcript, check, failures, images, out)
 
@@ -394,7 +428,7 @@ TROMBI_CACHE = Path.home() / "Library" / "Caches" / "RadarView" / "volumes" / "f
 def fmi_reachable():
     try:
         request = urllib.request.Request("https://opendata.fmi.fi/wfs?service=WFS&request=GetCapabilities", method="HEAD",
-                                         headers={"User-Agent": "RadarView/0.1"})
+                                         headers={"User-Agent": "RadarView/0.2.0"})
         with urllib.request.urlopen(request, timeout=8):
             return True
     except Exception:
@@ -536,7 +570,10 @@ def run_trombi(client, check, step, out, quick=False):
         step("set_view_state", {"overlays": {"lightning": {"on": False}}})
 
     # 8. Couplets 13:00-14:30 near 61.38 N 23.45 E: echo only, grouped by time step (the default), so the weaker
-    # 13:25-13:35 cyclonic couplets (6-7.6 m/s) are listed in full beside the stronger 14:xx shear.
+    # 13:40 and 13:45 cyclonic couplets (6.0 and 6.6 m/s) are listed in full beside the stronger 14:20 shear. The extremes
+    # are picked among gates in echo: the 13:30-13:35 pairs of 6.3-7.6 m/s that ended at noise gates (TH -6 to -8 dBZ)
+    # are gone, and stronger noise gates are named instead. The 13:25 cyclonic pair of 6.0 m/s spans 4.9 km, beyond
+    # max(3 km, 4 beam widths): broad shear, listed only with broad_shear.
     couplets = step("find_couplets", {"lat": 61.38, "lon": 23.45, "start": S + "13:00Z", "end": S + "14:30Z", "min_vrot_ms": 5,
                                       "max_results": 10})
     if couplets:
@@ -553,12 +590,15 @@ def run_trombi(client, check, step, out, quick=False):
               "no clear-air couplet is listed")
         full = ["vrot_ms", "half_delta_v_ms", "flags", "reliability", "at", "dealiasing_grade", "other_volumes_with_couplet",
                 "other_sweeps_with_couplet", "beam_height_km_msl"]
-        for hhmm in ["13:25", "13:30", "13:35"]:
+        for hhmm in ["13:40", "13:45"]:
             here = [c for c in couplets["couplets"] if c["time"][11:16] == hhmm and c["sense"] == "cyclonic"]
             check(any(all(c.get(k) is not None for k in full) and (c["vrot_ms"] or 0) >= 5 for c in here),
                   f"the {hhmm}Z cyclonic couplet is listed in full ({here and here[0]['vrot_ms']} m/s, {here and here[0]['reliability']})")
         for hhmm in ["13:40", "13:45"]:
             check(any(c["time"][11:16] == hhmm for c in couplets["couplets"]), f"{hhmm}Z has its best couplet listed")
+        check(not any(f.startswith("noise at the") for c in couplets["couplets"] for f in c["flags"])
+              and any(f.startswith("noise gate of") for c in couplets["couplets"] for f in c["flags"]),
+              "no extreme gate is noise; stronger noise gates left out are named")
         check(any(c["time"][11:16] == "14:20" for c in top[:5]) or any("13:25" <= c["time"][11:16] <= "13:45" and c["sense"] == "cyclonic"
                                                                          for c in top[:5]),
               "top_overall leads with the 14:20 Narva shear zone or the 13:25-13:45 cyclonic couplets")
@@ -568,6 +608,26 @@ def run_trombi(client, check, step, out, quick=False):
             check(rotation["couplets"] and all(c["sense"] == "cyclonic" for c in rotation["couplets"])
                   and rotation["couplets"] == sorted(rotation["couplets"], key=lambda c: -c["half_delta_v_ms"]),
                   "sense=cyclonic, rank_by=vrot lists cyclonic couplets by Vrot")
+        broad = step("find_couplets", {"lat": 61.38, "lon": 23.45, "start": S + "13:25Z", "end": S + "13:25Z", "min_vrot_ms": 5,
+                                       "sense": "cyclonic", "broad_shear": True, "group_by": "none"})
+        if broad:
+            wide = [c for c in broad.get("broad_shear_pairs", []) if c["sense"] == "cyclonic"]
+            check(not broad["couplets"] and any(c["separation_km"] > c["separation_limit_km"] and c["reliability"] == "low"
+                                                and any(f.startswith("broad shear") for f in c["flags"]) for c in wide),
+                  f"13:25Z: the cyclonic pair is broad shear, not a couplet "
+                  f"({[(c['half_delta_v_ms'], c['separation_km'], c['separation_limit_km']) for c in wide[:3]]})")
+        tracked = step("find_couplets", {"lat": 61.38, "lon": 23.45, "start": S + "13:25Z", "end": S + "13:45Z", "min_vrot_ms": 5,
+                                         "group_by": "track"})
+        if tracked:
+            best = (tracked.get("tracks") or [{}])[0]
+            for t in tracked.get("tracks", [])[:3]:
+                print(f"    track {t['track']}: {t['sense']} {t['start'][11:16]}-{t['end'][11:16]} {t['volumes']} vol(s) "
+                      f"({t['volumes_missing']} missing), {t['depth']['lowest_km_msl']}-{t['depth']['highest_km_msl']} km, "
+                      f"motion {t['motion']}, {t['reliability']}: {t['reasons'][0]}")
+            check(tracked.get("group_by") == "track" and best.get("sense") == "cyclonic" and best.get("volumes", 0) >= 2
+                  and best.get("reliability") != "higher"
+                  and all(k in best for k in ["path", "depth", "members", "motion", "reasons", "caliper"]),
+                  "group_by track links the weak 13:30-13:45Z cyclonic couplets into one track, not rated higher")
 
     # 4. sweep_data: 60 x 60 km around 61.4 N 23.5 E at 13:30, 0.3°, three quantities in one call.
     data = step("sweep_data", {"lat": 61.4, "lon": 23.5, "width_km": 60, "time": S + "13:30Z", "elevation": 0.3,

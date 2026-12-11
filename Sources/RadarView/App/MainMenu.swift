@@ -112,6 +112,11 @@ enum MainMenu {
         menu.addItem(command(.openEvent, title: "Open Event…"))
         menu.addItem(command(.cancelLoads, title: "Cancel Loading"))
         menu.addItem(.separator())
+        menu.addItem(command(.saveEvent, title: "Save Event As…"))
+        let saved = NSMenu(title: "Saved Events")
+        saved.delegate = SavedEventsMenuDelegate.shared
+        menu.addItem(submenu(saved))
+        menu.addItem(.separator())
         menu.addItem(item("Close", #selector(NSWindow.performClose(_:)), "w"))
         return menu
     }
@@ -229,6 +234,7 @@ enum MainMenu {
         lightning.addItem(command(.lightningWindow, title: "Time Window…"))
         lightning.addItem(command(.lightningAgeColours, title: "Colour by Age"))
         menu.addItem(submenu(lightning))
+        menu.addItem(command(.toggleStations, title: "Station Observations (FMI)"))
         menu.addItem(.separator())
         menu.addItem(command(.unpinCursor, title: "Release Pinned Cursor"))
         menu.addItem(command(.debugHUD, title: "Debug HUD"))
@@ -291,6 +297,7 @@ enum MainMenu {
         menu.addItem(command(.dealiasPanel, title: "Dealiasing Details"))
         menu.addItem(command(.adaptiveVelocityRange, title: "Adaptive Velocity Colour Range"))
         menu.addItem(command(.cycleShearMask, title: "LLSD Confidence Mask"))
+        menu.addItem(command(.cycleShearKernel, title: "LLSD Kernel"))
         let derived = NSMenu(title: "Derived Quantity")
         for entry in DerivedQuantityKeys.table { derived.addItem(command(.derived(entry.name))) }
         menu.addItem(submenu(derived))
@@ -309,6 +316,7 @@ enum MainMenu {
         menu.addItem(command(.cycleCellThreshold, title: "Next Cell Threshold (35, 40, 45 dBZ)"))
         menu.addItem(command(.likeWithLike, title: "Like-with-Like Trends (Common Sweeps)"))
         menu.addItem(command(.followCell, title: "Follow Selected Cell"))
+        menu.addItem(command(.sectionThroughCell, title: "Section Through Selected Cell"))
         menu.addItem(command(.toggleCellPanel, title: "Cell Table and Trends"))
         menu.addItem(command(.freezingLevelEntry, title: "Freezing Level for POH…"))
         menu.addItem(.separator())

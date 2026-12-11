@@ -31,13 +31,13 @@ import Testing
         #expect(complete.isComplete && complete.byteCount == nil)
     }
 
-    @Test func fetchesConcurrentlyWithinTheLimitAndReportsMissingParts() async throws {
+    @Test(.timeLimit(.minutes(2))) func fetchesConcurrentlyWithinTheLimitAndReportsMissingParts() async throws {
         let gate = Gate()
         let (host, log) = MockURLProtocol.register { request in
             let name = request.url?.lastPathComponent ?? ""
             if name.hasPrefix("missing") { return .text("nope", status: 404) }
             var response = MockResponse.body(testBytes(1000), chunks: 4, delay: .milliseconds(5))
-            response.gate = gate   // every transfer waits until the test has counted the requests in flight
+            response.gate = gate   // every transfer waits until three are held
             return response
         }
         let directory = try temporaryDirectory()
@@ -48,11 +48,13 @@ import Testing
                                         parts: parts(host, names), expectedPartCount: 12, label: "volume")
         let progress = Box<[Double]>([])
         let fetch = Task { try await store.fetchParts(of: reference, maxConcurrent: 3) { value in progress.update { $0.append(value) } } }
-        #expect(await waitUntil { log.count == 3 })
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(log.count == 3)   // no more than three transfers at a time
+        await gate.held.wait(for: 3)   // three transfers under way, all held
+        #expect(log.count == 3)
         gate.release()
         let fetched = try await fetch.value
+        // No more than three at a time over the whole fetch (the mock counts a transfer from its start to just before
+        // the client hears it ended), and three were reached.
+        #expect(log.mostInFlight == 3)
         #expect(fetched.files.count == 10)
         #expect(fetched.missing.map(\.url.lastPathComponent) == ["missing-1", "missing-2"])
         #expect(fetched.downloadedBytes == 10_000)

@@ -13,7 +13,8 @@ nonisolated enum MCPInstructions {
 
     Times: every time in and out is UTC ISO-8601 (2009-06-28T14:55Z; an offset such as +03:00 is converted). \
     Convert a local time the user gives to UTC yourself and state the conversion (Finland: UTC+3 in summer, \
-    UTC+2 in winter; Central Europe UTC+2/+1).
+    UTC+2 in winter; Central Europe UTC+2/+1). Coordinates (lat, lon, south/west/north/east) are WGS84 decimal \
+    degrees, latitude north-positive, longitude east-positive.
 
     Workflow for an event (tornado/trombi, hail, downburst, flood rain):
     1. find_radars for the place (lat/lon if it is a small village) and time: it lists nearby radars, the \
@@ -35,7 +36,7 @@ nonisolated enum MCPInstructions {
     lowest beam: a new updraft; values marked edge_sensitive depend on the circle's edge); a tight colour_range \
     (VRADDH ±8 m/s); find_couplets (clear air is dropped; grouped by time step, so weak couplets of one time are \
     listed beside strong ones of another); local_wind_profile; lightning_summary and surface_obs (FMI, Finland) \
-    for timing, overlays.lightning on images; sweep_data to CSV for your own numbers. Annotations mark an \
+    for timing, overlays.lightning and overlays.stations on images; sweep_data to CSV for your own numbers. Annotations mark an \
     observer, sight lines and rings. open_event loads in the background: session_status shows progress.
 
     Assessment rules: conservative claims; separate what the radar shows from what it suggests; give beam \

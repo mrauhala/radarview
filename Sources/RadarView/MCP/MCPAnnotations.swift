@@ -61,7 +61,7 @@ struct MCPAnnotation: Sendable, Equatable {
             "type": Schema.string("point: a marker; rays: lines along bearings_deg; rings: circles of radii_km around the point; "
                                   + "text: a note", enum: Kind.allCases.map(\.rawValue)),
             "id": Schema.string("For remove (default: type-number)", pattern: "^[A-Za-z0-9._-]{1,40}$"),
-            "lat": Schema.latitude("Latitude"), "lon": Schema.longitude("Longitude"),
+            "lat": Schema.latitude(), "lon": Schema.longitude(),
             "label": Schema.string("Label, or the text of a text", maxLength: 80),
             "bearings_deg": Schema.array(Schema.number("From north", minimum: 0, maximum: 360), "rays", minItems: 1, maxItems: 36),
             "length_km": Schema.number("rays", minimum: 0.1, maximum: 500, default: 50),

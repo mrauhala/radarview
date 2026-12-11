@@ -177,11 +177,13 @@ extension Renderer {
     }
 
     /// Place names keep clear of everything else drawn on the map: the title strip, the colour bar, the lightning
-    /// legend, range-ring labels, annotation markers, the annotation labels and readout panels of `labels` (where
-    /// `annotationLabelLayout` puts them: a name under a readout panel would read through it), and `avoiding`
-    /// (pixels): the credit lines of an exported image.
+    /// and station legends, range-ring labels, annotation markers, the annotation labels and readout panels of
+    /// `labels` (where `annotationLabelLayout` puts them: a name under a readout panel would read through it), the
+    /// station plots' boxes `stations` (ring labels give way to them too), and `avoiding` (pixels): the credit lines
+    /// of an exported image.
     func encodeMarkersAndLabels(_ viewport: Viewport, clip: CGRect, theme: Theme, encoder: MTLRenderCommandEncoder,
-                                arena: FrameArena, avoiding credit: SIMD4<Float>? = nil, labels: [AnnotationLabelPlacement] = []) {
+                                arena: FrameArena, avoiding credit: SIMD4<Float>? = nil, labels: [AnnotationLabelPlacement] = [],
+                                stations: [SIMD4<Float>] = []) {
         let camera = viewport.camera
         let centre = viewport.centrePixel
         let frame = LocalFrame(origin: camera.centre)
@@ -201,9 +203,10 @@ extension Renderer {
 
         placeScratch.removeAll(keepingCapacity: true)
         let reserved = colorBarPanel(viewport, clip: clip)
-        for box in [credit, lightningLegendBox(viewport, clip: clip, uiScale: uiScale)] {
+        for box in [credit, lightningLegendBox(viewport, clip: clip, uiScale: uiScale), stationLegendBox(viewport, clip: clip, uiScale: uiScale)] {
             if let box { placeScratch.append(box) }
         }
+        placeScratch.append(contentsOf: stations)
 
         // Ring labels first (they carry the beam height); place names then avoid them.
         if viewport.overlays.rangeRings, let rings = rangeRings(for: viewport) {
@@ -213,7 +216,8 @@ extension Renderer {
                 let box = SIMD4(origin.x - 2 * s, origin.y - label.run.ascent - 2 * s, origin.x + label.run.width + 2 * s,
                                 origin.y + label.run.descent + 2 * s)
                 guard box.x > clipBox.x, box.z < clipBox.z, box.y > clipBox.y + 24 * s, origin.y < clipBox.w,
-                      reserved.map({ !Self.overlaps($0, box) }) ?? true else { continue }
+                      reserved.map({ !Self.overlaps($0, box) }) ?? true,
+                      !stations.contains(where: { Self.overlaps($0, box) }) else { continue }
                 placeScratch.append(box)
                 appendRun(label.run, origin: origin, color: theme.ringLabel, halo: theme.textHalo, to: &glyphs)
             }

@@ -31,6 +31,8 @@ final class MCPToolbox {
     /// Longest a tool waits for a background load or analysis before it returns saying what it waits for and about
     /// how long that takes (s): below the ~2 min after which clients move a call to the background.
     var waitLimit: TimeInterval = 90
+    /// Lists the archives `find_radars` checks for volumes at a time (tests give a fake lister).
+    var presence = VolumePresenceChecker()
 
     init(host: any MCPViewerHost, output: OutputDirectory) {
         self.host = host
@@ -157,12 +159,17 @@ final class MCPToolbox {
     /// `waitLimit` it fails saying how many are left and about how long they take. `releasingGate`: the call has
     /// changed nothing yet, so other calls may run meanwhile (the gate is handed back while it waits).
     func waitForAnalysis(_ keys: [String], context: ToolContext, releasingGate: Bool = false) async throws {
-        func missing() -> Int { model.analysis.pendingCount == 0 ? 0 : keys.count { model.analysis.analysis($0) == nil } }
+        // An analysis whose shear products predate an LLSD mask or kernel change counts as missing while work is queued.
+        func missing() -> Int { model.analysis.pendingCount == 0 ? 0 : keys.count { !model.analysis.shearCurrent($0) } }
         // Keys the store no longer holds (volume removed meanwhile) cannot finish: pendingCount 0 ends the wait.
         guard missing() > 0 else { return }
         let start = Date()
         let first = missing()
         let epoch = sessionEpoch
+        // The analysis this call waits for runs at user-initiated priority meanwhile (`AnalysisStore.beginWaiting`).
+        let store = model.analysis
+        store.beginWaiting()
+        defer { store.endWaiting() }
         let wait = {
             var lastDone = -1
             while true {

@@ -1,4 +1,5 @@
 import Foundation
+import RadarData
 import RadarMCP
 
 // MARK: MCP (M7)
@@ -14,7 +15,7 @@ import RadarMCP
 /// stdout carries only protocol messages: the real stdout is kept for the transport and descriptor 1 is pointed
 /// at stderr, so a stray `print` anywhere cannot corrupt the stream. Exits when the client closes stdin.
 enum MCPCommand {
-    static let version = "0.1"
+    static let version = RadarViewVersion.current
     static let usage = "usage: RadarView --mcp [--headless | --attach] [--output-dir DIR] [--socket PATH]"
 
     static func serverInfo() -> ServerInfo {

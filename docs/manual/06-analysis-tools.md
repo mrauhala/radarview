@@ -174,6 +174,13 @@ Oulu and Oulunsalo: inbound (blue) south of Oulu next to outbound (red) to its n
 **Reading its reliability.** SRV inherits the dealiasing grade (the pill is the same). The motion is shown in
 the VAD panel and in the messages ("storm motion from 229° at 19.0 m/s (entered)").
 
+**A motion belongs to its event.** A motion you enter (**⌥M**) or take from a cell (**⇧M**) belongs to the event
+loaded when you set it. Opening another event (File ▸ Open Event…, a saved event, or Claude's `open_event`) clears
+it back to the VAD mean, and the status line says so: "storm motion 229°/19 m/s (entered) from the previous event
+cleared". Another event means no radar in common with that event, or a span that does not overlap it. The same
+event opened again, or with a radar added, keeps the motion. A saved event that stored a motion restores its own
+with its view. A model motion (Bunkers, model mean wind) is a rule applied to each event's environment, so it stays.
+
 **Failure modes.** A wrong storm motion adds a uniform bias along each radial. It does not create or remove a
 couplet: the motion's radial component differs little between two nearby gates, so ΔV hardly changes, but it
 changes how a pattern looks. Vrot from the caliper hardly depends on the motion, though the shifted values can
@@ -192,6 +199,30 @@ the vertical vorticity).
 **How to use it.** **⇧A** for ASHR, **⇧D** for RSHR. **⌥⇧A** cycles the confidence mask: auto (on below NI
 25 m/s) → on → off. With the mask on, gates with dealiasing confidence below 50 % are left out.
 
+**Analysis ▸ LLSD Kernel** switches between two kernels (also `--analysis shear-kernel=fine` for `--render-png`,
+and `velocity.shear_kernel` in Claude's `set_view_state`):
+
+- **standard** (the default): 2.5 km × 0.75 km, at least 3 rays and 3 gates, after a 3×3 median of the
+  velocity.
+- **fine**: 1.0 km × 0.5 km, at least 3 rays and 3 gates, without the median. Use it for couplets of 1–2 km.
+
+The title gives the kernel at the view centre's range, for example `LLSD 2.7 × 0.8 km at 45 km` or
+`LLSD fine 1.2 × 0.8 km at 45 km`; the probe gives `llsd_kernel_km` and `llsd_kernel`. For a Rankine vortex 1.5
+km across (core radius 0.75 km) at 45 km, the peak ASHR as a share of the true Vmax/R is:
+
+| Rays, gates | standard | fine |
+|---|---|---|
+| 0.5°, 250 m (NEXRAD super-resolution) | 49 % | 100 % |
+| 1°, 250 m | 45 % | 72 % |
+| 1°, 500 m (FMI's low sweeps) | 38 % | 63 % |
+
+A vortex 3 km across reads within 6 % of the truth with either kernel. On 1° rays beyond about 24 km
+the fine kernel is also 3 rays wide, the minimum, so there it differs from the standard one only by the missing
+median. The cost is noise: each fit uses fewer gates, and without the median a single bad gate that the mask and
+the fold repair let through goes straight into it. In uniform flow with ±2 m/s of noise per gate (0.5° rays, 250 m
+gates, 45 km) the spread of ASHR is 1.2 m/s/km with the fine kernel against 0.34 with the standard one. Read a fine-kernel maximum
+only where the velocity field around it is clean, and check it with the caliper.
+
 **Reading its reliability.** The title says whether the mask was on and how many gates were repaired, for
 example `confidence mask off · 2 gates fold-repaired`. A gate more than 1.5·NI from the median of its 5 × 5
 neighbours, and close to a whole number of 2·NI from it, is moved by that number before fitting. The
@@ -209,7 +240,7 @@ aliased data every fold line is a false shear line; LLSD uses dealiased velocity
 
 ## Couplet caliper
 
-**What it computes.** For a velocity couplet on one sweep: the strongest outbound and inbound gates, and
+**What it computes.** For a velocity couplet on one sweep: the strongest outbound and inbound gates in echo, and
 
 - **Vrot** = (V_out − V_in) / 2, the NWS convention;
 - **ΔV** = V_out − V_in;
@@ -249,6 +280,7 @@ The first line is amber when the caliper has a warning and white when it has non
 | `125 m dual-PRF sweep: noisy (read 25–56 m/s where low-PRF gave 15–22)` | do not trust strong values from this sweep alone |
 | `raw velocity (not dealiased): aliasing may corrupt ΔV` | you measured on raw velocity with NI below 25 m/s |
 | `within 20 km of the radar: few gates across, beam near the ground clutter` | close-range measurement |
+| `noise gate of +X m/s left out (…): the outbound extreme is the strongest gate in echo` | a stronger gate nearby is noise (no echo or below 5 dBZ, or RHOHV below 0.8 under 35 dBZ; TH where DBZH was removed), so it is not taken as the extreme. Its velocity is not wind |
 
 Also compare the separation with the beam width at that range: a couplet narrower than about two beam widths is
 under-sampled, and its Vrot is underestimated (Wood and Brown 1997). At 27 km a 1° beam is about 0.5 km wide,
@@ -271,6 +303,9 @@ the loupe.*
   sweeps.
 - A pair of extremes along one radial is convergence or divergence, not rotation. The caliper refuses to give a
   Vrot for it.
+- Velocity in no echo or in clutter-like weak echo is noise, and at the edge of a cell it often holds the
+  strongest values. The caliper skips such gates when it picks the extremes and names the strongest one it left
+  out; low RHOHV in echo of 35 dBZ or more (hail, tornado debris) is not skipped.
 
 ## VAD wind profile
 
@@ -282,7 +317,8 @@ level to 1, 3 and 6 km AGL; the window does not show shear.
 
 **How to use it.** **⇧H** opens the wind profile panel: a hodograph of the current volume (dots at 1, 3, 6 and 9
 km AGL; × the storm motion; the speed rings are labelled on the diagonal the trace and the × leave free) and a
-time–height plot of wind barbs (knots: pennant 50, barb 10) for all loaded volumes. A short dashed line in a
+time–height plot of wind barbs (knots: pennant 50, barb 10) for the loaded volumes, as many as fit, centred on the shown
+one (framed in yellow, its time in yellow under the plot). A short dashed line in a
 column marks the top of that volume's scan: the beam of its highest sweep at the VAD's outer range (40 km). A
 column that ends there ends because of the scan strategy, not the wind: at Utajärvi the 14:00 volume scans up to
 45° and reaches 11.5 km, while the 14:05 and 14:10 volumes stop at 9° and so near 6.5 km.
@@ -353,7 +389,15 @@ bright band, confidence 50 %", or "none (no RHOHV): POH undefined".
 
 **Failure modes.** A QVP is a ring average. At 9° elevation, 3 km of height lies about 19 km from the radar. It
 describes widespread precipitation around the radar, not a convective core, and fails when echo is scattered.
-In winter the melting layer may be below the lowest profiled height ("below profile"). Single-polarisation data
+In convection the ring holds heavy rain and hail, whose RHOHV dips like a melting layer's. So the estimate
+counts the rays with at least 45 dBZ: above 2 % of the ring near the layer its confidence is lowered, and from
+10 % on the layer is not used ("no bright band found: the QVP ring is convective …"); a volume whose rings hold
+5–15 % such rays below 6 km is lowered too, and from 15 % on it has no bright-band estimate ("no bright band
+found: the volume is convective …"). A Z or ZDR maximum at the lowest profiled level, with the dip's bottom
+not observed, is not counted as a peak ("no peak seen"). KTLX at 20:08 on 20 May 2013 (Moore, case (e) in
+chapter 11) once gave 1.65 km at 60 % from heavy rain at 0.6–1.7 km in the 5.1° ring (RHOHV 0.86–0.93 in 40–47
+dBZ, ZDR falling from 3.3 dB at the lowest level), where ERA5 has 4.28 km; 18 % of the 19.5° ring's rays reach 45
+dBZ, and it now reports no bright band. In winter the melting layer may be below the lowest profiled height ("below profile"). Single-polarisation data
 (Kuopio 2009) has no bright-band estimate: fetch the environment (**⌥⇧E**) or enter a value. A model freezing
 level describes a grid box: next to a storm, the real 0 °C level can be a few hundred metres off ("worse near
 storms").
@@ -443,6 +487,14 @@ inside it, and its motion. Cells are tracked from volume to
 volume by footprint overlap after extrapolating their motion, with merges and splits. Motion is a least-squares
 fit of the centroid track since the last merge or split.
 
+The maximum leaves out point targets (ships, masts, clutter): a gate of a 125 m sweep more than 12 dB above the
+500 m sweeps at the same place (averaging four 125 m gates into one 500 m gate can lower a weather peak by at most
+6 dB), or a spot of one or two gates with ZDR above 6 dB or RHOHV below 0.9. The next largest gate then stands, and
+Claude's `list_cells` and `cell_track` name what was left out (`0.4° 125 m point target of 65.5 dBZ left out (19 dB
+above 0.5° 500 m, 4 min apart)`; hover the max Z value in the table). FMI scans its 125 m sweeps about 4 minutes after
+the 500 m ones, so on the leading edge of a fast storm a weather gate can also be passed over; the next gate is then
+usually within 1 dB (Ahti, 2021). The Kuopio 2009 and Moore 2013 cell maxima are unchanged.
+
 **How to use it.**
 
 | Keys | Action |
@@ -454,7 +506,14 @@ fit of the centroid track since the last merge or split.
 | ⇧L | follow the selected cell during the loop |
 | ⇧M | use the cell's motion as the storm motion for SRV |
 
-Click a row in the table to select a cell: the views centre on it and the 3D region frames it.
+Click a row in the table to select a cell: the views centre on it and the 3D region frames it. **Analysis → Section
+Through Selected Cell** (no key) lays the section through the cell's core: from the observer placed with "Observer at
+the cursor", else along the radial from the radar, on past the core by a quarter of the distance (at least 10 km).
+The core is where the highest sweep whose maximum is within 10 dB of the cell's has its maximum: the tallest strong
+echo, so the section shows the column above the strongest echo rather than the lowest beam's peak. Claude does the
+same with `section.through.cell` (a track id from `list_cells`) or `section.through.radius_km` (the core nearest
+`lat`/`lon`) in the view document, starting at `section.start` when given; the notes give the core, the sweep that
+defined it, the bearing and the end points, and say when the track is not present at the shown time.
 
 ![Cells](img/06-cells.png)
 
@@ -827,9 +886,23 @@ Some analyses have no window yet. They are available to Claude through the MCP s
 - `find_couplets`: search a radius and time range for rotational and convergent couplets on every sweep, each
   with a reliability (higher, moderate, low) and the reasons;
 - `column_history`: reflectivity per sweep and time above one point, with a "new updraft" cue (the first echo
-  aloft before it reaches the lowest beam) and an edge-sensitivity mark;
+  aloft before it reaches the lowest beam) and an edge-sensitivity mark; `†` marks a value that is a point target,
+  and the cue uses the values without them. A 125 m sweep in the same beam as a 500 m one (0.4° beside 0.5°) is not
+  the lowest beam: its maximum over four times the gates reads higher. With `nearest_echo_dbz` it also gives, per
+  volume, the distance and bearing from the point to the nearest gate at or above that reflectivity (on the lowest
+  500 m sweep, or `nearest_echo_elevation`; point targets left out; as precise as the gates: half a gate along the
+  beam, half the ray's width across it) and, with the lightning overlay on, to the nearest stroke within its window.
+  At Utö on 18 July 2017 the nearest 35 dBZ echo closed from 8.7 km (09:40) to 5.2 km (10:00), from the north;
 - `local_wind_profile`: a wind profile from the velocities near one point;
-- `lightning_summary`, `surface_obs` and the lightning per cell in `cell_track`.
+- `lightning_summary`, `surface_obs` and the lightning per cell in `cell_track`. `surface_obs` with
+  `water_temperature` lists FMI's wave buoys and tide gauges (hourly means) with their FMI names; `environment`
+  gives the nearest water temperature (a buoy or tide gauge within 150 km and 3 hours, else ERA5's sea-surface
+  temperature) with its station, distance, age and reliability, and ΔT(water − T850): 13 K or more means the water
+  alone can drive convection. At Utö on 18 July 2017, 10 UTC, the reading used was the Northern Baltic Proper wave
+  buoy (Pohjois-Itämeri aaltopoiju, 59.25 N 21.00 E), 63 km to the south-southwest: 16.0 °C (the Föglö Degerby
+  tide gauge 62 km away read 16.2 °C over the hour, but harbour water counts at twice its distance), 11.4 K above
+  the model's 850 hPa temperature. The tide gauges and the station names come from FMI's EDR service; the buoys'
+  water temperature is not served there and comes from FMI's WFS.
 
 The worked examples in chapter 11 use them.
 

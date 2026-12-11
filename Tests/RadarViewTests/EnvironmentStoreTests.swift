@@ -137,44 +137,75 @@ struct EnvironmentStoreTests {
         #expect(a.cases["fikuo"]?.status == .ready && always.fetches.withLock { $0 }.count == 1)
     }
 
-    final class Gate: Sendable {
-        let open = Mutex(false)
-        let started = Mutex(0)
-        let finished = Mutex(0)
+    /// A count tests await: `wait(for:)` returns once `increment()` has brought it to `n`, or when the waiting task
+    /// is cancelled (the test's time limit). No clock: beside the full parallel suite it waits for the event itself.
+    nonisolated final class Events: Sendable {
+        private struct State {
+            var count = 0
+            var waiters: [UUID: (n: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+        }
+        private let state = Mutex(State())
+
+        var count: Int { state.withLock { $0.count } }
+
+        func increment() {
+            let due = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+                s.count += 1
+                let ready = s.waiters.filter { $0.value.n <= s.count }
+                for key in ready.keys { s.waiters[key] = nil }
+                return ready.values.map(\.continuation)
+            }
+            for c in due { c.resume() }
+        }
+
+        func wait(for n: Int) async {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    let now = state.withLock { s -> Bool in
+                        if s.count >= n || Task.isCancelled { return true }
+                        s.waiters[id] = (n, c)
+                        return false
+                    }
+                    if now { c.resume() }
+                }
+            } onCancel: {
+                state.withLock { $0.waiters.removeValue(forKey: id) }?.continuation.resume()
+            }
+        }
     }
 
     /// More volumes loaded while the environment is fetched (an open_event load) do not restart the fetch: it
     /// finishes, then the grown span is checked (covered here, so no second fetch). Before, every loaded volume
     /// cancelled and restarted it, and it sat at its first step ("metadata 0/1") for the whole load.
-    @Test func aGrowingSpanDoesNotRestartARunningFetch() async throws {
-        let gate = Gate()
+    @Test(.timeLimit(.minutes(5))) func aGrowingSpanDoesNotRestartARunningFetch() async throws {
+        let started = Events(), release = Events(), finished = Events(), ready = Events()
         var p = EnvironmentPreferences()
         p.policy = .always
         let store = EnvironmentStore(preferences: p)
         store.planner = { Self.plan($0, cheap: true) }
         store.fetcher = { plan, soundings, progress in
-            gate.started.withLock { $0 += 1 }
-            while !gate.open.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
-            gate.finished.withLock { $0 += 1 }
+            started.increment()
+            await release.wait(for: 1)   // held until the span has grown
+            finished.increment()
             var d = Self.data(plan, soundings: soundings)
             d.hourly = [Self.profile(at: Self.t0), Self.profile(at: Self.t0.addingTimeInterval(3600))].compactMap { $0 }
             return d
         }
-        // Generous: beside the full parallel suite the main actor can be busy for many seconds.
-        func until(_ condition: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(90)
-            while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        store.onChange = { [weak store] site, _ in
+            if site == "fikuo", store?.cases[site]?.status == .ready { ready.increment() }
         }
         store.refresh(Self.request(policy: .always))
-        try await until { gate.started.withLock { $0 } == 1 && store.cases["fikuo"]?.status == .fetching }
+        await started.wait(for: 1)
         try #require(store.cases["fikuo"]?.status == .fetching)
         for k in 1...5 {
             store.refresh(Self.request(times: (0...k).map { Self.t0.addingTimeInterval(Double($0) * 300) }, policy: .always))
         }
         #expect(store.cases["fikuo"]?.status == .fetching)
-        gate.open.withLock { $0 = true }
-        try await until { store.cases["fikuo"]?.status == .ready }
-        #expect(gate.started.withLock { $0 } == 1 && gate.finished.withLock { $0 } == 1, "one fetch, not restarted")
+        release.increment()
+        await ready.wait(for: 1)
+        #expect(store.cases["fikuo"]?.status == .ready)
+        #expect(started.count == 1 && finished.count == 1, "one fetch, not restarted")
         #expect(store.cases["fikuo"]?.request.times.count == 6, "the grown span, covered by the data")
     }
 

@@ -360,7 +360,7 @@ enum AnalysisCharts {
         guard th.width > 40 else { return }
         ctx.setStrokeColor(frame)
         ctx.stroke(th)
-        let shown = Array(series.suffix(max(1, Int(th.width / 18))))
+        let shown = Self.vadWindow(series.map(\.time), current: current, columns: Self.vadColumns(th)).map { series[$0] }
         // Height axis fitted to the highest level shown; the barbs sit 14 pt inside the frame at both ends.
         let highest = shown.flatMap { $0.profile.levels.map { $0.height - siteHeight } }.max() ?? 3000
         let (top, step) = heightAxis(highest + 300)
@@ -377,7 +377,9 @@ enum AnalysisCharts {
         for (k, entry) in shown.enumerated() {
             let x = th.minX + dx * (CGFloat(k) + 0.5)
             if entry.time == current {
-                fill(ctx, CGRect(x: x - dx / 2, y: th.minY, width: dx, height: th.height), CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06))
+                fill(ctx, CGRect(x: x - dx / 2, y: th.minY, width: dx, height: th.height), CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12))
+                stroke(ctx, [CGPoint(x: x - dx / 2, y: th.minY), CGPoint(x: x - dx / 2, y: th.maxY)], accent, width: 1)
+                stroke(ctx, [CGPoint(x: x + dx / 2, y: th.minY), CGPoint(x: x + dx / 2, y: th.maxY)], accent, width: 1)
             }
             // Where this volume's scan stops (its highest sweep at the VAD's outer range): a column ending there is
             // the scan strategy, not the wind.
@@ -396,9 +398,13 @@ enum AnalysisCharts {
             }
         }
         ctx.restoreGState()
-        for (k, entry) in shown.enumerated() where k % max(1, shown.count / 5) == 0 {
+        // Time labels: the shown volume's (accent), and every few columns clear of it.
+        let marked = shown.firstIndex { $0.time == current }
+        let every = max(1, shown.count / 5)
+        let labelGap = Int((34 / dx).rounded(.up))
+        for (k, entry) in shown.enumerated() where k == marked || (k % every == 0 && marked.map { abs($0 - k) >= labelGap } ?? true) {
             label(ctx, hhmm.string(from: entry.time), at: CGPoint(x: th.minX + dx * (CGFloat(k) + 0.5), y: th.maxY + 10), size: 8.5,
-                  color: dim, align: 0.5)
+                  color: k == marked ? accent : dim, align: 0.5, bold: k == marked)
         }
         for (k, line) in layout.timeHeightCaption.enumerated() {
             label(ctx, line, at: CGPoint(x: th.minX, y: th.maxY + 24 + vadCaptionLine * CGFloat(k)), size: 9, color: dim)
@@ -407,6 +413,18 @@ enum AnalysisCharts {
         if shown.contains(where: { ($0.profile.scanTop ?? .infinity) - siteHeight < top }) {
             label(ctx, "┄ top of the scan", at: CGPoint(x: th.maxX, y: th.minY - 8), size: 8.5, color: dim, align: 1)
         }
+    }
+
+    /// How many volumes the time–height plot `th` has room for.
+    static func vadColumns(_ th: CGRect) -> Int { max(1, Int(th.width / 18)) }
+
+    /// The indices of `times` (sorted) the time–height plot shows: `columns` of them around `current` (centred, kept
+    /// inside the series), the latest when `current` is not among them.
+    static func vadWindow(_ times: [Date], current: Date?, columns: Int) -> [Int] {
+        guard times.count > columns else { return Array(times.indices) }
+        guard let c = times.firstIndex(where: { $0 == current }) else { return Array((times.count - columns)..<times.count) }
+        let start = min(max(0, c - columns / 2), times.count - columns)
+        return Array(start..<(start + columns))
     }
 
     /// The line spacing of the VAD panel's captions.

@@ -140,7 +140,7 @@ extension ViewerModel {
 
     /// The credits of what the map overlays show (exported images add them to their credit line).
     var overlayCredits: [String] {
-        lightningCredits + environmentCredits + hailCredits
+        lightningCredits + stationCredits + environmentCredits + hailCredits
     }
 
     /// The lightning overlay's credit while it is shown with data.
@@ -251,8 +251,10 @@ extension ViewerModel {
         notify(.info)
     }
 
+    /// User-initiated: the volumes' analysis runs at `.utility` and can fill that priority's threads for minutes while
+    /// an event loads; a fetch the user asked for (overlay on, another case shown) is scheduled ahead of it.
     nonisolated private static func fetchLightning(_ source: any LightningSource, _ request: LightningRequest) async throws -> LightningData {
-        try await Task.detached(priority: .utility) {
+        try await Task.detached(priority: .userInitiated) {
             try await source.strokes(in: request.box, during: request.interval)
         }.value
     }

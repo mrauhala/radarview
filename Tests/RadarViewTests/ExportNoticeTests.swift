@@ -2,6 +2,7 @@ import Foundation
 import RadarCore
 import RadarData
 import RadarModel
+import RadarRender
 import Testing
 @testable import RadarView
 
@@ -18,6 +19,22 @@ struct ExportNoticeTests {
         let narrow = ExportCredit.make(data: "Contains data from DMI", width: 200, scale: 1, mapCredit: map, notes: [note])
         #expect(narrow.hasPrefix(note + " · DMI"))
         #expect(ExportCredit.make(data: "Data: FMI", width: 4000, scale: 1, mapCredit: map) == "Data: FMI · Map " + map)
+    }
+
+    /// A scene drawn outside the window (the hail image) credits the Survey's names only where they can be drawn.
+    @Test func sceneMapCreditFollowsItsView() throws {
+        try #require(!Basemap.bundledPlaces.isEmpty)
+        func scene(_ lat: Double, _ lon: Double, labels: Bool = true) -> Scene {
+            var v = Viewport(rect: CGRect(x: 0, y: 0, width: 1200, height: 1200),
+                             camera: Camera(centre: GeoPoint(latitude: lat, longitude: lon), metresPerPixel: 100))
+            v.overlays.placeLabels = labels
+            return Scene(viewports: [v], theme: .dark)
+        }
+        let finland = ExportCredit.mapCredit(of: scene(62.86, 27.38), uiScale: 2)
+        #expect(finland.contains("Nimistö © Maanmittauslaitos"), "\(finland)")
+        let oklahoma = ExportCredit.mapCredit(of: scene(35.33, -97.28), uiScale: 2)
+        #expect(!oklahoma.contains("Maanmittauslaitos") && oklahoma.contains("OpenStreetMap"), "\(oklahoma)")
+        #expect(ExportCredit.mapCredit(of: scene(62.86, 27.38, labels: false), uiScale: 2) == Basemap.credit(names: []))
     }
 
     @MainActor @Test func era5CreditDatesTheDataBeforeTheLicenceYear() throws {

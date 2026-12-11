@@ -20,6 +20,7 @@ struct CommandLineOptions {
         Window (the window acts on these options only; the others set up --render-png):
           --latest N (1…48: the newest N volumes of the remembered source and site)   --layout 1…\(HangingProtocol.all.count)
           --open-event source,site,start,end (also source,site+site,… or source,Place~250km,…)
+          --open-saved NAME (a saved event: its data, then its view)   --list-saved (print the saved events and exit)
           --keys "⇧C ⌥⇧C V 2 →" (keys pressed in order once the files have loaded, as written in Help ▸ Keyboard;
             also opt+shift+c, cmd+4, right; keys that open a dialog are refused)
           --snapshot shown.png (what the window shows, map and panels, once loaded, keys done and analysis idle)
@@ -51,7 +52,7 @@ struct CommandLineOptions {
           --raw-velocity   --motion vad | from°/m/s   --cells [35|40|45]   --no-like-with-like   --select-cell top|ID
           --follow-cell   --caliper lat,lon | lat,lon:lat,lon (repeatable)   --cell-panel out.png   --vad-panel out.png
           --qvp-panel out.png   --dealias-panel out.png
-          --analysis no-chain,dim,fixed-velocity,shear-mask=auto|on|off,freezing-level=2.9km|2900m,
+          --analysis no-chain,dim,fixed-velocity,shear-mask=auto|on|off,shear-kernel=standard|fine,freezing-level=2.9km|2900m,
             dealias-first-guess=off|fallback|override (comma-separated, repeatable; a bare freezing level ≥ 100 is metres,
             below 100 km)   --motion bunkers-right|bunkers-left|model-mean (needs --environment)
 
@@ -62,7 +63,7 @@ struct CommandLineOptions {
 
         Map overlays:
           --labels dense|normal|off   --observer lat,lon[,name]   --observer-rays b1,b2,…[:km]   --observer-rings km,km,…
-          --lightning [minutes]   --lightning-age
+          --lightning [minutes]   --lightning-age   --stations [minutes] (surface observations within ± minutes, default 10)
 
         Environment (model profile and soundings, fetched before the analysis; costs are printed):
           --environment [auto|era5-arco|open-meteo|fmi-meps]   --no-soundings   --isotherms (0/−10/−20 °C in sections
@@ -139,7 +140,7 @@ struct CommandLineOptions {
     var planHail: HailProduct?
     // Analysis
     var rawVelocity = false
-    /// `--analysis` settings: no-chain, dim, fixed-velocity, shear-mask=…, freezing-level=…
+    /// `--analysis` settings: no-chain, dim, fixed-velocity, shear-mask=…, shear-kernel=…, freezing-level=…
     var analysisSettings: [String] = []
     var dealiasPanel: URL?
     /// `--environment [source]`: fetch the environment before the analysis ("auto": the ranked choice);
@@ -175,9 +176,14 @@ struct CommandLineOptions {
     /// `--lightning [minutes]`: the lightning overlay (minutes: the ± window; 0 = automatic); `--lightning-age`.
     var lightningMinutes: Double?
     var lightningAge = false
+    /// `--stations [minutes]`: the surface station plots (minutes: the ± tolerance to the volume time; default 10).
+    var stationMinutes: Double?
     // MARK: Live (M4)
     /// `--open-event source,site,start,end`: load an event (window, or `--render-png` without files).
     var openEvent: String?
+    /// `--open-saved NAME`: open a saved event in the window; `--list-saved`: print the saved events and exit.
+    var openSaved: String?
+    var listSaved = false
     // Multi-radar (M6)
     var multi = MultiRadarOptions()
 
@@ -256,6 +262,9 @@ struct CommandLineOptions {
             // MARK: Live (M4)
             case "--open-event":
                 if let v = value() { options.openEvent = v } else { options.errors.append("--open-event expects source,site,start,end") }
+            case "--open-saved":
+                if let v = value(), !v.isEmpty { options.openSaved = v } else { options.errors.append("--open-saved expects the name of a saved event") }
+            case "--list-saved": options.listSaved = true
             case "--snapshot":
                 if let v = value() { options.snapshot = URL(fileURLWithPath: v) } else { options.errors.append("--snapshot needs a path") }
             case "--snapshot-after":
@@ -424,12 +433,14 @@ struct CommandLineOptions {
             case "--analysis":
                 let items = (value() ?? "").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
                 let known = ["no-chain", "dim", "fixed-velocity", "shear-mask=auto", "shear-mask=on", "shear-mask=off",
+                             "shear-kernel=standard", "shear-kernel=fine",
                              "dealias-first-guess=off", "dealias-first-guess=fallback", "dealias-first-guess=override"]
                 for item in items {
                     if known.contains(item) || (item.hasPrefix("freezing-level=") && Self.freezingLevelMetres(String(item.dropFirst(15))) != nil) {
                         options.analysisSettings.append(item)
                     } else {
                         options.errors.append("--analysis: unknown setting \(item) (no-chain, dim, fixed-velocity, shear-mask=auto|on|off, "
+                                              + "shear-kernel=standard|fine, "
                                               + "freezing-level=2.9km|2900m, dealias-first-guess=off|fallback|override)")
                     }
                 }
@@ -558,6 +569,13 @@ struct CommandLineOptions {
                     options.lightningMinutes = 0
                 }
             case "--lightning-age": options.lightningAge = true
+            case "--stations":
+                if let next = arguments[safe: i + 1].flatMap(Double.init), next >= 1, next <= 30 {
+                    i += 1
+                    options.stationMinutes = next
+                } else {
+                    options.stationMinutes = StationPlanner.defaultToleranceMinutes
+                }
             case "--coarse-basemap": options.coarseBasemap = true
             case "--loupe": options.loupe = true
             case "--measure": options.measure = true

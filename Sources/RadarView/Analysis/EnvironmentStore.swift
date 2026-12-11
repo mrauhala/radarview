@@ -432,8 +432,10 @@ final class EnvironmentStore {
             installPlan(site, plan, request: request, thenFetch: thenFetch)
             return
         }
+        // Above the analysis (.utility), which can fill those threads for a whole load: the plan and the fetch it
+        // starts are short and wait on the network, so they are scheduled ahead of it.
         cases[site]?.task = Task { [weak self] in
-            let plan = await Task.detached(priority: .utility) { await planner(request) }.value
+            let plan = await Task.detached(priority: .userInitiated) { await planner(request) }.value
             guard !Task.isCancelled else { return }
             self?.installPlan(site, plan, request: request, thenFetch: thenFetch)
         }
@@ -509,7 +511,7 @@ final class EnvironmentStore {
         }
         cases[site]?.task = Task { [weak self] in
             do {
-                let data = try await Task.detached(priority: .utility) { try await fetcher(plan, soundings, progress) }.value
+                let data = try await Task.detached(priority: .userInitiated) { try await fetcher(plan, soundings, progress) }.value
                 guard !Task.isCancelled else { return }
                 self?.install(site, data, request: request)
             } catch is CancellationError {

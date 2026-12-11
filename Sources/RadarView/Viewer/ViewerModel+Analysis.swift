@@ -31,6 +31,8 @@ struct CellRow: Equatable {
     var thiRange: ClosedRange<Double>? = nil
     var hhiFreezingLevel: Double? = nil
     var openTop45: OpenTop45Estimate? = nil
+    /// Point targets left out of `maxReflectivity` (`StormCell.maxLeftOut`).
+    var maxLeftOut: [String] = []
     /// From a couplet measurement on this cell in this volume.
     var rotationalVelocity: Double?
     var motion: WindVector?
@@ -176,15 +178,22 @@ extension ViewerModel {
 
     static func isDerived(_ moment: Moment?) -> Bool { moment?.sourceEncoding.dataType == "derived" }
 
-    /// "LLSD 2.4 × 1.5 km at 45 km": the ground the shear kernel covers at the view centre's range (after a 3×3 median),
-    /// so a weak ASHR over a couplet smaller than that reads as what it is.
-    nonisolated static func shearKernelNote(_ quantity: Quantity, volume: RadarVolume, sweepIndex: Int, at centre: GeoPoint?) -> String? {
+    /// "LLSD 2.4 × 1.5 km at 45 km" ("LLSD fine 2.4 × 1.0 km at 45 km" with the fine kernel): the ground the shear kernel
+    /// covers at the view centre's range (the standard one after a 3×3 median), so a weak ASHR over a couplet smaller than
+    /// that reads as what it is.
+    nonisolated static func shearKernelNote(_ quantity: Quantity, volume: RadarVolume, sweepIndex: Int, at centre: GeoPoint?,
+                                            kernel: ShearKernel = .standard) -> String? {
         guard quantity == .azimuthalShear || quantity == .radialShear, volume.sweeps.indices.contains(sweepIndex), let centre else { return nil }
         let sweep = volume.sweeps[sweepIndex]
         let range = max(5000, LatLon(volume.site).distanceAndAzimuth(to: LatLon(latitude: centre.latitude, longitude: centre.longitude)).distance)
-        let k = LLSDShear.kernel(range: range, rayWidth: 360 / Double(max(sweep.rayCount, 1)), rangeStep: sweep.rangeStep)
-        return String(format: "LLSD %.1f × %.1f km at %.0f km", k.across / 1000, k.along / 1000, range / 1000)
+        let k = LLSDShear.kernel(range: range, rayWidth: 360 / Double(max(sweep.rayCount, 1)), rangeStep: sweep.rangeStep,
+                                 options: kernel.options)
+        return String(format: "LLSD %@%.1f × %.1f km at %.0f km", kernel == .fine ? "fine " : "", k.across / 1000, k.along / 1000,
+                      range / 1000)
     }
+
+    /// The LLSD kernel the volume `key`'s shear was computed with (the setting while it is being recomputed).
+    func shearKernel(_ key: String) -> ShearKernel { analysis.analysis(key)?.shearKernel ?? analysis.settings.shearKernel }
 
     /// Title-strip pills and detail text for `quantity` on `sweepIndex` of the volume `key`.
     func analysisTags(key: String, volume: RadarVolume, sweepIndex: Int?, quantity: Quantity) -> (tags: [TitleBadge], detail: [String]) {
@@ -334,7 +343,7 @@ extension ViewerModel {
         }
         let shear = a.shear.sorted { $0.key < $1.key }
         if !shear.isEmpty {
-            lines.append("LLSD shear · confidence mask \(a.shearMask.title)")
+            lines.append("LLSD shear · confidence mask \(a.shearMask.title) · kernel \(a.shearKernel.title)")
             for (i, info) in shear {
                 let e = volume.sweeps[safe: i].map { Presentation.elevation($0.elevation) } ?? "?"
                 lines.append(String(format: "%2d %@ %@: %@, %d low-confidence gates left out, %d fold-repaired", i, e,
@@ -462,6 +471,16 @@ extension ViewerModel {
         notify([.scene, .info])
     }
 
+    /// LLSD kernel: standard ↔ fine.
+    func cycleShearKernel() {
+        analysis.settings.shearKernel = analysis.settings.shearKernel.next
+        saveAnalysisSettings()
+        analysis.settingsChanged(priority: current?.key)
+        note("LLSD kernel: \(analysis.settings.shearKernel.title) — ASHR and RSHR are recomputed")
+        rebuildDerived()
+        notify([.scene, .info])
+    }
+
     /// Adaptive velocity colour range (`VelocityRange`, ±8…±100 m/s from the dealiased field) on / off (off: ±max(NI, 32)).
     func toggleAdaptiveVelocityRange() {
         analysis.settings.adaptiveVelocityRange.toggle()
@@ -555,6 +574,23 @@ extension ViewerModel {
         note("Storm motion: \(motion.title) — SRV is recomputed")
         rebuildDerived()
         notify([.scene, .info])
+    }
+
+    /// An event is being opened (open_event, Open Event…, a saved event): a storm motion set by hand for another event
+    /// (`EventScope.sameEvent`: no radar in common, or a span that does not overlap) is cleared back to automatic (each
+    /// volume's VAD mean wind), so that it cannot silently shape SRV and the couplet search (high-Nyquist moved_km) of a
+    /// different radar and date. A saved event with a stored motion restores its own afterwards (its view). Returns
+    /// what was cleared ("storm motion 229°/19 m/s from the previous event cleared"), nil when nothing was.
+    @discardableResult
+    func stormMotionForEvent(_ event: EventScope) -> String? {
+        guard case .fixed(let u, let v, let label) = analysis.settings.motion, !analysis.keepsManualMotion(for: event) else { return nil }
+        let w = WindVector(u: u, v: v)
+        let speed = abs(w.speed - w.speed.rounded()) < 0.05 ? String(format: "%.0f", w.speed) : String(format: "%.1f", w.speed)
+        let text = String(format: "storm motion %.0f°/", w.directionFrom) + speed + " m/s"
+            + (label.isEmpty ? "" : " (\(label))") + " from the previous event cleared"
+        setStormMotion(.vad)
+        note("Opening another event: " + text + "; back to each volume's VAD mean wind", duration: 8)
+        return text
     }
 
     /// ⇧M: the tracked motion of the cell under the cursor.
@@ -653,7 +689,10 @@ extension ViewerModel {
                            echoTop45Open: cell.echoTopsOpen[45] ?? false, vil: cell.vil, vilDensity: cell.vilDensity,
                            probabilityOfHail: cell.probabilityOfHail, pohReliability: cell.pohReliability, mesh: cell.hail?.mesh,
                            meshRange: cell.hail?.meshRange, hhi: cell.hhi, hhiRange: cell.hhiRange, thi: cell.thi,
-                           thiRange: cell.thiRange, hhiFreezingLevel: cell.hhiFreezingLevel, openTop45: cell.openTop45, rotationalVelocity: vrot,
+                           thiRange: cell.thiRange, hhiFreezingLevel: cell.hhiFreezingLevel, openTop45: cell.openTop45,
+                           maxLeftOut: cell.maxLeftOut + (cell.maxLeftOutCount > cell.maxLeftOut.count
+                                                          ? ["and \(cell.maxLeftOutCount - cell.maxLeftOut.count) more"] : []),
+                           rotationalVelocity: vrot,
                            motion: point?.motion ?? cells.track(id: id)?.motion,
                            centroid: GeoPoint(latitude: cell.centroid.position.latitude, longitude: cell.centroid.position.longitude))
         }

@@ -29,7 +29,7 @@ final class ProbePanel: NSVisualEffectView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func show(_ report: ProbeReport?) {
-        guard let report, report.sample != nil || !report.lines.isEmpty || !report.column.isEmpty else {
+        guard let report, report.sample != nil || !report.lines.isEmpty || !report.column.isEmpty || !report.station.isEmpty else {
             isHidden = true
             return
         }
@@ -60,6 +60,15 @@ final class ProbePanel: NSVisualEffectView {
                 let value = l.value.padding(toLength: max(10, l.value.count), withPad: " ", startingAt: 0)
                 line("\(l.letter)  \(name)  \(value)  \(l.context)", font: l.isSource ? monoBold : mono,
                      color: l.hasValue ? .labelColor : .secondaryLabelColor)
+            }
+            line(" ", font: small)
+        }
+        if !report.station.isEmpty {
+            // The surface station under the cursor: name, observation time, values, credit.
+            line("Surface station" + (report.stationLetter.map { " in \($0)" } ?? ""), font: small, color: .secondaryLabelColor)
+            for (i, text) in report.station.enumerated() {
+                let last = i == report.station.count - 1
+                line(text, font: i == 0 ? bold : (last ? small : body), color: last || i == 1 ? .secondaryLabelColor : .labelColor)
             }
             line(" ", font: small)
         }

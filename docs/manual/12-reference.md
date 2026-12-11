@@ -169,6 +169,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌥L` | Lightning around the volume time on / off (FMI open data; × ground stroke, + cloud) |
 | menu | Lightning time window ±N minutes… |
 | menu | Lightning coloured by age on / off |
+| `⌥⇧S` | Surface station observations at the volume time on / off (FMI open data; wind barb in m/s, full barb 5, G gust m/s, T and Td °C) |
 
 ### Analysis
 
@@ -179,6 +180,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌥⇧D` | Dealiasing details panel (grade, references, confidence, input checks per sweep) |
 | menu | Dealiasing chained to the previous volume on / off |
 | `⌥⇧A` | LLSD shear confidence mask: auto (on below NI 25 m/s) → on → off |
+| menu | LLSD shear kernel: standard (2.5 × 0.75 km, 3×3 median) ↔ fine (1.0 × 0.5 km, no median; noisier) |
 | menu | Velocity colours: adaptive range (99th percentile of the echo's \|V\|, ±8…±100 m/s) on / off; else ±max(NI, 32) |
 | `⌥⇧Z` | Freezing level for POH… (empty: the bright-band estimate) |
 | `S` | Storm-relative velocity SRV (derived; storm motion: ⇧M, ⌥M, ⌥⇧M) |
@@ -195,6 +197,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌥⇧C` | Cell table and trends panel |
 | `⇧W` | Trends like with like (common sweeps only) on / off |
 | `⇧L` | Follow the selected cell during the loop |
+| menu | Section through the selected cell's core (Analysis menu) |
 | `⇧R` | Couplet caliper: click near a couplet, or drag between two gates, on a velocity PPI |
 | `⌥R` | Remove the couplet measurements |
 | `⇧H` | Wind profile panel (VAD hodograph and time–height) |
@@ -216,6 +219,8 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌘B` | Radar sources… |
 | `⌘L` | Load the latest volume |
 | `⇧⌘L` | Load the last hour |
+| `⇧⌘S` | Save event as…: what is loaded and the view, under a name (chapter 2) |
+| menu | File ▸ Saved Events: the 12 newest saved events, Manage Saved Events… (rename, duplicate, delete, note, export), Import Saved Event… |
 | `⌘?` | Keyboard & Gestures |
 
 ### Live mode and events
@@ -293,11 +298,13 @@ options can be combined freely; times are UTC.
 
 | Command | What it does |
 |---|---|
-| `RadarView [options] [files…]` | Opens the window with the files (or empty). The window acts only on `--layout`, `--latest`, `--open-event` and the window options below; any other option belongs to `--render-png`, and the window names it in a warning and goes on. |
+| `RadarView [options] [files…]` | Opens the window with the files (or empty). The window acts only on `--layout`, `--latest`, `--open-event`, `--open-saved` and the window options below; any other option belongs to `--render-png`, and the window names it in a warning and goes on. |
 | `RadarView --render-png out.png [options] files…` | Renders one frame offscreen, writes the PNG and exits. No window opens. With `--open-event` no files are needed. |
 | `RadarView --snapshot shown.png [options] files…` | Opens the window and writes what it shows to a PNG once the files have loaded (see Window options). The app keeps running unless `--exit-after-snapshot` is given. |
 | `RadarView --latest N` | Opens the window and loads the newest N volumes (1–48) of the source and radar used last. |
 | `RadarView --open-event SPEC` | Opens the window and loads an event (the same syntax as **File ▸ Open Event…**, chapter 2), for example `fmi,fiuta+finur,2021-06-22T13:30Z,14:30`. |
+| `RadarView --open-saved "NAME"` | Opens the window with a saved event (chapter 2): its data the same way as **File ▸ Open Event…**, then its view. The name is matched without regard to case; a name that is not saved stops the run (exit status 2) and the error lists similar names. |
+| `RadarView --list-saved` | Prints the saved events, newest first (name, source and radars or local files, span, saved date, missing local files, the note's first 200 characters) and exits. Files in the folder that could not be read are named on the error output. No window opens. |
 | `RadarView --fetch SOURCE SITE FROM TO DIRECTORY` | Downloads one radar's volumes between two UTC times (`yyyyMMddHHmm`, inclusive) into a directory under their archive names, one line per file. No window. |
 | `RadarView --live-demo SOURCE,SITE,SECONDS [OUTDIR] [LAYOUT]` | Live mode without a window for at most 180 s: logs every update and renders a PNG after each. |
 | `RadarView --mcp [--headless \| --attach] [--output-dir DIR] [--socket PATH]` | The MCP server for Claude (chapter 10). `RadarView --mcp --help` prints its usage. |
@@ -318,7 +325,7 @@ These set up a scripted look at the real window: load, press keys, write a snaps
 
 | Option | Value | Effect |
 |---|---|---|
-| `--keys` | chords | Keys pressed in order once the files have loaded, written as in **Help ▸ Keyboard & Gestures**: `--keys "⇧C ⌥⇧C V 2 →"`. ASCII also works: `opt+shift+c`, `cmd+4`, `shift+left`, `right`, `space`, `esc`. Letters are keys (`C` and `c` are the same key); ⇧ is written when it is pressed. A chord that is not a key binding (also the held keys: the ⌥ loupe, ⌥W window/level) and keys that open a dialog (⌘O, ⌘E, ⌥M storm motion, ⌥⇧Z freezing level, ⌥C floor and ceiling, ⌥O observer) are errors (exit 2). |
+| `--keys` | chords | Keys pressed in order once the files have loaded, written as in **Help ▸ Keyboard & Gestures**: `--keys "⇧C ⌥⇧C V 2 →"`. ASCII also works: `opt+shift+c`, `cmd+4`, `shift+left`, `right`, `space`, `esc`. Letters are keys (`C` and `c` are the same key); ⇧ is written when it is pressed. A chord that is not a key binding (also the held keys: the ⌥ loupe, ⌥W window/level) and keys that open a dialog (⌘O, ⌘E, ⇧⌘S save event, ⌥M storm motion, ⌥⇧Z freezing level, ⌥C floor and ceiling, ⌥O observer) are errors (exit 2). |
 | `--snapshot` | file.png | Waits until the files have loaded, the keys have been pressed, the analysis is idle and nothing is being fetched (at most 60 s more), then writes what the window shows: the map with every viewport, the side panels, the environment prompt, the timeline and the status bar, at the screen's pixel scale. Separate panels (radars ⌘⌥R, source browser, keyboard help) are other windows and are not in it. One line on the standard output gives the size, the map's place in the image and the times after launch: first frame, loaded, fine place names, keys, settled, written. When no volume loads (a missing or unreadable file), the empty window and its message are written 10 s after the loads stopped, and the line says `(no volume loaded)`. |
 | `--snapshot-after` | seconds, 0–120 | Waits this much longer before the snapshot (needs `--snapshot`). |
 | `--exit-after-snapshot` | | Quits once the snapshot is written (needs `--snapshot`). |
@@ -399,7 +406,7 @@ These apply to every 3D viewport (⌘7, ⌘8).
 | Option | Value | Effect |
 |---|---|---|
 | `--raw-velocity` | | Raw velocity instead of dealiased. |
-| `--analysis` | comma-separated: `no-chain`, `dim`, `fixed-velocity`, `shear-mask=auto\|on\|off`, `freezing-level=2.9km\|2900m`, `dealias-first-guess=off\|fallback\|override` | Analysis settings: no chaining to the previous volume; dim low-confidence gates; velocity colours ±max(NI, 32) instead of adaptive; the LLSD confidence mask; your freezing level for POH above sea level; the dealiasing first guess from the model wind (needs `--environment`). Repeatable. |
+| `--analysis` | comma-separated: `no-chain`, `dim`, `fixed-velocity`, `shear-mask=auto\|on\|off`, `shear-kernel=standard\|fine`, `freezing-level=2.9km\|2900m`, `dealias-first-guess=off\|fallback\|override` | Analysis settings: no chaining to the previous volume; dim low-confidence gates; velocity colours ±max(NI, 32) instead of adaptive; the LLSD confidence mask; the LLSD kernel (chapter 6); your freezing level for POH above sea level; the dealiasing first guess from the model wind (needs `--environment`). Repeatable. |
 | `--dealias-panel` | out.png | Writes the dealiasing details panel as an image. |
 | `--motion` | `vad`, `bunkers-right`, `bunkers-left`, `model-mean` or from°/m/s, for example `229/19` | Storm motion for SRV (the model motions need `--environment`). |
 | `--environment` | [`auto`\|`era5-arco`\|`open-meteo`\|`fmi-meps`] | Fetches the environment of the shown radar before the analysis (auto: the ranked choice); prints the source, its reason, the cost, the diagnostics and the soundings. Soundings included unless `--no-soundings`. |
@@ -443,6 +450,7 @@ kept for scripts), a smaller one kilometres. The window and Claude use kilometre
 | `--observer-rings` | km,km,… | Distance rings around the observer. |
 | `--lightning` | [minutes] | Lightning within ± minutes of the volume time; none or 0: half the volume interval. |
 | `--lightning-age` | | Lightning coloured by age. |
+| `--stations` | [minutes] | Surface station observations within ± minutes (1–30) of the volume time; none: ±10 min. Prints the stations in each view and how many are left after thinning. |
 
 An example, the command for [Figure 11.8](11-worked-examples.md#the-convergence-line) (the files come from the
 cache after the event has been opened once):
@@ -462,7 +470,22 @@ The `content` of a viewport in the view document (`get_view_state`, `set_view_st
 `render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`
 and `mesh`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
 `run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**) and `show_content` with `poh` or
-`mesh`. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
+`mesh`.
+
+Saved events (chapter 2): `open_event` with `saved: "NAME"` loads a saved event of public data (its radars, source
+options and span; `start`, `end` and the radar arguments are then not needed) and applies its view when the
+loading is done; events made from local files open in the window only. `set_view_state` with `save_as: "NAME"`
+applies the view and then saves the session under that name; a name that is already saved is refused, and nothing
+changes, unless `overwrite_saved: true` is given. `session_status` lists the 20 newest saved events (name, data,
+span; not the notes). Claude cannot delete or rename a saved event.
+
+`get_view_state` also gives `settings`, in each viewport and at the top level: the rest of the view in raw units
+(metres, m/s) — a section's automatic height and slab operator, the VIL cap, the 3D floor, ceiling, clip plane
+and opacity window, each viewport's time and exact camera, the protocol, composite options and radars, panels,
+calipers, the pinned cursor, and the storm motion with its name. `set_view_state` takes them as given (an unknown
+key is a note, not an error), so a `get_view_state` document sets the view back exactly; saved events keep their
+view this way. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
+window/level), not the floor height (`settings.volume3d.floor_m`), and has no effect in MIP. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
 
 ## File formats
 
@@ -523,10 +546,11 @@ Units:
 | A couplet looks too strong | Check the caliper's warnings, the folds and confidences of its extremes, the raw field (**⇧V**), the sweeps above and below, and the next volume. |
 | Velocity is not averaged in the mean composite | By design: velocity and similar quantities always use the nearest radar. |
 | No lightning | Coverage is about 50–72° N, 5° W–42° E, from July 1998. There is no lightning outside it, for example in the United States. |
+| No station plots, or "No station observations here" | The stations are FMI's (Finland, about 59–70° N, 18–33° E). A station is drawn only with an observation within the tolerance (±10 min) of the view's time, and when zoomed out no two plotted stations are closer than 52 points. |
 | Range rings show no heights | On CAPPI, MAX and terrain-following sweeps, by design. |
 | A section looks blocky | **I** cycles beam, interpolated and nearest sampling. Beam sampling shows what was measured, gaps included. |
 | A Claude call returns "Not run: waited 90 s for open_event …" or "queued … behind" | The call needs volumes (or analysis) still loading, or another call is running. Nothing was changed; it says what it waits for and about how long. Claude calls it again later or works with what is loaded. |
-| ASHR is weak where `find_couplets` reports a couplet | The shear kernel (title: "LLSD 2.3 × 1.5 km at 45 km") is larger than a couplet of a few gates, and its 3×3 median removes a 1–2 gate peak. Measure such couplets with the caliper or `find_couplets`. |
+| ASHR is weak where `find_couplets` reports a couplet | The shear kernel (title: "LLSD 2.3 × 1.5 km at 45 km") is larger than a couplet of a few gates, and its 3×3 median removes a 1–2 gate peak. Measure such couplets with the caliper or `find_couplets`, or switch to the fine kernel (Analysis ▸ LLSD Kernel: noisier). |
 | Claude cannot attach to the window | Turn on **RadarView ▸ Allow Claude to Control This Window**, or run `--mcp --headless`. |
 | The cache is large | It is capped at 20 GiB and least recently used files go first. You can delete `~/Library/Caches/RadarView/volumes/` when the app is not running. |
 
@@ -578,6 +602,7 @@ Every rendered image carries a credit line for the data and the map. Please keep
 |---|---|
 | FMI radar | Finnish Meteorological Institute open data, CC BY 4.0 |
 | FMI lightning | Lightning: FMI open data (CC BY 4.0) |
+| FMI station observations | Observations: FMI open data (CC BY 4.0) |
 | DMI radar | Contains data from DMI (Danish Meteorological Institute), CC BY 4.0 |
 | SMHI radar | Contains data from SMHI (Swedish Meteorological and Hydrological Institute), CC BY 4.0 |
 | DWD radar | Source: Deutscher Wetterdienst, CC BY 4.0 |

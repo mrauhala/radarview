@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Live (M4)
     /// `--open-event source,site,start,end`, opened in the first window after launch.
     var openEvent: String?
+    /// `--open-saved NAME`: a saved event opened in the first window after launch.
+    var openSaved: String?
 
     static let volumeContentTypes: [UTType] = ["h5", "hdf5", "hdf", "he5"].compactMap { UTType(filenameExtension: $0) }
 
@@ -59,8 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !files.isEmpty { controller.open(files) }
             if let latest { controller.loadLatest(count: latest) }
             if let openEvent { controller.openEvent(text: openEvent) }  // MARK: Live (M4)
+            if let openSaved { controller.openSavedEvent(named: openSaved) }
             if !script.isEmpty {
-                controller.runLaunchScript(script, waitsForData: !files.isEmpty || latest != nil || openEvent != nil)
+                controller.runLaunchScript(script, waitsForData: !files.isEmpty || latest != nil || openEvent != nil || openSaved != nil)
             }
             if ProcessInfo.processInfo.environment["RADARVIEW_RESIZE_TEST"] != nil { runResizeSelfTest(controller) }
             Log.app.info("launched with \(files.count) file(s), GPU \(context.device.name, privacy: .public)")

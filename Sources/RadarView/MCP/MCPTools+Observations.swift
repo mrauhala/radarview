@@ -14,7 +14,7 @@ extension MCPToolbox {
             "lat": Schema.latitude(), "lon": Schema.longitude(),
             "radius_km": Schema.number("Circle around lat/lon", minimum: 1, maximum: 300, default: radius),
             "bbox": Schema.object([
-                "south": Schema.latitude("°N"), "west": Schema.longitude("°E"), "north": Schema.latitude("°N"), "east": Schema.longitude("°E"),
+                "south": Schema.latitude(), "west": Schema.longitude(), "north": Schema.latitude(), "east": Schema.longitude(),
             ], required: ["south", "west", "north", "east"], description: "Or a box"),
         ] }
         return [
@@ -38,14 +38,14 @@ extension MCPToolbox {
                  """
                  Surface station observations (FMI open data) in a circle or box over a UTC time range: per station \
                  the 10-minute gust, mean wind and direction and temperature (or the parameters asked for), its \
-                 largest gust and when, the window's precipitation total, and gust-front passages (gust rise with a temperature drop or a wind shift; \
-                 the rule is in the result). Times are UTC; a gust covers the 10 minutes ending at its time. Decision \
+                 largest gust and when, the window's precipitation total, gust-front and boundary (wind-shift) passages \
+                 with the front's motion (rules in the result). Times are UTC; a gust covers the 10 minutes ending at its time. Decision \
                  support, not a warning product.
                  """,
                  input: Schema.object(area(30).merging([
                     "start": Schema.time("Start."), "end": Schema.time("End (at most 24 h)."),
-                    "parameters": Schema.array(Schema.string("Parameter", enum: SurfaceObsParameter.allCases.map(\.rawValue)),
-                                               "Parameters (default wind_gust, wind_direction, wind_speed, temperature)", maxItems: 8),
+                    "parameters": Schema.array(Schema.string("Parameter", enum: SurfaceObsParameter.allCases.map(\.rawValue) + ["water_temperature"]),
+                                               "Parameters (default wind_gust, wind_direction, wind_speed, temperature)", maxItems: 9),
                     "resolution": Schema.string("10min, or every step the provider gives", enum: ["10min", "native"], default: "10min"),
                     "station": Schema.string("Only stations whose name or id contains this", maxLength: 60),
                     "max_stations": Schema.integer("At most this many stations in full (nearest first)", minimum: 1, maximum: 60, default: 15),
@@ -195,36 +195,59 @@ extension MCPToolbox {
     func surfaceObs(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
         let (area, areaText, centre) = try observationArea(args, defaultRadiusKm: 30)
         let interval = try observationInterval(args)
+        // Water temperature: FMI's buoys and tide gauges (not weather stations), alone or beside the station values.
+        let names = args.strings("parameters") ?? []
+        let water = names.contains("water_temperature")
+            ? try await waterStationsJSON(area: area, centre: centre, interval: interval, maximum: args.int("max_stations") ?? 15, context: context)
+            : nil
+        if let water, names.allSatisfy({ $0 == "water_temperature" }) {
+            return .data(water.text, ["area": .string(areaText), "start": Self.iso(interval.start), "end": Self.iso(interval.end),
+                                      "water_temperature": water.json])
+        }
         guard let source = SurfaceObsSources.best(for: area.boundingBox) else {
             throw ToolFailure("No observation provider covers \(area.boundingBox) (FMI: Finland).")
         }
         let asked = (args.strings("parameters") ?? []).compactMap(SurfaceObsParameter.init(rawValue:))
-        // Precipitation is always fetched for the window's total; its 10-min series is listed only when asked for.
-        var parameters = asked.isEmpty ? SurfaceObsParameter.standard : asked
-        if !parameters.contains(.precipitationIntensity) { parameters.append(.precipitationIntensity) }
-        let listed = { (p: SurfaceObsParameter) in p != .precipitationIntensity || asked.contains(.precipitationIntensity) }
+        // Precipitation (the window's total) and what boundary detection needs are always fetched; their series are
+        // listed only when asked for.
+        let shown = asked.isEmpty ? SurfaceObsParameter.standard : asked
+        var parameters = shown
+        for p in [SurfaceObsParameter.windDirection, .windSpeed, .temperature, .dewPoint, .precipitationIntensity] where !parameters.contains(p) {
+            parameters.append(p)
+        }
+        let listed = { (p: SurfaceObsParameter) in shown.contains(p) }
         let resolution: SurfaceObsResolution = args.string("resolution") == "native" ? .native : .tenMinutes
         await context.progress(0, of: nil, "Fetching observations from \(source.name)")
         var data: SurfaceObsData
+        // 40 min on each side: the passages at the window's edges are judged against the winds before and after.
+        let padded = DateInterval(start: interval.start.addingTimeInterval(-2400), end: interval.end.addingTimeInterval(2400))
         do {
-            data = try await source.observations(in: area, during: interval, parameters: parameters,
+            data = try await source.observations(in: area, during: padded, parameters: parameters,
                                                  resolution: resolution)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw ToolFailure("Observations could not be fetched: " + RadarErrorText.describe(error))
         }
+        // Boundaries from every station (the front needs them all), gust fronts with the padding as context; then the
+        // series are cut to the window.
+        var boundaries = data.boundaries(window: interval)
+        var fronts = data.gustFronts(window: interval)
+        data.series = data.series.compactMap { $0.trimmed(to: interval) }
+        data.parameters = data.parameters.filter(listed)
         if let q = args.string("station") {
             let folded = SiteSearch.fold(q)
             data.series = data.series.filter { $0.station.id == q || ($0.station.name.map { SiteSearch.fold($0).contains(folded) } ?? false) }
+            let ids = Set(data.series.map(\.station.id))
+            boundaries.passages = boundaries.passages.filter { ids.contains($0.station.id) }
+            fronts = fronts.filter { ids.contains($0.station.id) }
         }
         func distance(_ s: SurfaceObsStation) -> Double {
             centre.map { $0.distanceAndAzimuth(to: LatLon(latitude: s.latitude, longitude: s.longitude)).distance } ?? 0
         }
         let ordered = data.series.sorted { distance($0.station) < distance($1.station) }
-        let shown = ordered.prefix(args.int("max_stations") ?? 15)
-        let fronts = data.gustFronts()
-        let stations: [JSONValue] = shown.map { s in
+        let nearest = ordered.prefix(args.int("max_stations") ?? 15)
+        let stations: [JSONValue] = nearest.map { s in
             var o: [String: JSONValue] = [
                 "id": .string(s.station.id), "name": .string(s.station.name), "lat": .rounded(s.station.latitude, 4),
                 "lon": .rounded(s.station.longitude, 4),
@@ -242,19 +265,20 @@ extension MCPToolbox {
             }
             return .object(o)
         }
-        let result: JSONValue = [
+        var result: JSONValue = [
             "source": .string(data.sourceID), "area": .string(areaText), "start": Self.iso(interval.start), "end": Self.iso(interval.end),
-            "parameters": .array(data.parameters.filter(listed).map { .string($0.rawValue) }),
-            "units": .object(Dictionary(uniqueKeysWithValues: data.parameters.filter(listed).map { ($0.rawValue, JSONValue.string($0.unit)) })),
+            "parameters": .array(data.parameters.map { .string($0.rawValue) }),
+            "units": .object(Dictionary(uniqueKeysWithValues: data.parameters.map { ($0.rawValue, JSONValue.string($0.unit)) })),
             "stations_found": .int(data.series.count), "stations": .array(stations),
             "gust_fronts": .array(fronts.map(Self.gustFrontJSON)),
+            "boundaries": Self.boundariesJSON(boundaries),
             "precipitation_total_rule": "precipitation_total_mm: the 10-min mean intensities (mm/h) of the window's whole 10-min steps × 1/6 h, summed; absent where the station has no precipitation sensor.",
             "gust_front_rule": "Largest gust ≥ 8 m/s that rose ≥ 5 m/s over the median of 60–20 min before, with a temperature drop ≥ 2 K or a wind turn ≥ 45°; time = first time of that gust (end of its 10 minutes).",
             "coverage": .string(data.coverage.note ?? "covered"), "notes": .array(data.notes.map { .string($0) }),
             "attribution": .string(data.attribution),
         ]
         var text = "\(data.series.count) station(s) \(areaText), \(ISOTime.string(interval.start)) – \(ISOTime.string(interval.end))."
-        let wettest = shown.compactMap { s in s.precipitationTotal(during: interval).map { (s, $0) } }.sorted { $0.1.millimetres > $1.1.millimetres }
+        let wettest = nearest.compactMap { s in s.precipitationTotal(during: interval).map { (s, $0) } }.sorted { $0.1.millimetres > $1.1.millimetres }
         if !wettest.isEmpty {
             text += " Precipitation over the window (sum of 10-min intensities): " + wettest.prefix(4).map { s, p in
                 String(format: "%@ %.1f mm", s.station.name ?? s.station.id, p.millimetres) + (p.missing > 0 ? " (\(p.missing) steps missing)" : "")
@@ -265,7 +289,41 @@ extension MCPToolbox {
                 String(format: "%@ %@ %.1f m/s", f.station.name ?? f.station.id, ISOTime.string(f.time), f.maxGust)
             }.joined(separator: "; ") + "."
         }
-        return .data(text + " " + data.attribution + ".", result)
+        if let f = boundaries.front {
+            text += " Boundary: " + f.summary + (f.residualRMS.map { String(format: " (fit ±%.0f min)", $0 / 60) } ?? "") + "."
+        } else if !boundaries.passages.isEmpty {
+            text += " Wind-shift passages: " + boundaries.passages.prefix(6).map { p in
+                "\(p.station.name ?? p.station.id) \(ISOTime.string(p.time)) (\(p.reliability.rawValue))"
+            }.joined(separator: "; ") + "."
+        }
+        if let water, case .object(var o) = result {
+            o["water_temperature"] = water.json
+            result = .object(o)
+        }
+        return .data(text + " " + data.attribution + "." + (water.map { " " + $0.text } ?? ""), result)
+    }
+
+    static func boundariesJSON(_ b: BoundaryAnalysis) -> JSONValue {
+        func number(_ v: Double?, _ digits: Int) -> JSONValue { v.map { .rounded($0, digits) } ?? .null }
+        let passages: [JSONValue] = b.passages.map { p in
+            ["station": .string(p.station.name ?? p.station.id), "time": Self.iso(p.time), "turn_deg": .rounded(p.turn, 0),
+             "direction_deg": [.rounded(p.directionBefore, 0), .rounded(p.directionAfter, 0)],
+             "speed_ms": [.rounded(p.speedBefore, 1), .rounded(p.speedAfter, 1)], "held_min": .rounded(p.heldMinutes, 0),
+             "temperature_c": [number(p.temperatureBefore, 1), number(p.temperatureAfter, 1)],
+             "dew_point_c": [number(p.dewPointBefore, 1), number(p.dewPointAfter, 1)],
+             "support": .array(p.support.map { .string($0) }), "reliability": .string(p.reliability.rawValue),
+             "reasons": .array(p.reasons.map { .string($0) }), "front_residual_min": number(p.frontResidual.map { $0 / 60 }, 1)]
+        }
+        var o: [String: JSONValue] = ["passages": .array(passages), "front": .null, "rule": .string(BoundaryDetector.rule)]
+        if let f = b.front {
+            o["front"] = ["summary": .string(f.summary), "from_deg": .rounded(f.motionFrom, 0), "speed_ms": .rounded(f.speed, 1),
+                          "stations": .int(f.stations), "residual_rms_min": number(f.residualRMS.map { $0 / 60 }, 1),
+                          "first": Self.iso(f.first), "last": Self.iso(f.last),
+                          "passes": ["lat": .rounded(f.centre.latitude, 4), "lon": .rounded(f.centre.longitude, 4), "time": Self.iso(f.time)],
+                          "reliability": .string(f.reliability.rawValue), "reasons": .array(f.reasons.map { .string($0) })]
+        }
+        if !b.calmStations.isEmpty { o["calm_stations"] = .array(b.calmStations.map { .string($0) }) }
+        return .object(o)
     }
 
     static func gustFrontJSON(_ f: GustFrontPassage) -> JSONValue {

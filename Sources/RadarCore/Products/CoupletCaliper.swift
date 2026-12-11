@@ -57,6 +57,104 @@ public enum CoupletCaliper {
         /// Separation / beam width: below ~2 the core is under-resolved.
         public var resolution: Double
         public var velocityQuantity: Quantity
+        /// `find` with the noise test on: the strongest outbound (inbound) gate of the search area when it is noise and
+        /// stronger than the extreme kept; nil when the extreme kept is the strongest gate.
+        public var outboundNoise: NoiseGate? = nil
+        public var inboundNoise: NoiseGate? = nil
+    }
+
+    /// A gate `find` left out as noise: its velocity is not a wind measurement.
+    public struct NoiseGate: Sendable, Hashable {
+        public var gate: GatePick
+        public var echo: GateEcho
+        /// Why (`GateEcho.noise`): "no echo", "4.7 dBZ, RHOHV 0.45", …
+        public var reason: String
+    }
+
+    /// One gate's own echo: reflectivity (−∞: no echo; nil: no reflectivity on the sweep or its same-elevation
+    /// companion), RHOHV and SQI (nil: not measured).
+    public struct GateEcho: Sendable, Hashable {
+        public var dbz: Double?
+        public var rhohv: Double?
+        public var sqi: Double?
+
+        public init(dbz: Double? = nil, rhohv: Double? = nil, sqi: Double? = nil) {
+            self.dbz = dbz
+            self.rhohv = rhohv
+            self.sqi = sqi
+        }
+
+        /// Echo weaker than this (or `minimumDBZ` when lower) is noise at a single gate.
+        public static let noiseDBZ = 5.0
+        /// RHOHV below this in echo weaker than `strongEchoDBZ` is noise or non-meteorological echo; in stronger echo it
+        /// is hail, mixed phase or debris (a tornadic debris signature), so it does not count there.
+        public static let noiseRHOHV = 0.8
+        public static let strongEchoDBZ = 35.0
+        /// Without RHOHV (single polarisation): SQI below this.
+        public static let noiseSQI = 0.5
+
+        /// Why the gate's velocity is not a wind measurement, or nil: no echo or echo below 5 dBZ, RHOHV < 0.8 below
+        /// 35 dBZ, or (no RHOHV) SQI < 0.5. Nil also when the gate has no reflectivity to test.
+        public func noise(minimumDBZ: Double) -> String? {
+            guard let dbz else { return nil }
+            guard dbz.isFinite else { return "no echo" }
+            if dbz < min(Self.noiseDBZ, minimumDBZ) { return String(format: "%.1f dBZ", dbz) }
+            if let rhohv, rhohv < Self.noiseRHOHV, dbz < Self.strongEchoDBZ { return String(format: "%.1f dBZ, RHOHV %.2f", dbz, rhohv) }
+            if rhohv == nil, let sqi, sqi < Self.noiseSQI { return String(format: "%.1f dBZ, SQI %.2f", dbz, sqi) }
+            return nil
+        }
+    }
+
+    /// Reads the `GateEcho` of gates of one sweep: on the sweep itself, else on the sweeps at the same elevation (within
+    /// `sameElevation` degrees) that carry the quantity, nearest in time first, at the gate's position (NEXRAD's split
+    /// cuts: dual-pol on the surveillance cut). Where DBZH has no data at the gate (FMI removes echo it judges
+    /// non-meteorological), TH, the unfiltered reflectivity, is read; undetect in either is no echo.
+    public struct GateEchoReader: Sendable {
+        let volume: RadarVolume
+        let sweepIndex: Int
+        let others: [(index: Int, geometry: SweepGeometry)]
+
+        public init(volume: RadarVolume, sweepIndex s: Int, sameElevation: Double = 0.1) {
+            self.volume = volume
+            sweepIndex = s
+            guard volume.sweeps.indices.contains(s) else { others = []; return }
+            let sweep = volume.sweeps[s]
+            func dt(_ k: Int) -> Double {
+                abs((volume.sweeps[k].startTime ?? volume.nominalTime).timeIntervalSince(sweep.startTime ?? volume.nominalTime))
+            }
+            others = volume.sweeps.indices.filter { $0 != s && abs(volume.sweeps[$0].elevation - sweep.elevation) <= sameElevation }
+                .sorted { dt($0) < dt($1) }
+                .map { ($0, SweepGeometry(volume.sweeps[$0])) }
+        }
+
+        public func echo(at gate: GatePick) -> GateEcho {
+            guard volume.sweeps.indices.contains(sweepIndex) else { return GateEcho() }
+            let polar = LatLon(volume.site).distanceAndAzimuth(to: gate.position)
+            /// The value of the first of `quantities` with data at the gate (`noEcho` for an undetect gate), on the
+            /// first sweep that carries any of them; nil for no data or quantities not measured.
+            func read(_ quantities: [Quantity], noEcho: Double?) -> Double? {
+                for (i, geometry) in [(sweepIndex, nil as SweepGeometry?)] + others.map({ ($0.index, $0.geometry as SweepGeometry?) }) {
+                    let other = volume.sweeps[i]
+                    let moments = quantities.compactMap { other.moments[$0] }
+                    guard !moments.isEmpty else { continue }
+                    var ray: Int? = gate.ray, bin: Int? = gate.bin
+                    if let geometry {
+                        ray = geometry.ray(azimuth: polar.azimuth)
+                        bin = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: other.elevation)
+                            .flatMap { geometry.bin(slantRange: $0) }
+                    }
+                    guard let ray, let bin else { return nil }
+                    for moment in moments where ray < moment.plane.rays && bin < moment.plane.bins {
+                        let code = moment.plane[ray, bin]
+                        if let value = moment.encoding.value(code) { return value }
+                        if code == MomentEncoding.undetectCode { return noEcho }
+                    }
+                    return nil
+                }
+                return nil
+            }
+            return GateEcho(dbz: read([.dbzh, .th], noEcho: -.infinity), rhohv: read([.rhohv], noEcho: nil), sqi: read([.sqih], noEcho: nil))
+        }
     }
 
     public struct Options: Sendable, Hashable {
@@ -71,13 +169,22 @@ public enum CoupletCaliper {
         /// Full half-power beam width (degrees); nil = volume horizontal width, else 1°.
         public var beamWidth: Double? = nil
         public var beam: BeamGeometry = .standard
+        /// `find` picks its extremes among gates that pass the noise test (`GateEcho.noise(minimumDBZ:)`) and reports a
+        /// stronger gate it left out (`Measurement.outboundNoise`, `inboundNoise`). Nil: every gate counts.
+        public var noiseMinimumDBZ: Double? = 20
         public init() {}
     }
 
     /// Finds the extreme outbound and inbound gates within `searchRadius` of `centre` on sweep `sweepIndex`.
     /// Nil when the sweep lacks velocity or the area holds no valid gate of each sign.
+    ///
+    /// With `noiseMinimumDBZ` set (the default), the extremes are picked among gates that pass the noise test
+    /// (`GateEcho.noise`, read by `echo`, or a `GateEchoReader` of the sweep when nil): a noise gate is never an extreme,
+    /// so a pair is not built on one when a neighbouring echo gate gives a valid, slightly weaker one. A stronger noise
+    /// gate that was left out is reported (`Measurement.outboundNoise`, `inboundNoise`). Gates with no reflectivity to
+    /// test count as echo.
     public static func find(volume: RadarVolume, sweepIndex: Int, centre: LatLon,
-                            options: Options = Options()) -> Measurement? {
+                            options: Options = Options(), echo: GateEchoReader? = nil) -> Measurement? {
         guard volume.sweeps.indices.contains(sweepIndex) else { return nil }
         let sweep = volume.sweeps[sweepIndex]
         guard let (quantity, moment) = velocity(sweep, options) else { return nil }
@@ -99,6 +206,14 @@ public enum CoupletCaliper {
         let lo = max(0, centreBin - binRadius), hi = min(geometry.bins - 1, centreBin + binRadius)
         guard lo <= hi else { return nil }
         var best: (out: GatePick?, inb: GatePick?) = (nil, nil)
+        var noise: (out: NoiseGate?, inb: NoiseGate?) = (nil, nil)
+        let reader = options.noiseMinimumDBZ == nil ? nil : (echo ?? GateEchoReader(volume: volume, sweepIndex: sweepIndex))
+        /// The noise test of a gate that would become an extreme (evaluated only then).
+        func noiseGate(_ pick: GatePick) -> NoiseGate? {
+            guard let reader, let minimum = options.noiseMinimumDBZ else { return nil }
+            let e = reader.echo(at: pick)
+            return e.noise(minimumDBZ: minimum).map { NoiseGate(gate: pick, echo: e, reason: $0) }
+        }
         for dr in -rayRadius...rayRadius {
             guard let ray = geometry.neighbourRay(centreRay, dr) else { continue }
             let a = geometry.azimuthCenter[ray]
@@ -124,13 +239,28 @@ public enum CoupletCaliper {
                 guard hypot(x - cx, y - cy) <= radius else { continue }
                 let pick = GatePick(ray: ray, bin: bin, velocity: v, azimuth: a, range: r,
                                     position: origin.point(x: x, y: y))
-                if v > (best.out?.velocity ?? -.infinity) { best.out = pick }
-                if v < (best.inb?.velocity ?? .infinity) { best.inb = pick }
+                if v > (best.out?.velocity ?? -.infinity) {
+                    if let n = noiseGate(pick) {
+                        if v > (noise.out?.gate.velocity ?? -.infinity) { noise.out = n }
+                    } else {
+                        best.out = pick
+                    }
+                }
+                if v < (best.inb?.velocity ?? .infinity) {
+                    if let n = noiseGate(pick) {
+                        if v < (noise.inb?.gate.velocity ?? .infinity) { noise.inb = n }
+                    } else {
+                        best.inb = pick
+                    }
+                }
             }
         }
         guard let out = best.out, let inb = best.inb, out.velocity > inb.velocity else { return nil }
-        return measurement(volume: volume, sweepIndex: sweepIndex, quantity: quantity, outbound: out, inbound: inb,
-                           geometry: geometry, options: options)
+        var m = measurement(volume: volume, sweepIndex: sweepIndex, quantity: quantity, outbound: out, inbound: inb,
+                            geometry: geometry, options: options)
+        if let n = noise.out, n.gate.velocity > out.velocity { m.outboundNoise = n }
+        if let n = noise.inb, n.gate.velocity < inb.velocity { m.inboundNoise = n }
+        return m
     }
 
     /// Measures between two picked gates (e.g. the user's two clicks): each point snaps to the gate under it.

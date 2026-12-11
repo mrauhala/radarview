@@ -36,6 +36,13 @@ if !options.errors.isEmpty {
     exit(2)
 }
 
+// Saved events: `--list-saved` prints them; `--open-saved` with a name that does not exist stops here.
+if options.listSaved { exit(SavedEventsCommand.list()) }
+if let name = options.openSaved, let error = SavedEventsCommand.checkOpen(name) {
+    RenderPNGCommand.printError("RadarView: \(error)")
+    exit(2)
+}
+
 // Options the chosen mode does not act on are named (the run goes on).
 for warning in options.modeWarnings { RenderPNGCommand.printError("RadarView: warning: \(warning)") }
 
@@ -48,6 +55,7 @@ let delegate = AppDelegate(launchFiles: options.files, latest: options.latest, l
                            script: LaunchScript(keys: options.keys.map(\.command), snapshot: options.snapshot,
                                                 delay: options.snapshotDelay, exitAfterSnapshot: options.exitAfterSnapshot))
 delegate.openEvent = options.openEvent  // MARK: Live (M4)
+delegate.openSaved = options.openSaved
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.appearance = NSAppearance(named: .darkAqua)

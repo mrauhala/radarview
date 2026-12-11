@@ -275,7 +275,7 @@ Ranking:
   - MET Norway: "MET Norway (CC BY 4.0)"
   - NCEI: "NOAA NCEI / NCEP RAP"
   - IGRA: "NOAA NCEI IGRA v2"
-- **Requests.** The same `RadarHTTP.session` (User-Agent `RadarView/0.1`, keep-alive). ARCO block fetches
+- **Requests.** The same `RadarHTTP.session` (User-Agent `RadarView/0.2.0`, keep-alive). ARCO block fetches
   use about 16–32 in parallel. Treat GCS as public infrastructure: cache, and never prefetch whole days.
 
 ### 5.4 What MeteoCore could expose to make the live path trivial

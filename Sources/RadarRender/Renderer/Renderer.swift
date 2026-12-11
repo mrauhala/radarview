@@ -245,8 +245,14 @@ public final class Renderer {
            measure(lines.max { measure($0) < measure($1) } ?? "") > bar.x - Float(r.minX) - 12 * s {
             lines = Self.wrapCredit(credit, width: bar.x - Float(r.minX) - 12 * s, measure: measure)
         }
-        // Likewise the lightning legend at the lower right.
+        // Likewise the lightning legend at the lower right, and the station legend (above it, or there without
+        // lightning) where it reaches down to the credit's lines.
         if let legend = lightningLegendBox(map, clip: map.rect, uiScale: uiScale),
+           measure(lines.max { measure($0) < measure($1) } ?? "") > legend.x - Float(r.minX) - 12 * s {
+            lines = Self.wrapCredit(credit, width: legend.x - Float(r.minX) - 12 * s, measure: measure)
+        }
+        if let legend = stationLegendBox(map, clip: map.rect, uiScale: uiScale),
+           legend.w > Float(r.maxY) - 5 * s - lines.map(lineHeight).reduce(0, +),
            measure(lines.max { measure($0) < measure($1) } ?? "") > legend.x - Float(r.minX) - 12 * s {
             lines = Self.wrapCredit(credit, width: legend.x - Float(r.minX) - 12 * s, measure: measure)
         }
@@ -352,14 +358,19 @@ public final class Renderer {
             if clipsMap { setScissor(map, encoder: pass.encoder) }
             let credit = creditReserve?.index == index ? creditReserve?.box : nil
             labelLayout = annotationLabelLayout(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit)
+            // Station plots after the annotation labels (they keep clear of them), before the place names (which
+            // give way to them).
+            let stationLayout = stationPlotLayout(viewport, clip: clipsMap ? map : pass.clip, avoiding: credit, labels: labelLayout)
             encodeGeoLines(viewport, index: index, theme: pass.theme, encoder: pass.encoder, arena: pass.arena)
             encodeGroundTracks(viewport, pass: pass)
             encodeAnnotations(viewport, pass: pass)
             encodeLightning(viewport, pass: pass)
+            encodeStationPlots(viewport, layout: stationLayout, pass: pass)
             encodeMarkersAndLabels(viewport, clip: clipsMap ? map : pass.clip, theme: pass.theme, encoder: pass.encoder,
-                                   arena: pass.arena, avoiding: credit, labels: labelLayout)
+                                   arena: pass.arena, avoiding: credit, labels: labelLayout, stations: stationLayout.map(\.box))
             encodeAnnotationLabels(viewport, layout: labelLayout, pass: pass)
             encodeLightningLegend(viewport, pass: pass)
+            encodeStationLegend(viewport, pass: pass)
             if clipsMap { setScissor(pass.clip, encoder: pass.encoder) }
         } else if kind == .verticalSection {
             encodeSectionFrame(viewport, pass: pass, drawsGrid: !drewContent)

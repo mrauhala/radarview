@@ -11,7 +11,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-version="${1:-$(git describe --tags --always 2>/dev/null || echo 0.1)}"
+default_version="$(sed -n 's/.*static let current = "\([^"]*\)".*/\1/p' "$root/Sources/RadarData/Version.swift")"
+version="${1:-$(git describe --tags --always 2>/dev/null || echo "$default_version")}"
 version="${version#v}"
 
 RADARVIEW_VERSION="$version" Scripts/bundle.sh release >/dev/null

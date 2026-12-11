@@ -113,6 +113,10 @@ final class ViewerModel {
     var userAnnotationCache: (annotations: [MCPAnnotation], lines: [MapAnnotation])?
     /// The lightning overlay (see ViewerModel+Lightning).
     var lightning = LightningOverlayState()
+    /// The surface station plots (see ViewerModel+Stations).
+    var stations = StationOverlayState()
+    /// The wind-shift front fitted to `stations.data`, per its generation (see ViewerModel+StationFront).
+    var stationFrontCache: (generation: Int, front: BoundaryFront?)?
     /// The last observer placed from the keyboard (the form starts from it).
     var lastObserver = ObserverSpec(bearings: [], length: 50_000, radii: [10_000, 20_000, 30_000])
 
@@ -207,6 +211,7 @@ final class ViewerModel {
         if change.contains(.list) {
             volumesChangedForAnalysis()
             refreshLightning()   // a no-op unless the overlay is on and the loaded span grew
+            refreshStations()    // likewise
             refreshEnvironment()   // likewise: a new case (radar, span) is planned and fetched by the policy
         } else if change.contains(.info), let site = environmentSite, environment.cases[site] == nil {
             refreshEnvironment()   // another radar shown

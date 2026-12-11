@@ -181,6 +181,8 @@ public struct Viewport {
     public var annotations: [MapAnnotation] = []
     /// Lightning strokes around the data time, with their legend (plan views).
     public var lightning: LightningLayer?
+    /// Surface station plots at the data time, thinned, with their legend (plan views).
+    public var stations: StationLayer?
     /// Several radars combined (M6): the content is drawn from every member — a PPI as the lowest-sweep
     /// composite, CAPPI / MAX / echo top / VIL, sections and 3D of the composite. `layers` and `volumeLayers`
     /// are then ignored by the content (the map overlays still use the members' sites).

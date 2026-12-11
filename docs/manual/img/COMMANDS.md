@@ -6,12 +6,14 @@ window, and none was edited afterwards. This file lists the exact command for ea
 - Run the commands from the repository root with a release build of RadarView
   (`swift build -c release --product RadarView`). Replace `RadarView` with the path to your binary.
 - The images were made with builds from 9 and 10 December 2026. The commands marked "build of 10 December" in the
-  table were run, or re-run, with the build of 10 December 2026, together with the panel images they write (31
+  table were run, or re-run, with the build of 10 December 2026, together with the panel images they write (32
   images); the other 25 images come from 9 December. A current build gives the current labels.
 - `Fixtures/…` paths are the repository's test data. Paths under `~/Library/Caches/RadarView/volumes/` are
   public FMI data that RadarView downloads when the event is opened once (**File ▸ Open Event…**, or
   `RadarView --fetch fmi fikan 202608161245 202608161530 DIR` to download into a directory of your choice).
-- `02-open-event-oulu` downloads its data itself (`--open-event`).
+- `02-open-event-oulu` downloads its data itself (`--open-event`). `08-stations` fetches FMI's station
+  observations for the loaded volume's area and time (anonymous, under 1 MB) and keeps them in
+  `~/Library/Caches/RadarView/obs/fmi/`.
 - `06-isotherms-section` fetches the environment (`--environment`): ERA5 for 28 June 2009 14 and 15 UTC from
   Google's public ARCO-ERA5 store (about 55 MB and 25 s per hour, anonymous) and the Jyvaskyla Airport sounding
   from IGRA v2, both kept in `~/Library/Caches/RadarView/environment/` and read from there afterwards.
@@ -68,6 +70,7 @@ window, and none was edited afterwards. This file lists the exact command for ea
 | [07-dual-doppler](#07-dual-doppler) |  |
 | [07-multi-radar](#07-multi-radar) |  |
 | [08-lightning](#08-lightning) |  |
+| [08-stations](#08-stations) | build of 11 December; fetches FMI station observations |
 | [11a-composite-difference](#11a-composite-difference) |  |
 | [11a-velocity-section](#11a-velocity-section) | build of 10 December |
 | [11b-convergent-caliper](#11b-convergent-caliper) | build of 10 December |
@@ -422,6 +425,13 @@ RadarView --render-png docs/manual/img/08-lightning.png --size 1600x1100 --zoom 
   --lightning --lightning-age --labels normal \
   ~/Library/Caches/RadarView/volumes/fmi/fikan/202608161335_fikan_PVOL.h5 \
   ~/Library/Caches/RadarView/volumes/fmi/fikan/202608161340_fikan_PVOL.h5
+```
+
+## 08-stations
+
+```sh
+RadarView --render-png docs/manual/img/08-stations.png --size 1600x1100 --zoom 200 --centre 61.45,23.7 \
+  --stations --labels normal ~/Library/Caches/RadarView/volumes/fmi/fikan/202608161340_fikan_PVOL.h5
 ```
 
 ## 11a-composite-difference

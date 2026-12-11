@@ -12,10 +12,11 @@ enum Fixtures {
         .appendingPathComponent("Fixtures", isDirectory: true)
 
     /// Whether the provider's radar files are present: the directory alone is not enough, since listings and
-    /// index pages are committed while the `.h5` files are not.
+    /// index pages are committed while the radar files are not.
     static func has(_ provider: String) -> Bool {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(provider).path)) ?? []
-        return names.contains { $0.hasSuffix(".h5") }
+        // ODIM files, or NEXRAD Level II files named after the radar (`KTLX20130520_200811_V06.gz`).
+        return names.contains { $0.hasSuffix(".h5") || ($0.first == "K" && $0.contains("_")) }
     }
 
     static let hasFMI = has("fmi")

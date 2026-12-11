@@ -23,6 +23,9 @@ struct ProbeReport {
     /// A hail map's column under the cursor, every number of it (`ViewerModel.hailColumnListing`), and its viewport.
     var column: [String] = []
     var columnLetter: String? = nil
+    /// The surface station under the cursor (`ViewerModel.stationProbeLines`), and its viewport.
+    var station: [String] = []
+    var stationLetter: String? = nil
 }
 
 extension ViewerModel {
@@ -138,7 +141,7 @@ extension ViewerModel {
                                                        overridden: rangeOverrides[ScaleGroup(quantity)] != nil,
                                                        adaptive: analysis.settings.adaptiveVelocityRange, loop: loopLimit != nil)
             // Shear: the kernel's size at the view centre's range, in the title (also the caption's and the results').
-            let kernel = Self.shearKernelNote(quantity, volume: volume, sweepIndex: s, at: state.camera?.centre)
+            let kernel = Self.shearKernelNote(quantity, volume: volume, sweepIndex: s, at: state.camera?.centre, kernel: shearKernel(loaded.key))
             d.title = prefix + text.title + (kernel.map { " · " + $0 } ?? "")
             d.colourNote = range
             d.detail = ([text.detail] + analysed.detail + [range].compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: " · ")
@@ -326,6 +329,8 @@ extension ViewerModel {
             if placeLabels == .off { viewport.overlays.placeLabels = false }
             viewport.overlays.placeLabelDensity = placeLabels == .dense ? .dense : .normal
             viewport.lightning = lightningLayer(i)
+            viewport.stations = stationLayer(i, map: viewport.mapRect, camera: viewport.camera)
+            viewport.annotations += stationFrontAnnotations(i)
         }
         return viewport
     }
@@ -431,9 +436,14 @@ extension ViewerModel {
         }
         let order = [source, focused] + Array(viewports.indices)
         let chosen = order.first { samples[$0] != nil }
-        return ProbeReport(cursor: cursor, pinned: pinned != nil, lines: lines, sample: chosen.flatMap { samples[$0] },
-                           sampleLetter: several ? chosen.map(viewportLetter) : nil, column: column?.lines ?? [],
-                           columnLetter: several ? column.map { viewportLetter($0.letter) } : nil)
+        var report = ProbeReport(cursor: cursor, pinned: pinned != nil, lines: lines, sample: chosen.flatMap { samples[$0] },
+                                 sampleLetter: several ? chosen.map(viewportLetter) : nil, column: column?.lines ?? [],
+                                 columnLetter: several ? column.map { viewportLetter($0.letter) } : nil)
+        if let (plot, i) = stationUnderCursor() {
+            report.station = stationProbeLines(plot)
+            report.stationLetter = several ? viewportLetter(i) : nil
+        }
+        return report
     }
 
     /// Sweeps of the focused viewport's volume for Data ▸ Elevation: PPI sweeps of its quantity and the

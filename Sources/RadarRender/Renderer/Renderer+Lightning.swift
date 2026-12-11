@@ -73,44 +73,41 @@ extension Renderer {
     }
 
     /// The lightning legend in the lower right of the map: the window and counts (or why nothing is drawn), with the
-    /// age colours when they are on.
-    /// The legend panel of `viewport`'s lightning (lower right of the map; the credit line wraps short of it).
-    func lightningLegendBox(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> SIMD4<Float>? {
+    /// age colours when they are on; left of the colour bar where they share rows, wrapped to the room left
+    /// (`legendPanel`; the credit line wraps short of it).
+    func lightningLegendPanel(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> LegendPanel? {
         guard let layer = viewport.lightning, !layer.legend.isEmpty else { return nil }
         let s = Float(uiScale)
-        let map = viewport.mapRect.intersection(clip)
-        guard !map.isNull else { return nil }
-        let run = textCache.run(layer.legend, atlas: labelAtlas)
-        let pad = (5 * s).rounded()
         let swatch = (8 * s).rounded()
         let swatches = layer.ageColours ? LightningLayer.agePalette.count : 0
-        let swatchWidth = swatches > 0 ? Float(swatches) * swatch + 6 * s : 0
-        let width = run.width + swatchWidth + 2 * pad
-        let height = run.ascent + run.descent + 2 * pad
-        let xMax = Float(map.maxX) - 10 * s, yMax = Float(map.maxY) - 8 * s
-        let box = SIMD4((xMax - width).rounded(), (yMax - height).rounded(), xMax.rounded(), yMax.rounded())
-        return box.x > Float(map.minX) + 4 * s ? box : nil
+        return legendPanel(viewport, clip: clip, uiScale: uiScale, lines: [layer.legend],
+                           leading: swatches > 0 ? Float(swatches) * swatch + 6 * s : 0)
+    }
+
+    func lightningLegendBox(_ viewport: Viewport, clip: CGRect, uiScale: Double) -> SIMD4<Float>? {
+        lightningLegendPanel(viewport, clip: clip, uiScale: uiScale)?.box
     }
 
     func encodeLightningLegend(_ viewport: Viewport, pass: ViewportPass) {
-        guard let layer = viewport.lightning, let box = lightningLegendBox(viewport, clip: pass.clip, uiScale: pass.uiScale) else { return }
+        guard let layer = viewport.lightning, let panel = lightningLegendPanel(viewport, clip: pass.clip, uiScale: pass.uiScale) else { return }
         let s = Float(pass.uiScale)
-        let run = textCache.run(layer.legend, atlas: labelAtlas)
-        let pad = (5 * s).rounded()
+        let box = panel.box, pad = panel.pad
         let swatch = (8 * s).rounded()
         let swatches = layer.ageColours ? LightningLayer.agePalette.count : 0
-        let swatchWidth = swatches > 0 ? Float(swatches) * swatch + 6 * s : 0
         var rects = InstanceWriter<RectInstance>(arena: pass.arena, capacity: 1 + swatches)
         rects.append(RectInstance(rect: box, color: pass.theme.titleBand.floats))
-        // Oldest → newest, left to right, before the text.
+        // Oldest → newest, left to right, before the text (on its first line).
         for k in 0..<swatches {
             let x = box.x + pad + Float(k) * swatch
-            let y = ((box.y + box.w) / 2 - swatch / 2).rounded()
+            let y = (box.y + pad + (panel.lineHeight - 2 * s) / 2 - swatch / 2).rounded()
             rects.append(RectInstance(rect: SIMD4(x, y, x + swatch - 1, y + swatch), color: LightningLayer.agePalette[k].floats))
         }
-        var glyphs = InstanceWriter<GlyphInstance>(arena: pass.arena, capacity: layer.legend.count + 1)
-        appendRun(run, origin: SIMD2((box.x + pad + swatchWidth).rounded(), (box.y + pad + run.ascent).rounded()),
-                  color: pass.theme.titleText, halo: RGBA8(0, 0, 0, 0), to: &glyphs)
+        let runs = panel.lines.map { textCache.run($0.text, atlas: labelAtlas) }
+        var glyphs = InstanceWriter<GlyphInstance>(arena: pass.arena, capacity: runs.reduce(1) { $0 + $1.quads.count })
+        for (i, run) in runs.enumerated() {
+            appendRun(run, origin: SIMD2((box.x + pad + panel.leading).rounded(), (box.y + pad + Float(i) * panel.lineHeight + run.ascent).rounded()),
+                      color: pass.theme.titleText, halo: RGBA8(0, 0, 0, 0), to: &glyphs)
+        }
         drawRects(rects, encoder: pass.encoder, arena: pass.arena)
         drawGlyphs(glyphs, atlas: labelAtlas, encoder: pass.encoder, arena: pass.arena)
     }

@@ -215,6 +215,9 @@ final class ViewerWindowController: NSWindowController, NSWindowDelegate {
         if let lightning = model.lightningStatusText, model.statusMessage.isEmpty {
             message = message.isEmpty ? lightning : message + " · " + lightning
         }
+        if let stations = model.stationStatusText, model.statusMessage.isEmpty {
+            message = message.isEmpty ? stations : message + " · " + stations
+        }
         let credit = ([attribution()] + model.overlayCredits).filter { !$0.isEmpty }.joined(separator: " · ")
         statusBar.update(message: message, isError: model.statusIsError && !model.statusMessage.isEmpty,
                          busy: loader.isBusy, attribution: credit, mapCredit: shownMapCredit)

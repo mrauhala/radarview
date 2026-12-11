@@ -58,13 +58,19 @@ public enum Schema {
         ["anyOf": .array(alternatives), "description": .string(description)]
     }
 
-    /// Latitude and longitude in degrees.
-    public static func latitude(_ description: String = "Latitude (°N, WGS84)") -> JSONValue {
-        number(description, minimum: -90, maximum: 90)
+    /// Latitude and longitude in WGS84 decimal degrees, north- and east-positive. The server instructions say so
+    /// once, so a property named lat/lon carries only its bounds unless the call site says something specific.
+    public static func latitude(_ description: String? = nil) -> JSONValue {
+        bounded(description, minimum: -90, maximum: 90)
     }
 
-    public static func longitude(_ description: String = "Longitude (°E, WGS84)") -> JSONValue {
-        number(description, minimum: -180, maximum: 180)
+    public static func longitude(_ description: String? = nil) -> JSONValue {
+        bounded(description, minimum: -180, maximum: 180)
+    }
+
+    private static func bounded(_ description: String?, minimum: Double, maximum: Double) -> JSONValue {
+        if let description { return number(description, minimum: minimum, maximum: maximum) }
+        return ["type": "number", "minimum": .number(minimum), "maximum": .number(maximum)]
     }
 
     public static func point(_ description: String) -> JSONValue {

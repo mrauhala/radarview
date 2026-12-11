@@ -67,7 +67,7 @@ import Testing
         let chunkRequests = log.requests.filter { ($0.url?.path ?? "").contains(".0.0") }
         #expect(chunkRequests.count >= 28)
         #expect(chunkRequests.allSatisfy { $0.value(forHTTPHeaderField: "Range") != nil })
-        #expect(log.requests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == "RadarView/0.1" })
+        #expect(log.requests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == "RadarView/\(RadarViewVersion.current)" })
         #expect(report.fetched == 1 && report.cached == 0 && report.bytes > 0)
         #expect(progress.value.contains { $0.phase == "blocks" })
         #expect(source.availability.map { EnvironmentFormatTestsSupport.hour($0.preliminaryEnd) } == "2026-12-03 23Z")
@@ -232,7 +232,7 @@ import Testing
         #expect(queryItem(request, "hourly")?.contains("geopotential_height_850hPa") == true)
         #expect(Set(URLComponents(url: try #require(request.url), resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? [])
                 == ["latitude", "longitude", "hourly", "models", "start_date", "end_date", "timezone", "wind_speed_unit"])
-        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/0.1")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/\(RadarViewVersion.current)")
         #expect(profile.kind == .analysis)
         #expect(profile.location == LatLon(latitude: 61.25, longitude: 23.5))
         #expect(abs(profile.distance - 13_800) < 500)

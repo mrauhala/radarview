@@ -50,14 +50,16 @@ It is written for forecasters, radar meteorologists and researchers.
 - Cell identification and tracking with trends; echo top, VIL, VIL density.
 - Hail: POH (Holleman 2001) and MESH/POSH (Witt et al. 1998) as map views, each with a reliability estimate.
 - Environment: ERA5 profiles and nearby soundings (0 °C and −20 °C levels, CAPE, shear), isotherms on sections.
-- Overlays: built-in vector basemap and place names, range rings with beam heights, lightning, observer lines of
-  sight.
+- Overlays: built-in vector basemap and place names, range rings with beam heights, lightning, surface station
+  observations (wind barbs, gust, temperature and dew point at the volume time), observer lines of sight.
 
 **Data handling**
 
 - ODIM HDF5 (`PVOL`, `SCAN`) from any provider and NEXRAD Level II (Archive II, Message 31).
 - Per-sweep files (DWD, MeteoGate) are assembled into volumes as they arrive.
 - Downloads are cached on disk (20 GiB, least recently used first).
+- Saved events: the loaded radars and time span (or local files) and the whole view kept under a name, reopened
+  from the File menu, the command line (`--open-saved`) or by Claude; one readable JSON file per event.
 - The app makes no network request until you ask for data.
 
 | | |
@@ -130,8 +132,8 @@ is in [chapter 12 of the manual](docs/manual/12-reference.md).
 | MeteoGate (EUMETNET OPERA) | `meteogate` | Radars of about 22 countries | Last 2 days; monthly archives from January 2026 |
 | NOAA NEXRAD (United States) | `nexrad` | WSR-88D and TDWR | Archive from June 1991 |
 
-All sources are read anonymously; no account or API key is needed. Environment data comes from ERA5 through
-Open-Meteo and from IGRA soundings, and is fetched only with your consent (the default setting asks once per
+All sources are read anonymously; no account or API key is needed. Environment data comes from ERA5 (the
+ARCO-ERA5 archive), Open-Meteo and IGRA soundings, and is fetched only with your consent (the default setting asks once per
 case). Each provider's licence and required attribution are listed in [NOTICE.md](NOTICE.md), and the app shows
 the data credit in every rendered image.
 

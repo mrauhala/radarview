@@ -359,14 +359,13 @@ struct SessionTests {
     @Test func queuedCallSaysWhatItWaitsFor() async throws {
         let h = Harness(tools: [busy, echo], queueLimit: .milliseconds(500))
         _ = try await h.initialize()
-        h.call(1, "busy", [:])
-        let server = h.server
-        try await bounded(5, "busy to start") { while await server.callsInFlight < 1 { try await Task.sleep(for: .milliseconds(5)) } }
-        try await Task.sleep(for: .milliseconds(100))
-        let started = ContinuousClock.now
+        // Events, not time: busy holds the gate once its progress note is out, and it never ends on its own, so an
+        // answer to the queued call before busy's own answer shows the call gave up at the limit.
+        h.call(1, "busy", [:], progressToken: "busy")
+        while try await h.next()["params"]?["message"] != "step 1 of 4" {}
         h.call(2, "echo", ["word": "queued"])
-        let (answer, _) = try await h.response(to: 2)
-        #expect(started.duration(to: .now) < .seconds(3))
+        let (answer, notes) = try await h.response(to: 2)
+        #expect(!notes.contains { $0["id"] == 1 }, "busy is still running")
         #expect(answer["result"]?["isError"] == true)
         let text = answer["result"]?["content"]?[0]?["text"]?.stringValue ?? ""
         #expect(text.contains("queued") && text.contains("busy") && text.contains("step 1 of 4"), "\(text)")

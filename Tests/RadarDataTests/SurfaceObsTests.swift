@@ -110,7 +110,7 @@ private func areaRequests(_ log: RequestLog) -> [URLRequest] {
         #expect(queryItem(request, "datetime") == "2026-08-16T12:00:00Z/2026-08-16T18:00:00Z")
         #expect(queryItem(request, "parameter-name") == "ta_pt1m_avg,wd_pt10m_avg,wg_pt10m_max,ws_pt10m_avg")
         #expect(queryItem(request, "f") == "CoverageJSON")
-        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/0.1")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/\(RadarViewVersion.current)")
 
         // The report's gusts, on 10-minute observations.
         let pirkkala = try #require(data.series(station: "101118")?.maximum(.windGust))
@@ -209,7 +209,7 @@ private func areaRequests(_ log: RequestLog) -> [URLRequest] {
         #expect(data.notes.contains { $0.contains("station list unavailable") })
     }
 
-    @Test func cancellationStopsTheFetch() async throws {
+    @Test(.timeLimit(.minutes(2))) func cancellationStopsTheFetch() async throws {
         let gate = Gate()
         let areaBody = try DataFixtures.data("obs/fmi_edr_area_trombi.json")
         let (source, log, _) = try mockObsSource(try edrHandler(area: { _ in
@@ -219,7 +219,8 @@ private func areaRequests(_ log: RequestLog) -> [URLRequest] {
             return response
         }))
         let task = Task { try await source.observations(in: .box(TrombiStations.box), during: TrombiStations.interval) }
-        #expect(await waitUntil { areaRequests(log).count == 1 })
+        await gate.held.wait(for: 1)   // the area request is under way, held after its first half
+        #expect(areaRequests(log).count == 1)
         task.cancel()
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }

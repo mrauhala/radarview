@@ -42,10 +42,26 @@ final class MCPLoadJob {
     var bytesBefore = 0
     var loadedBytes = 0
     /// Plane memory at load of each volume this load added (key → bytes), and how much the analysis planes (VRADDH,
-    /// VCONF, ASHR, SRV…) add to a volume: measured on this load's analysed volumes, else 1.4 (Vihti, 24 Aug 2023:
-    /// 308 → 425 MB for 4 volumes).
+    /// VCONF, ASHR, SRV…) add to a volume: measured on this load's analysed volumes (`measureGrowth`), else
+    /// `defaultAnalysisGrowth`.
     var baseBytes: [String: Int] = [:]
-    var analysisGrowth = 1.4
+    var analysisGrowth = MCPLoadJob.defaultAnalysisGrowth
+
+    /// Plane growth from the analysis before any volume of the load is analysed: the median of five loads measured on
+    /// 10 Dec 2026 (planes analysed / planes at load: Kankaanpää 2026 1.46, Utajärvi 2021 1.47, Vihti 2023 1.70,
+    /// KTLX 2013 1.81, Kuopio 2009 2.49).
+    static let defaultAnalysisGrowth = 1.7
+    /// Process memory per byte of planes once analysed: the physical footprint also holds the analysis results,
+    /// look-up tables and caches. Footprint growth / planes on the same five loads: 1.10–1.17 (mean 1.13).
+    static let residentPerPlaneByte = 1.13
+
+    /// Re-measures `analysisGrowth` on this load's volumes whose analysis is done. The analysis runs behind the load and
+    /// on after it (a cached load can finish before any volume is analysed), so this is called again on every report.
+    func measureGrowth(_ volumes: [LoadedVolume], analysed: (String) -> Bool) {
+        let done = volumes.filter { baseBytes[$0.key] != nil && analysed($0.key) }
+        let base = done.reduce(0) { $0 + (baseBytes[$1.key] ?? 0) }
+        if base > 0 { analysisGrowth = max(1, Double(done.reduce(0) { $0 + $1.gpu.byteCount }) / Double(base)) }
+    }
 
     init(id: String, start: Date, end: Date, sites: [String]) {
         self.id = id
@@ -57,20 +73,50 @@ final class MCPLoadJob {
     var done: Int { loaded + failed }
     var isRunning: Bool { state == .running }
 
-    /// Plane memory once every planned volume is in and analysed (bytes): the mean of those loaded so far, with the
-    /// analysis planes, times the total.
-    var memoryEstimate: Int? {
+    /// Plane memory once every planned volume is in and analysed (bytes), what the session cap counts: the mean of
+    /// those loaded so far, with the analysis planes, times the total.
+    var planeEstimate: Int? {
         guard loaded > 0 else { return nil }
         return bytesBefore + Int(Double(loadedBytes) / Double(loaded) * analysisGrowth * Double(total))
     }
 
-    /// Said when the estimate exceeds the session cap: where the load will stop and what to do.
+    /// The process memory those volumes will hold (bytes): `planeEstimate` × `residentPerPlaneByte`. Measured against
+    /// the footprint growth of the five loads above: within 4 % once a volume is analysed; from the first volume alone
+    /// (default growth) −34 % (Kuopio 2009) to +17 %.
+    var memoryEstimate: Int? {
+        planeEstimate.map { Int(Double($0) * Self.residentPerPlaneByte) }
+    }
+
+    /// The share of the session cap above which `memoryWarning` speaks.
+    static let warningFraction = 0.9
+
+    /// Said when the plane estimate passes 90 % of the session cap: what the load needs, where it stops, what one more
+    /// radar like these would need, and what to do. At the cap the load stops: the planes are checked before each
+    /// volume, the volumes in stay, the later ones are not loaded; nothing is evicted for memory (the model keeps at
+    /// most 36 volumes per radar and 144 in all, oldest out).
     var memoryWarning: String? {
-        guard let estimate = memoryEstimate, estimate > MCPToolbox.maximumSessionBytes, loaded > 0 else { return nil }
-        let fits = max(0, (MCPToolbox.maximumSessionBytes - bytesBefore) / max(1, Int(Double(loadedBytes) / Double(loaded) * analysisGrowth)))
-        return String(format: "about %.0f MB of planes for all %d volumes, over the %d MB cap: loading stops after about %d; "
-                      + "narrow the range or set max_volumes_per_radar", Double(estimate) / 1_048_576, total,
-                      MCPToolbox.maximumSessionBytes >> 20, fits)
+        guard let estimate = planeEstimate, loaded > 0 else { return nil }
+        let cap = Double(MCPToolbox.maximumSessionBytes), limit = Self.warningFraction * cap
+        guard Double(estimate) > limit else { return nil }
+        let perVolume = max(1, Double(loadedBytes) / Double(loaded) * analysisGrowth)
+        let radars = max(1, sites.count)
+        let perRadar = perVolume * Double(total) / Double(radars)
+        let before = Double(bytesBefore)
+        func mb(_ bytes: Double) -> String { String(format: "%.0f MB", bytes / 1_048_576) }
+        // Volumes per radar that keep this load and one more radar like these under 90 % of the cap.
+        let withOneMore = max(1, Int((limit - before) / perVolume / Double(radars + 1)))
+        if Double(estimate) > cap {
+            let fits = max(0, Int((cap - before) / perVolume))
+            let alone = max(1, Int((limit - before) / perVolume / Double(radars)))
+            return "about \(mb(Double(estimate))) of planes for all \(total) volumes, over the \(Int(cap) >> 20) MB cap: loading stops "
+                + "after about \(fits) (the later volumes are not loaded; nothing loaded is evicted); set max_volumes_per_radar to about "
+                + "\(alone) (\(withOneMore) to add a radar) or shorten the window"
+        }
+        let room = cap - Double(estimate)
+        return String(format: "about %@ of planes, %.0f %% of the %d MB cap: one more radar like %@ needs about %@ and has %@ left, "
+                      + "so its load would stop after about %d volumes; to add one, set max_volumes_per_radar to about %d or "
+                      + "shorten the window", mb(Double(estimate)), Double(estimate) / cap * 100, Int(cap) >> 20,
+                      radars == 1 ? "this" : "these", mb(perRadar), mb(max(0, room)), max(0, Int(room / perVolume)), withOneMore)
     }
 
     /// Marks the planned volume of `site` at `time` as done (loaded or failed).
@@ -116,6 +162,7 @@ final class MCPLoadJob {
             "started": MCPToolbox.iso(started),
             "elapsed_s": .rounded((finished ?? Date()).timeIntervalSince(started), 1),
             "memory_estimate_mb": memoryEstimate.map { .rounded(Double($0) / 1_048_576, 0) } ?? .null,
+            "plane_estimate_mb": planeEstimate.map { .rounded(Double($0) / 1_048_576, 0) } ?? .null,
             "memory_cap_mb": .int(MCPToolbox.maximumSessionBytes >> 20),
         ]
         if let memoryWarning { o["memory_warning"] = .string(memoryWarning) }

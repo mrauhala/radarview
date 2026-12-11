@@ -1,0 +1,110 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "id": "100968",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.9727,
+     60.3294
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Helsinki-Vantaa lentoasema"
+   }
+  },
+  {
+   "id": "100971",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.9446,
+     60.1752
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Helsinki Kaisaniemi"
+   }
+  },
+  {
+   "id": "100996",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.9754,
+     60.1051
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Helsinki Harmaja"
+   }
+  },
+  {
+   "id": "101004",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.9613,
+     60.2031
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Helsinki Kumpula"
+   }
+  },
+  {
+   "id": "105392",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     25.1944,
+     60.1012
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Sipoo It\u00e4toukki"
+   }
+  },
+  {
+   "id": "852678",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.5678,
+     60.2913
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Espoo Nuuksio"
+   }
+  },
+  {
+   "id": "874863",
+   "type": "Feature",
+   "geometry": {
+    "coordinates": [
+     24.7874,
+     60.178
+    ],
+    "type": "Point"
+   },
+   "properties": {
+    "detail": "Id is fmisid",
+    "name": "Espoo Tapiola"
+   }
+  }
+ ]
+}

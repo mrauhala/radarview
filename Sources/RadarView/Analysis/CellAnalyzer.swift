@@ -100,12 +100,15 @@ nonisolated enum CellAnalyzer {
     static func run(volumes: [(key: String, volume: RadarVolume)], threshold: Double, likeWithLike: Bool,
                     freezingLevels: [String: Double] = [:], freezingFields: [String: IsothermSurface] = [:],
                     minus20: [String: Minus20] = [:],
-                    cache: [String: CellFrame]) -> (analysis: CellAnalysis, computed: [String: CellFrame]) {
+                    cache: [String: CellFrame],
+                    isCancelled: @escaping @Sendable () -> Bool = { false }) -> (analysis: CellAnalysis, computed: [String: CellFrame]) {
         let ordered = volumes.sorted { ($0.volume.nominalTime, $0.key) < ($1.volume.nominalTime, $1.key) }
         let common = likeWithLike && ordered.count > 1 ? CellTracker.commonSweeps(ordered.map(\.volume)) : nil
         let slots = Mutex<[Int: CellFrame]>([:])
         let reused = Mutex(0)
         DispatchQueue.concurrentPerform(iterations: ordered.count) { k in
+            // Cancelled (`AnalysisStore`): the volumes left are skipped; the frames done stay valid for the cache.
+            guard !isCancelled() else { return }
             let (key, volume) = ordered[k]
             let sweeps = common?[k]
             let fingerprint = fingerprint(volume)

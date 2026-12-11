@@ -64,6 +64,8 @@ public enum ViewerCommand: Hashable, Sendable {
     case clearAnnotations
     /// Lightning strokes around the volume time on / off; the time window; colours by age.
     case toggleLightning, lightningWindow, lightningAgeColours
+    /// Surface station plots (wind barb, gust, temperature, dew point) at the volume time on / off.
+    case toggleStations
     // Analysis
     /// Show a derived quantity (SRV, VFOLD, ASHR, RSHR, THMDBZH) in the focused viewport.
     case derived(String)
@@ -73,12 +75,16 @@ public enum ViewerCommand: Hashable, Sendable {
     case toggleDealiasChain, dimLowConfidence, dealiasPanel
     /// LLSD confidence mask: auto → on → off.
     case cycleShearMask
+    /// LLSD kernel: standard (2.5 × 0.75 km, 3×3 median) ↔ fine (1.0 × 0.5 km, no median).
+    case cycleShearKernel
     /// Velocity colour range adaptive to the dealiased field (99th percentile of |V| over echo, ±8…±100 m/s) on / off.
     case adaptiveVelocityRange
     /// Freezing level for POH: the user's value (entry) or the bright-band estimate.
     case freezingLevelEntry
     case stormMotionFromCell, stormMotionFromVAD, stormMotionEntry
     case toggleCells, cycleCellThreshold, toggleCellPanel, likeWithLike, followCell
+    /// The section through the selected cell's core (menu only).
+    case sectionThroughCell
     case caliper, clearCalipers
     case vadPanel, qvpPanel
     /// Environment (model profiles, soundings): fetch for the shown radar; the panel; isotherms 0/−10/−20 °C in
@@ -91,6 +97,8 @@ public enum ViewerCommand: Hashable, Sendable {
     case dealiasFirstGuess(String), stormMotionModel(String)
     // File and help
     case open, sourceBrowser, loadLatest, loadLastHour
+    /// Saves what is loaded and the view as a named event (File ▸ Save Event As…).
+    case saveEvent
     case keyboardHelp
     // MARK: Live (M4)
     case toggleLive, returnToLive, livePanel, openEvent, cancelLoads
@@ -360,6 +368,9 @@ public enum KeyBindings {
                             "Lightning around the volume time on / off (FMI open data; × ground stroke, + cloud)", .overlays))
         b.append(KeyBinding(.lightningWindow, [], "Lightning time window ±N minutes…", .overlays))
         b.append(KeyBinding(.lightningAgeColours, [], "Lightning coloured by age on / off", .overlays))
+        b.append(KeyBinding(.toggleStations, [.char("s", [.option, .shift])],
+                            "Station observations at the volume time on / off (FMI open data; barb m/s (full 5), G gust m/s, T Td °C)",
+                            .overlays))
         // Analysis
         b.append(KeyBinding(.toggleDealiased, [.char("v", .shift)], "Velocity: dealiased VRADDH (default) ↔ raw VRADH", .analysis))
         b.append(KeyBinding(.dimLowConfidence, [.char("v", [.option, .shift])],
@@ -369,6 +380,8 @@ public enum KeyBindings {
         b.append(KeyBinding(.toggleDealiasChain, [], "Dealiasing chained to the previous volume on / off", .analysis))
         b.append(KeyBinding(.cycleShearMask, [.char("a", [.option, .shift])],
                             "LLSD shear confidence mask: auto (on below NI 25 m/s) → on → off", .analysis))
+        b.append(KeyBinding(.cycleShearKernel, [], "LLSD shear kernel: standard (2.5 × 0.75 km, 3×3 median) ↔ fine (1.0 × 0.5 km, no median; noisier)",
+                            .analysis))
         b.append(KeyBinding(.adaptiveVelocityRange, [], "Velocity colours: adaptive range (99th percentile of the echo's |V|, ±8…±100 m/s) on / off; else ±max(NI, 32)", .analysis))
         b.append(KeyBinding(.freezingLevelEntry, [.char("z", [.option, .shift])],
                             "Freezing level for POH… (empty: the bright-band estimate)", .analysis))
@@ -383,6 +396,7 @@ public enum KeyBindings {
         b.append(KeyBinding(.toggleCellPanel, [.char("c", [.option, .shift])], "Cell table and trends panel", .analysis))
         b.append(KeyBinding(.likeWithLike, [.char("w", .shift)], "Trends like with like (common sweeps only) on / off", .analysis))
         b.append(KeyBinding(.followCell, [.char("l", .shift)], "Follow the selected cell during the loop", .analysis))
+        b.append(KeyBinding(.sectionThroughCell, [], "Section through the selected cell's core", .analysis))
         b.append(KeyBinding(.caliper, [.char("r", .shift)],
                             "Couplet caliper: click near a couplet, or drag between two gates, on a velocity PPI", .analysis))
         b.append(KeyBinding(.clearCalipers, [.char("r", .option)], "Remove the couplet measurements", .analysis))
@@ -416,6 +430,7 @@ public enum KeyBindings {
         b.append(KeyBinding(.sourceBrowser, [.char("b", .command)], "Radar sources…", .file))
         b.append(KeyBinding(.loadLatest, [.char("l", .command)], "Load the latest volume", .file))
         b.append(KeyBinding(.loadLastHour, [.char("l", [.command, .shift])], "Load the last hour", .file))
+        b.append(KeyBinding(.saveEvent, [.char("s", [.command, .shift])], "Save event as… (what is loaded and the view, under a name)", .file))
         b.append(KeyBinding(.keyboardHelp, [.char("?", .command)], "Keyboard & Gestures", .file))
         // MARK: Live (M4)
         b.append(KeyBinding(.toggleLive, [.char("l", [.command, .option])],

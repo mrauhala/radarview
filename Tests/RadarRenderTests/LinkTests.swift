@@ -48,6 +48,24 @@ import Testing
         #expect(SweepMatching.match(in: Self.fmi, quantity: .dbzh, like: nil) == 0)
     }
 
+    /// FMI's 0.4° 125 m dual-PRF sweep (Nyquist 48 m/s) lies within 0.1° of the 0.5° 500 m one: a viewport on 0.5°
+    /// stays there when the time steps (render_animation showed 0.4° 125 m for a view asking 0.5°), and one on 0.4°
+    /// stays on 0.4°.
+    @Test func nearestOfTheSameElevationsStays() {
+        let all: [Quantity] = [.dbzh, .vradh]
+        let uto = Synthetic.volume([
+            Self.sweep(1, elevation: 0.5, step: 500, nyquist: 16, all),     // 0
+            Self.sweep(2, elevation: 0.7, step: 500, nyquist: 16, all),     // 1
+            Self.sweep(13, elevation: 0.4, step: 125, nyquist: 48, all),    // 2
+        ])
+        #expect(SweepMatching.match(in: uto, quantity: .vradh, like: uto.sweeps[0]) == 0)
+        #expect(SweepMatching.match(in: uto, quantity: .vradh, like: uto.sweeps[2]) == 2)
+        #expect(SweepMatching.match(in: uto, quantity: .dbzh, like: uto.sweeps[0]) == 0)
+        // Halfway between: both are the nearest, and velocity takes the higher Nyquist.
+        let between = Self.sweep(99, elevation: 0.45, step: 250, nyquist: 8, all)
+        #expect(SweepMatching.match(in: uto, quantity: .vradh, like: between) == 2)
+    }
+
     @Test func nearestElevationWhenNoneMatches() {
         let reference = Self.sweep(99, elevation: 1.8, step: 250, nyquist: nil, [.dbzh])
         // 1.5° (500 m) and 2.0° (250 m): 2.0 is nearer.

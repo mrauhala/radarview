@@ -315,6 +315,26 @@ nonisolated enum ShearConfidenceMask: String, Codable, Hashable, Sendable, CaseI
     }
 }
 
+/// The LLSD kernel: `standard` (2.5 km × 0.75 km, at least 3 rays and 3 gates, after a 3×3 median of the velocity; Smith
+/// & Elmore 2004, MRMS) or `fine` (`LLSDShear.Options.fine`: 1.0 km × 0.5 km, no median), for couplets of 1–2 km at the
+/// cost of noisier shear.
+nonisolated enum ShearKernel: String, Codable, Hashable, Sendable, CaseIterable {
+    case standard
+    case fine
+
+    var title: String {
+        switch self {
+        case .standard: "standard (2.5 × 0.75 km, 3×3 median)"
+        case .fine: "fine (1.0 × 0.5 km, no median; noisier)"
+        }
+    }
+
+    var next: ShearKernel { self == .standard ? .fine : .standard }
+
+    /// The LLSD options of the preset (before the mask settings).
+    var options: LLSDShear.Options { self == .fine ? .fine : LLSDShear.Options() }
+}
+
 /// What LLSD did on one sweep.
 nonisolated struct SweepShearInfo: Sendable, Hashable {
     var velocityQuantity: Quantity
@@ -359,9 +379,10 @@ nonisolated struct VolumeAnalysis: Sendable {
     /// Velocity sweeps not dealiased, and why (no usable Nyquist velocity).
     var skippedSweeps: [Int: String] = [:]
     var chain = DealiasChainLink()
-    /// LLSD per sweep, and the mask mode it was computed with.
+    /// LLSD per sweep, and the mask mode and kernel it was computed with.
     var shear: [Int: SweepShearInfo] = [:]
     var shearMask: ShearConfidenceMask = .automatic
+    var shearKernel: ShearKernel = .standard
     var vad: VADProfiler.Profile?
     /// The freezing level from the melting-layer signature of this volume's QVP (for POH, unless the user gave one).
     var freezingLevel: FreezingLevel.Estimate?
@@ -372,7 +393,8 @@ nonisolated struct VolumeAnalysis: Sendable {
     var motionTitle = ""
     /// The motion came from the environment (a model motion, or the model fallback for a too-shallow VAD).
     var motionFromEnvironment = false
-    /// The environment stamp SRV was computed with (nil: none was used).
+    /// The stamp of the environment motions SRV was computed with — also when none of them was usable (a model
+    /// motion the model lacks): SRV is current until the environment changes. Nil: there were none.
     var environmentStamp: Int?
     /// The dealiasing used the environment's wind profile as first guess: its source; nil: not used.
     var dealiasFirstGuess: String?
@@ -403,13 +425,16 @@ nonisolated enum VolumeAnalyzer {
     /// - Parameters:
     ///   - previous: the previous volume of the radar with its dealiased velocity and confidence applied
     ///     (`VolumeAnalysis.applied(to:)`), for the dealiaser's temporal continuity; nil: none.
-    ///   - shearMask: the LLSD confidence-mask mode.
+    ///   - shearMask: the LLSD confidence-mask mode; shearKernel: the LLSD kernel.
     static func analyze(_ volume: RadarVolume, motion: StormMotion, previous: RadarVolume? = nil,
-                        shearMask: ShearConfidenceMask = .automatic, environment: VolumeEnvironmentInputs? = nil,
-                        dealiasFirstGuess: EnvironmentFirstGuess = .off) -> VolumeAnalysis {
+                        shearMask: ShearConfidenceMask = .automatic, shearKernel: ShearKernel = .standard,
+                        environment: VolumeEnvironmentInputs? = nil,
+                        dealiasFirstGuess: EnvironmentFirstGuess = .off,
+                        isCancelled: @escaping @Sendable () -> Bool = { false }) -> VolumeAnalysis {
         let start = ContinuousClock.now
         var a = VolumeAnalysis(derived: Array(repeating: [:], count: volume.sweeps.count))
         a.shearMask = shearMask
+        a.shearKernel = shearKernel
 
         // 1. Dealias every velocity sweep (VelocityInput rules decide what a provider's VRADDH is worth).
         var t = ContinuousClock.now
@@ -427,7 +452,7 @@ nonisolated enum VolumeAnalyzer {
                 a.dealiasFirstGuessStamp = environment?.stamp
                 a.dealiasFirstGuessMode = dealiasFirstGuess
             }
-            let result = VelocityDealiaser.dealias(volume: volume, options: options, previous: previous)
+            let result = VelocityDealiaser.dealias(volume: volume, options: options, previous: previous, isCancelled: isCancelled)
             a.skippedSweeps = result.skippedSweeps
             for (i, r) in result.sweeps.enumerated() {
                 guard let r, i < volume.sweeps.count else { continue }
@@ -449,6 +474,8 @@ nonisolated enum VolumeAnalyzer {
             }
         }
         a.timings.dealias = t.duration(to: .now).milliseconds
+        // Cancelled (`AnalysisStore`: the volume is gone): the caller discards what there is.
+        if isCancelled() { return a }
 
         // 2. VAD profile from the dealiased volume (its VRADDH is trusted: no second dealiasing).
         t = ContinuousClock.now
@@ -466,10 +493,12 @@ nonisolated enum VolumeAnalyzer {
             a.freezingLevel = FreezingLevel.estimate(volume: volume)
         }
 
+        if isCancelled() { return a }
+
         // 3–5. Per sweep, in parallel: SRV, LLSD shear, TH − DBZH.
         (a.motion, a.motionTitle, a.motionFromEnvironment) = stormMotion(motion, meanWind: a.meanWind, environment: environment?.motions)
-        a.environmentStamp = a.motionFromEnvironment ? environment?.stamp : nil
-        let perSweep = perSweepProducts(dealiased, motion: a.motion, shearMask: shearMask)
+        a.environmentStamp = environment?.motions == nil ? nil : environment?.stamp
+        let perSweep = perSweepProducts(dealiased, motion: a.motion, shearMask: shearMask, kernel: shearKernel, isCancelled: isCancelled)
         for (i, products) in perSweep.moments.enumerated() {
             for (q, m) in products { a.derived[i][q] = m }
         }
@@ -535,13 +564,14 @@ nonisolated enum VolumeAnalyzer {
         return (nil, "none: " + why + " — " + StormMotion.howToSet, false)
     }
 
-    /// LLSD only (the confidence-mask mode changed), from `analysed` (base volume with the derived moments).
-    static func shear(_ analysed: RadarVolume, shearMask: ShearConfidenceMask)
+    /// LLSD only (the confidence-mask mode or the kernel changed), from `analysed` (base volume with the derived moments).
+    static func shear(_ analysed: RadarVolume, shearMask: ShearConfidenceMask, kernel: ShearKernel = .standard,
+                      isCancelled: @escaping @Sendable () -> Bool = { false })
         -> (moments: [Int: [Quantity: Moment]], info: [Int: SweepShearInfo], milliseconds: Double) {
         let start = ContinuousClock.now
         let slots = Mutex<([Int: [Quantity: Moment]], [Int: SweepShearInfo])>(([:], [:]))
         DispatchQueue.concurrentPerform(iterations: analysed.sweeps.count) { i in
-            guard let (moments, info) = shear(analysed.sweeps[i], shearMask: shearMask) else { return }
+            guard !isCancelled(), let (moments, info) = shear(analysed.sweeps[i], shearMask: shearMask, kernel: kernel) else { return }
             slots.withLock { $0.0[i] = moments; $0.1[i] = info }
         }
         let (moments, info) = slots.withLock { $0 }
@@ -549,9 +579,9 @@ nonisolated enum VolumeAnalyzer {
     }
 
     /// ASHR and RSHR of one velocity sweep below the birdbath (nil otherwise).
-    static func shear(_ sweep: Sweep, shearMask: ShearConfidenceMask) -> ([Quantity: Moment], SweepShearInfo)? {
+    static func shear(_ sweep: Sweep, shearMask: ShearConfidenceMask, kernel: ShearKernel = .standard) -> ([Quantity: Moment], SweepShearInfo)? {
         guard let input = VelocityInput.choose(sweep), abs(sweep.elevation) < SweepMatching.birdbathElevation else { return nil }
-        var o = LLSDShear.Options()
+        var o = kernel.options
         // Clear-air noise makes speckled shear: only where there is (weak) echo.
         if sweep.moments[.dbzh] != nil { o.reflectivityMask = 0 }
         let masked = shearMask.applies(nyquist: sweep.nyquistVelocity)
@@ -571,10 +601,12 @@ nonisolated enum VolumeAnalyzer {
         var clutter = 0.0
     }
 
-    private static func perSweepProducts(_ volume: RadarVolume, motion: WindVector?, shearMask: ShearConfidenceMask) -> PerSweep {
+    private static func perSweepProducts(_ volume: RadarVolume, motion: WindVector?, shearMask: ShearConfidenceMask,
+                                         kernel: ShearKernel, isCancelled: @escaping @Sendable () -> Bool) -> PerSweep {
         let n = volume.sweeps.count
         let state = Mutex(PerSweep(moments: Array(repeating: [:], count: n)))
         DispatchQueue.concurrentPerform(iterations: n) { i in
+            guard !isCancelled() else { return }
             let sweep = volume.sweeps[i]
             var out: [Quantity: Moment] = [:]
             var srvMs = 0.0, shearMs = 0.0, clutterMs = 0.0
@@ -586,13 +618,13 @@ nonisolated enum VolumeAnalyzer {
                 }
                 srvMs = t.duration(to: .now).milliseconds
                 t = ContinuousClock.now
-                if let (moments, info) = shear(sweep, shearMask: shearMask) {
+                if !isCancelled(), let (moments, info) = shear(sweep, shearMask: shearMask, kernel: kernel) {
                     for (q, m) in moments { out[q] = m }
                     shearInfo = info
                 }
                 shearMs = t.duration(to: .now).milliseconds
             }
-            if sweep.moments[.th] != nil, sweep.moments[.dbzh] != nil {
+            if sweep.moments[.th] != nil, sweep.moments[.dbzh] != nil, !isCancelled() {
                 let t = ContinuousClock.now
                 if let m = try? QualityControl.clutterRemoved(sweep: sweep) { out[.clutterRemoved] = m }
                 clutterMs = t.duration(to: .now).milliseconds

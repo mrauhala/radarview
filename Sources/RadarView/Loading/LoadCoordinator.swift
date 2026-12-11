@@ -104,6 +104,8 @@ final class LoadCoordinator {
                 let plan = try await EventPlanner.plan(request)
                 let listing = try await EventPlanner.references(for: plan)
                 guard let self, !Task.isCancelled else { return }
+                // A storm motion set by hand for another event does not carry over to this one.
+                self.model.stormMotionForEvent(EventScope(sites: [plan.site.id], start: plan.interval.start, end: plan.interval.end))
                 let span = "\(Presentation.utcDateTime(plan.interval.start))–\(Presentation.utcTime(plan.interval.end))"
                 var message = "Event: \(plan.resolution), \(SourceCatalog.shortName(plan.source.id)), \(span): "
                     + "\(listing.references.count) volume\(listing.references.count == 1 ? "" : "s")"

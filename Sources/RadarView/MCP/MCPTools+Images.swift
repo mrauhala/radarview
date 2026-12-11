@@ -21,7 +21,7 @@ extension MCPToolbox {
                  image: every viewport with its title strip and colour bar, plus a caption with the radar, the full \
                  UTC date and time, the colour range of each viewport, the data, lightning and map credits and a \
                  not-a-warning-product note (RadarView is decision support, not a warning product). With \
-                 overlays.lightning on, it waits for the strokes first. The image is returned for you to look at \
+                 overlays.lightning or stations on, it waits for their data first. The image is returned for you to look at \
                  (scaled to inline_max_px) and saved full size in the RadarView output folder; the result lists the \
                  colour ranges used. Waits for dealiasing of the shown volumes first, so velocity is the dealiased field.
                  """,
@@ -103,7 +103,12 @@ extension MCPToolbox {
         try await waitForAnalysis(missing.map(\.key), context: context, releasingGate: true)
     }
 
-    func applyViewArgument(_ args: MCPArguments) throws -> [String] {
+    /// "0.5° 500 m".
+    static func sweepText(_ s: Sweep) -> String {
+        Presentation.elevation(s.elevation) + String(format: " %.0f m", s.rangeStep)
+    }
+
+    func applyViewArgument(_ args: MCPArguments, context: ToolContext) async throws -> [String] {
         var view = args["view"] ?? [:]
         if let layout = args.string("layout"), case .object(var o) = view, o["layout"] == nil, o["protocol"] == nil {
             o["layout"] = .string(layout)
@@ -112,7 +117,8 @@ extension MCPToolbox {
         guard view.objectValue?.isEmpty == false else { return [] }
         let problems = SchemaValidator.validate(view, against: Self.viewSchema, path: "view")
         guard problems.isEmpty else { throw ToolFailure("The view document is not valid: " + problems.joined(separator: "; ") + ".") }
-        return try applyView(view)
+        let (resolved, notes) = try await resolveSectionThrough(view, context: context)
+        return try notes + applyView(resolved)
     }
 
     // MARK: Rendering
@@ -173,7 +179,7 @@ extension MCPToolbox {
     }
 
     /// "Data: … · Lightning: FMI open data (CC BY 4.0) · Map: …": the data credit, the credits of the map overlays
-    /// shown (`ViewerModel.overlayCredits`: lightning) and the map's.
+    /// shown (`ViewerModel.overlayCredits`: lightning, stations) and the map's.
     func creditLine() -> String {
         ([attribution().map { $0.hasPrefix("Data: ") ? $0 : "Data: " + $0 }] + model.overlayCredits.map { Optional($0) }
             + ["Map: " + model.mapCredit()])
@@ -231,6 +237,22 @@ extension MCPToolbox {
         }
     }
 
+    /// Waits for the station overlay's fetch when it is on (as `settleLightning`). Notes when the area has no
+    /// stations or the fetch failed.
+    func settleStations(_ context: ToolContext?) async -> [String] {
+        guard model.stations.shown else { return [] }
+        model.refreshStations()
+        if model.stations.task != nil {
+            await context?.progress(0.2, of: 1, "Fetching station observations (FMI open data)")
+            for _ in 0..<3 where model.stations.task != nil { await model.stationsSettled() }
+        }
+        switch model.stations.status {
+        case .noCoverage(let why): return ["Stations: no observations here (\(why)); no station plots are drawn."]
+        case .failed(let why): return ["Station observations could not be fetched (\(why)); the image has no station plots."]
+        default: return []
+        }
+    }
+
     /// Viewports that show nothing useful (missing quantity, no data, analysis pending), as notes for the caller.
     func viewportProblems() -> [String] {
         model.derived.indices.compactMap { i in
@@ -277,10 +299,11 @@ extension MCPToolbox {
     func renderImage(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
         try await waitForLoad(.time(try parseTime(args["view"]?["time"]?.stringValue, name: "view.time")), context: context)
         try await waitForViewAnalysis(args["view"], context: context)
-        var notes = try applyViewArgument(args)
+        var notes = try await applyViewArgument(args, context: context)
         try requireData()
         if args.bool("wait_for_analysis") ?? true { try await waitForAnalysis(shownKeys, context: context) }
         notes += await settleLightning(context)
+        notes += await settleStations(context)
         let width = args.int("width") ?? 1600, height = args.int("height") ?? 1200
         let format = args.string("format") ?? "png"
         let type: UTType = format == "jpeg" ? .jpeg : .png
@@ -310,6 +333,7 @@ extension MCPToolbox {
             "low_confidence": model.lowConfidenceSummary().map { .string($0) } ?? .null,
             "annotations": .int(model.userAnnotations.count),
             "lightning": model.lightning.shown ? .string(model.lightningStatusText ?? "on") : .null,
+            "stations": model.stations.shown ? .string(model.stationStatusText ?? "on") : .null,
             "credits": .string(creditLine()),
             "notes": .array(notes.map { .string($0) }),
         ]
@@ -351,7 +375,7 @@ extension MCPToolbox {
             // before the view changes, so other calls may run meanwhile).
             try await waitForAnalysis(model.volumes.map(\.key), context: context, releasingGate: true)
         }
-        var notes = try applyViewArgument(args)
+        var notes = try await applyViewArgument(args, context: context)
         let radar = try radar(args.string("radar"))
         var frames = volumes(of: radar).filter { v in (start.map { v.time >= $0.addingTimeInterval(-60) } ?? true)
             && (end.map { v.time <= $0.addingTimeInterval(60) } ?? true) }
@@ -442,14 +466,26 @@ extension MCPToolbox {
         hhmm.dateFormat = "HH:mm'Z'"
         let captionScale = MCPImaging.captionScale(width: width)
         defer { if let originalKey { model.showVolume(key: originalKey) } }
+        // Each PPI's sweep as the view set it (elevation and gate length): frames that show another are noted.
+        let asked: [Int: Sweep] = Dictionary(uniqueKeysWithValues: model.viewports.indices.compactMap { i in
+            model.viewports[i].content.kind == .ppi ? model.currentSweep(i).map { (i, $0) } : nil
+        })
+        var otherSweep: [Int: [String]] = [:]
         for (n, frame) in frames.enumerated() {
             try context.checkCancellation()
             await context.progress(Double(n), of: Double(frames.count), "Frame \(n + 1) of \(frames.count): \(ISOTime.string(frame.time))")
             model.showVolume(key: frame.key)
             for note in await settleLightning(nil) where !notes.contains(note) { notes.append(note) }
+            for note in await settleStations(nil) where !notes.contains(note) { notes.append(note) }
             let image = try await renderCaptioned(width: width, height: height)
             images.append(image)
             for problem in viewportProblems() where !notes.contains(problem) { notes.append(problem) }
+            for (i, want) in asked {
+                guard let shown = model.currentSweep(i) else { continue }
+                if abs(shown.elevation - want.elevation) > 0.05 || shown.rangeStep != want.rangeStep {
+                    otherSweep[i, default: []].append(hhmm.string(from: frame.time) + " " + Self.sweepText(shown))
+                }
+            }
             if n % tileStride == 0 || n == frames.count - 1, tiles.count < 12 {
                 // The frame without its caption band (the sheet has its own footer).
                 let band = MCPImaging.bandHeight(lines: captionLines(width: width).count, scale: captionScale)
@@ -462,6 +498,12 @@ extension MCPToolbox {
                 tiles.append((map, hhmm.string(from: frame.time) + "  " + what.joined(separator: " | ")))
             }
             await Task.yield()
+        }
+        for (i, list) in otherSweep.sorted(by: { $0.key < $1.key }) {
+            guard let want = asked[i] else { continue }
+            notes.append("Viewport \(["A", "B", "C", "D"][safe: i] ?? "\(i)"): \(list.count) of \(frames.count) frames have no "
+                         + "\(Self.sweepText(want)) sweep with \(model.viewports[safe: i]?.quantity?.name ?? "the quantity") and show the nearest: "
+                         + list.prefix(4).joined(separator: ", ") + (list.count > 4 ? " …" : "") + ".")
         }
         await context.progress(Double(frames.count), of: Double(frames.count), "Encoding \(format.uppercased())")
         try context.checkCancellation()

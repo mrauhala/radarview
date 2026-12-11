@@ -91,7 +91,8 @@ public enum SweepMatching {
 
     /// The PPI sweep carrying `quantity` that best matches `reference` (a sweep of this or another volume,
     /// possibly of another quantity):
-    ///   1. at the same elevation (± 0.1°): the same sweep (file position) if it carries the quantity, but for
+    ///   1. at the same elevation (± 0.1°, and of those the nearest to the reference's: FMI's 0.4° 125 m sweep is
+    ///      not taken for a 0.5° one): the same sweep (file position) if it carries the quantity, but for
     ///      velocity-like quantities the sweep with the highest Nyquist velocity (FMI scans low-PRF reflectivity
     ///      and Doppler sweeps at the same elevation); otherwise the same gate spacing, then file order;
     ///   2. else the nearest elevation (ties: the same gate spacing, then the lower elevation).
@@ -106,8 +107,10 @@ public enum SweepMatching {
             return bestAtSameElevation(candidates.filter { abs(volume.sweeps[$0].elevation - lowest) <= sameElevationTolerance },
                                        volume: volume, velocity: true, reference: nil) ?? first
         }
-        let same = candidates.filter { abs(volume.sweeps[$0].elevation - reference.elevation) <= sameElevationTolerance }
-        if isNEXRAD(volume), !same.isEmpty { return preferredNEXRAD(same, volume: volume, quantity: quantity) }
+        let within = candidates.filter { abs(volume.sweeps[$0].elevation - reference.elevation) <= sameElevationTolerance }
+        if isNEXRAD(volume), !within.isEmpty { return preferredNEXRAD(within, volume: volume, quantity: quantity) }
+        let nearest = within.map { abs(volume.sweeps[$0].elevation - reference.elevation) }.min() ?? 0
+        let same = within.filter { abs(volume.sweeps[$0].elevation - reference.elevation) <= nearest + 0.01 }
         if let best = bestAtSameElevation(same, volume: volume, velocity: velocity, reference: reference) { return best }
         return candidates.min { a, b in
             let sa = volume.sweeps[a], sb = volume.sweeps[b]

@@ -21,7 +21,7 @@ explains what RadarView does, how to use it, and how far to trust what it shows.
 | [5. 3D](05-3d.md) | The 3D region, rendering modes and presets, camera, clipping, ZDR fusion |
 | [6. Analysis tools](06-analysis-tools.md) | Dealiasing, SRV, LLSD shear, the couplet caliper, VAD, QVP and the freezing level, the environment panel and isotherms, cells, echo top, VIL and POH |
 | [7. Multi-radar composites](07-multi-radar.md) | Several radars, composite methods, time tolerance, diagnostics, dual-Doppler lobes |
-| [8. Overlays](08-overlays.md) | Map, place names, range rings, observer lines of sight, lightning |
+| [8. Overlays](08-overlays.md) | Map, place names, range rings, observer lines of sight, lightning, surface station observations |
 | [9. Loops and export](09-loops-and-export.md) | Loops, the timeline, rendering images from the command line |
 | [10. Working with Claude](10-working-with-claude.md) | The MCP server: setup, tools, asking good questions |
 | [11. Worked examples](11-worked-examples.md) | A bow echo, a hail storm, a mesocyclone, a weak landspout, the Moore tornado |
@@ -51,7 +51,7 @@ commands, and which build made each image, are in [img/COMMANDS.md](img/COMMANDS
 
 ## Data credits
 
-The radar data in the images are FMI open data (CC BY 4.0) and NOAA NEXRAD Level II; the lightning data are FMI
-open data (CC BY 4.0). Map data: © OpenStreetMap contributors, Overture Maps Foundation, Natural Earth,
+The radar data in the images are FMI open data (CC BY 4.0) and NOAA NEXRAD Level II; the lightning and station
+observations are FMI open data (CC BY 4.0). Map data: © OpenStreetMap contributors, Overture Maps Foundation, Natural Earth,
 GeoNames, Nimistö © Maanmittauslaitos (CC BY 4.0). Full credits are in
 [chapter 12](12-reference.md#data-and-map-credits).

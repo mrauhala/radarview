@@ -30,9 +30,15 @@ nonisolated struct MCPCellRun: Sendable {
     var commonElevations: [Double]
 }
 
-/// What `scanCouplets` found: the couplets with echo of at least `minimumDBZ`, and how many distinct weaker ones it set aside.
+/// What `scanCouplets` found: the couplets with echo of at least `minimumDBZ` (within the separation limit; `broad`: the
+/// pairs beyond it, when asked), and how many distinct weaker ones it set aside.
 nonisolated struct CoupletScan: Sendable {
     var couplets: [MCPCouplet] = []
+    var broad: [MCPCouplet] = []
+    /// Couplets within the margin around the circle (`scanCouplets`' `margin`): context for continuity and jets.
+    var around: [MCPCouplet] = []
+    /// Broad pairs within the margin (with `broad`): what a track near the circle's edge may take.
+    var broadAround: [MCPCouplet] = []
     var weak = 0
 }
 
@@ -55,45 +61,36 @@ nonisolated struct MCPCouplet: Sendable {
     var highNyquist: CoupletHighNyquistCheck? = nil
     /// Found on a 125 m dual-PRF sweep, whose velocity is noisy (spurious 25–56 m/s pairs): it supports no other couplet.
     var noisySweep = false
+    /// The separation limit at the couplet (m; `CoupletSearch.limit`) and whether the pair lies beyond it (broad shear).
+    var limit = 0.0
+    var broadShear = false
+    /// Shear ΔV / separation (s⁻¹).
+    var shear: Double { measurement.separation > 0 ? measurement.deltaV / measurement.separation : 0 }
 
     /// An extreme deviates from its surroundings by a dual-PRF unfolding step: it may be an error, not wind.
     var dualPRFSuspect: Bool { outboundCheck?.dualPRFStep != nil || inboundCheck?.dualPRFStep != nil }
 
-    /// Why each extreme gate is noise rather than echo (`CoupletGateEcho.noise`); empty when neither is.
+    /// Why each extreme gate is noise rather than echo (`CoupletGateEcho.noise`); empty when neither is. `scanCouplets`
+    /// picks its extremes among gates that pass the test, so only a couplet made otherwise (or with another min_dbz) has one.
     func noiseGates(minimumDBZ: Double) -> [(name: String, echo: CoupletGateEcho, reason: String)] {
         [("outbound", outboundEcho), ("inbound", inboundEcho)].compactMap { name, echo in
             echo.noise(minimumDBZ: minimumDBZ).map { (name, echo, $0) }
         }
     }
-}
 
-/// One extreme gate's own echo: reflectivity (−∞: no echo; nil: no reflectivity on the sweep or its same-elevation
-/// companion), RHOHV and SQI (nil: not measured).
-nonisolated struct CoupletGateEcho: Sendable, Equatable {
-    var dbz: Double?
-    var rhohv: Double?
-    var sqi: Double?
-
-    /// Echo weaker than this (or `minimumDBZ` when lower) is noise at a single gate.
-    static let noiseDBZ = 5.0
-    /// RHOHV below this in echo weaker than `strongEchoDBZ` is noise or non-meteorological echo; in stronger echo it is
-    /// hail, mixed phase or debris (a tornadic debris signature), so it does not count there.
-    static let noiseRHOHV = 0.8
-    static let strongEchoDBZ = 35.0
-    /// Without RHOHV (single polarisation): SQI below this.
-    static let noiseSQI = 0.5
-
-    /// Why the gate's velocity is not a wind measurement, or nil: no echo or echo below 5 dBZ, RHOHV < 0.8 below
-    /// 35 dBZ, or (no RHOHV) SQI < 0.5. Nil also when the gate has no reflectivity to test.
-    func noise(minimumDBZ: Double) -> String? {
-        guard let dbz else { return nil }
-        guard dbz.isFinite else { return "no echo" }
-        if dbz < min(Self.noiseDBZ, minimumDBZ) { return String(format: "%.1f dBZ", dbz) }
-        if let rhohv, rhohv < Self.noiseRHOHV, dbz < Self.strongEchoDBZ { return String(format: "%.1f dBZ, RHOHV %.2f", dbz, rhohv) }
-        if rhohv == nil, let sqi, sqi < Self.noiseSQI { return String(format: "%.1f dBZ, SQI %.2f", dbz, sqi) }
-        return nil
+    /// The stronger gates the search left out as noise: "noise gate of −12.3 m/s left out at the inbound extreme (−6.0
+    /// dBZ, RHOHV 0.39)".
+    var noiseLeftOut: [String] {
+        [("outbound", measurement.outboundNoise), ("inbound", measurement.inboundNoise)].compactMap { name, n in
+            n.map { String(format: "noise gate of %+.1f m/s left out at the %@ extreme (%@): the extreme kept is the strongest gate "
+                           + "in echo", $0.gate.velocity, name, $0.reason) }
+        }
     }
 }
+
+/// One extreme gate's own echo and the noise test (`CoupletCaliper.GateEcho`): no echo or echo below 5 dBZ, RHOHV < 0.8
+/// below 35 dBZ, or (no RHOHV) SQI < 0.5.
+typealias CoupletGateEcho = CoupletCaliper.GateEcho
 
 /// `find_couplets`' cross-check of a couplet on a low-Nyquist sweep: the same volume's nearest-elevation sweep with a
 /// Nyquist velocity of at least 20 m/s (FMI's 0.4°/2°/4° dual-PRF sweeps), its velocity at the two extreme gates (the
@@ -112,6 +109,14 @@ nonisolated struct CoupletHighNyquistCheck: Sendable, Equatable {
     var moved: Double = 0
     /// The couplet sweep's Nyquist velocity (m/s).
     var nyquist: Double = 0
+    /// The median of the reference gate's 8 neighbours on the reference sweep at each extreme (nil: fewer than 3 values).
+    var outboundAround: Double? = nil
+    var inboundAround: Double? = nil
+    /// The reference gate has a value but fewer than 3 of its 8 neighbours do: a lone gate in no echo.
+    var outboundIsolated = false
+    var inboundIsolated = false
+    /// Whether the reference sweep is a 125 m dual-PRF sweep (its velocity is noisy).
+    var noisyReference = false
 
     /// The least disagreement that counts (m/s).
     static let tolerance = 3.0
@@ -123,9 +128,34 @@ nonisolated struct CoupletHighNyquistCheck: Sendable, Equatable {
     /// Gates moved farther than this by the storm motion are not the same air (m).
     static let maximumMove = 5000.0
 
-    /// Why the two sweeps cannot be compared: no echo at the reference for an extreme, or gates moved too far.
+    /// The reference at an extreme is not credible: more than the couplet sweep's NI (at least 3 m/s) from the median of
+    /// its own 8 neighbours, or a lone gate with fewer than 3 neighbours in echo (Kuopio 28 Jun 2009 14:55, the 0.3°
+    /// 125 m dual-PRF sweep: −35.3 m/s at the 500 m sweep's +2.5 m/s outbound gate, with no echo around it).
+    func outlier(_ reference: Double?, _ around: Double?, isolated: Bool) -> Bool {
+        guard let reference else { return false }
+        if isolated { return true }
+        guard let around else { return false }
+        return abs(reference - around) > limit
+    }
+    var outboundOutlier: Bool { outlier(outbound, outboundAround, isolated: outboundIsolated) }
+    var inboundOutlier: Bool { outlier(inbound, inboundAround, isolated: inboundIsolated) }
+    /// "reference gate is an outlier on its own sweep (…)" when one is; nil otherwise.
+    var outlierText: String? {
+        let parts = [("outbound", outbound, outboundAround, outboundOutlier), ("inbound", inbound, inboundAround, inboundOutlier)]
+            .filter { $0.3 }.map { name, value, around, _ in
+                around.map { String(format: "%+.1f m/s at the %@ extreme against %+.1f around it", value ?? 0, name, $0) }
+                    ?? String(format: "%+.1f m/s at the %@ extreme, a lone gate: fewer than 3 of its 8 neighbours have echo", value ?? 0, name)
+            }
+        guard !parts.isEmpty else { return nil }
+        return "reference gate is an outlier on its own sweep (" + parts.joined(separator: "; ")
+            + (noisyReference ? "; a 125 m dual-PRF sweep" : "") + ")"
+    }
+
+    /// Why the two sweeps cannot be compared: no echo at the reference for an extreme, gates moved too far, or a
+    /// reference gate that is an outlier on its own sweep.
     var notComparable: String? {
         if moved > Self.maximumMove { return String(format: "the gates were moved %.1f km with the storm", moved / 1000) }
+        if let outlierText, !credibleDisagreement { return outlierText }
         switch (outbound, inbound) {
         case (nil, nil): return "no echo at either extreme on the reference sweep"
         case (nil, _): return "no echo at the outbound extreme on the reference sweep"
@@ -133,11 +163,23 @@ nonisolated struct CoupletHighNyquistCheck: Sendable, Equatable {
         default: return nil
         }
     }
-    var disagrees: Bool {
-        notComparable == nil && [outboundDifference, inboundDifference].contains { ($0.map(abs) ?? 0) > limit }
+    /// More than `limit` apart at an extreme the reference sees, with the gates not moved too far: also when the other
+    /// extreme has no echo there (Kuopio 28 Jun 2009 14:55, 0.3°: −20.8 m/s at the inbound extreme against −11.3 on the
+    /// 0.4° sweep, no echo there at the outbound one).
+    var disagrees: Bool { moved <= Self.maximumMove && credibleDisagreement }
+    /// An extreme whose reference is credible (not an outlier) disagrees by more than `limit`.
+    var credibleDisagreement: Bool {
+        [(outboundDifference, outboundOutlier), (inboundDifference, inboundOutlier)].contains { d, o in !o && (d.map(abs) ?? 0) > limit }
     }
-    /// "agrees", "disagrees" or "not comparable: …".
-    var verdict: String { notComparable.map { "not comparable: " + $0 } ?? (disagrees ? "disagrees" : "agrees") }
+    /// "agrees", "disagrees" (with "; no echo at the … extreme on the reference sweep" when one extreme is not seen),
+    /// or "not comparable: …".
+    var verdict: String {
+        if disagrees {
+            let other = [outlierText, notComparable].compactMap { $0 }
+            return "disagrees" + (other.isEmpty ? "" : "; " + other.joined(separator: "; "))
+        }
+        return notComparable.map { "not comparable: " + $0 } ?? "agrees"
+    }
 }
 
 /// Other couplets near one (`MCPToolbox.continuity`): of the same sense within 6 km, in other volumes (±15 min)
@@ -155,12 +197,50 @@ nonisolated struct CoupletContinuity: Sendable, Equatable {
 }
 
 /// What `find_couplets` orders couplets by: the volume time, the reliability (0 low, 1 moderate, 2 higher), ΔV/2
-/// (Vrot for rotation) and whether it is rotation.
+/// (Vrot for rotation), whether it is rotation, and the shear ΔV/separation (s⁻¹).
 nonisolated struct CoupletRankKey: Sendable, Equatable {
     var time: Date
     var reliability: Int
     var halfDeltaV: Double
     var rotational: Bool
+    var shear: Double = 0
+}
+
+/// A couplet that shares an extreme gate (within 2 gates) with an opposite-sense pair on the same sweep: likely one jet,
+/// not rotation. `capped`: its reliability is at most moderate.
+nonisolated struct CoupletJetNote: Sendable, Equatable {
+    var text: String
+    var capped: Bool
+}
+
+/// `find_couplets`' presets: settings for a kind of search, used where the call gives none.
+nonisolated enum CoupletPreset: String, Sendable {
+    /// Waterspouts and landspouts: the parent circulation hangs in weak echo under a rain-free base, small and low.
+    /// Every sweep up to 3° but the 125 m dual-PRF ones, whose unfolding errors are as large as the Vrot sought (Utö,
+    /// 18 Jul 2017: the 0.4° 125 m sweep also read 44 dBZ of ships and sea clutter at 09:30, before any storm); the
+    /// lowest single-PRF sweep stays in (FMI's 0.3° where it is scanned).
+    case waterspout
+
+    var radiusKm: Double { 10 }
+    var maximumElevation: Double { 3.0 }
+    var minimumVrot: Double { 3 }
+    var minimumDBZ: Double { CoupletPreset.waterspoutMinimumDBZ }
+    var maximumSeparationKm: Double { CoupletPreset.waterspoutSeparationKm }
+    static let waterspoutMinimumDBZ = 5.0
+    static let waterspoutSeparationKm = 2.5
+
+    var summary: String {
+        String(format: "radius %.0f km, sweeps up to %.1f° without the 125 m dual-PRF ones, Vrot ≥ %.0f m/s, min_dbz %.0f (the noise "
+               + "test still applies), max_separation %.1f km; for AzShear images use the fine LLSD kernel", radiusKm, maximumElevation,
+               minimumVrot, minimumDBZ, maximumSeparationKm)
+    }
+
+    func settings(radius: Double, maxElevation: Double, minimumVrot: Double, minimumDBZ: Double) -> JSONValue {
+        ["name": .string(rawValue), "radius_km": .rounded(radius / 1000, 1), "max_elevation_deg": .rounded(maxElevation, 2),
+         "sweeps": "all up to max_elevation_deg but the 125 m dual-PRF ones (velocity too noisy for these speeds)", "min_vrot_ms": .number(minimumVrot), "min_dbz": .number(minimumDBZ),
+         "max_separation_km": .rounded(maximumSeparationKm, 1),
+         "llsd_kernel": "fine (set_view_state velocity.shear_kernel, for AzShear images)"]
+    }
 }
 
 extension MCPToolbox {
@@ -243,6 +323,7 @@ extension MCPToolbox {
                     "lightning": Schema.boolean("Add lightning counts per cell (FMI open data; needs the network)", default: true),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "radius_km": Schema.number("Only cells within this distance of lat/lon", minimum: 1, maximum: 300, default: 50),
+                    "per_sweep": Schema.boolean("Max dBZ per elevation"),
                  ]) { a, _ in a }),
                  annotations: .reading) { box, args, ctx in
                 try await box.listCells(args, ctx)
@@ -264,40 +345,44 @@ extension MCPToolbox {
                     "freezing_level_km": Schema.number("Freezing level (km MSL), for POH", minimum: 0, maximum: 6),
                     "lightning": Schema.boolean("Add lightning per volume and the lightning-jump cue (FMI open data; needs the network)",
                                                 default: true),
+                    "per_sweep": Schema.boolean("Max dBZ per elevation"),
                  ]),
                  annotations: .reading) { box, args, ctx in
                 try await box.cellTrack(args, ctx)
             },
             tool("find_couplets", "Velocity couplets",
                  """
-                 Velocity couplets on the low sweeps (dealiased) near a point over a time range. Per couplet: Vrot \
-                 (cyclonic/anticyclonic only; convergent/divergent pairs are radial shear, no Vrot), ΔV, separation, \
-                 height, range, reflectivity, each extreme gate's dBZ, RHOHV, fold and confidence (noise gates make it \
-                 low), a high-Nyquist sweep cross-check, the sweep's dealiasing \
-                 grade, continuity (other volumes ±15 min within 6 km, and other sweeps, same sense) and reliability \
-                 flags. Couplets below min_dbz (default 20) are dropped. Grouped by time step (each time's best by \
-                 rank_by, plus its strongest rotation) so weak couplets are not hidden by stronger ones at other times; \
-                 top_overall ranks the window; group_by "none" lists the window's best. Also volumes with a \
-                 high-Nyquist low sweep. Candidates for a human to check, not detections. Not a warning product.
+                 Velocity couplets on the low sweeps near a point; any circle covering a couplet \
+                 returns it unchanged. Per couplet: Vrot (rotation only; convergent/divergent are radial shear), ΔV, \
+                 separation, shear, height, range, the extremes' dBZ and RHOHV, a high-Nyquist cross-check, the \
+                 dealiasing grade, continuity, reliability and flags. Per time step: the best by rank_by and the \
+                 strongest rotation; top_overall ranks the window; group_by "track": tracks with path, depth, motion and \
+                 reliability. Candidates for a human to check, not detections.
                  """,
                  input: Schema.object([
                     "radar": Schema.string("Radar id", maxLength: 40),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
-                    "radius_km": Schema.number("Search radius around lat/lon (or the radar)", minimum: 2, maximum: 150, default: 25),
+                    "radius_km": Schema.number("Radius around lat/lon (or the radar)", minimum: 2, maximum: 150, default: 25),
                     "start": Schema.time("First time (default: all loaded)."), "end": Schema.time("Last time."),
                     "max_elevation_deg": Schema.number("Sweeps up to this elevation", minimum: 0, maximum: 10, default: 2.5),
                     "sweep": Schema.integer("Only this sweep", minimum: 0, maximum: 60),
                     "min_vrot_ms": Schema.number("Smallest Vrot to report", minimum: 3, maximum: 50, default: 10),
-                    "min_dbz": Schema.number("Drop couplets whose reflectivity (median of the two extreme gates and the midpoint) is "
-                                             + "below this; -40 keeps clear-air couplets", minimum: -40, maximum: 50, default: 20),
-                    "min_reliability": Schema.string("List only couplets of at least this reliability", enum: ["low", "moderate", "higher"],
+                    "min_dbz": Schema.number("Least median dBZ at extremes and midpoint; -40: clear air too",
+                                             minimum: -40, maximum: 50, default: 20),
+                    "min_reliability": Schema.string("Least reliability listed", enum: ["low", "moderate", "higher"],
                                                      default: "low"),
-                    "sense": Schema.string("Only this sense (rotation: either rotating one; radial_shear: either other)",
+                    "sense": Schema.string("Only this sense (rotation, radial_shear: either of two)",
                                            enum: ["cyclonic", "anticyclonic", "rotation", "convergent", "divergent", "radial_shear"]),
-                    "rank_by": Schema.string("Order", enum: ["reliability", "vrot", "time"], default: "reliability"),
-                    "group_by": Schema.string("time: per time step; none: the window's best", enum: ["time", "none"], default: "time"),
+                    "rank_by": Schema.string("Order", enum: ["reliability", "vrot", "shear", "time"], default: "reliability"),
+                    "max_separation_km": Schema.number("Widest pair, km (default max(3, 4 beam widths, min(8, ΔV m/s / 2.5))); wider: broad shear",
+                                                       minimum: 0.5, maximum: 10),
+                    "broad_shear": Schema.boolean("Also list broad shear", default: false),
+                    "preset": Schema.string("waterspout: 10 km, to 3° but 125 m dual-PRF, Vrot 3, min_dbz 5, 2.5 km apart",
+                                            enum: ["waterspout"]),
+                    "group_by": Schema.string("time: per time step; none: the window's best; track: linked over sweeps and volumes",
+                                              enum: ["time", "none", "track"], default: "time"),
                     "per_time": Schema.integer("Couplets per time step", minimum: 1, maximum: 10, default: 1),
-                    "max_results": Schema.integer("Couplets to list (group_by none) or in top_overall", minimum: 1, maximum: 40, default: 10),
+                    "max_results": Schema.integer("Couplets (group_by none), in top_overall, or tracks", minimum: 1, maximum: 40, default: 10),
                  ]),
                  annotations: .reading) { box, args, ctx in
                 try await box.findCouplets(args, ctx)
@@ -396,6 +481,7 @@ extension MCPToolbox {
         let wanted = args.strings("quantities").map { Set(Self.resolveQuantities($0, in: volume, defaults: [])) }
         var rows: [JSONValue] = []
         var shearKernel: LLSDShear.Kernel?
+        let kernelPreset = model.shearKernel(loaded.key)
         for i in sweeps {
             let sweep = volume.sweeps[i]
             guard let lut = loaded.gpu.sweeps[safe: i]?.lut,
@@ -410,8 +496,10 @@ extension MCPToolbox {
                                    velocity: values.keys.contains { $0.hasPrefix("VRAD") || $0 == "SRV" })
             if !flags.isEmpty { row["flags"] = .array(flags.map { .string($0) }) }
             if values["ASHR"]?.doubleValue != nil || values["RSHR"]?.doubleValue != nil {
-                let k = LLSDShear.kernel(range: polar.range, rayWidth: SweepGeometry(sweep).typicalRayWidth, rangeStep: sweep.rangeStep)
+                let k = LLSDShear.kernel(range: polar.range, rayWidth: SweepGeometry(sweep).typicalRayWidth, rangeStep: sweep.rangeStep,
+                                         options: kernelPreset.options)
                 row["llsd_kernel_km"] = [.rounded(k.across / 1000, 1), .rounded(k.along / 1000, 1)]
+                row["llsd_kernel"] = .string(kernelPreset.rawValue)
                 shearKernel = shearKernel ?? k
             }
             rows.append(.object(row))
@@ -427,9 +515,10 @@ extension MCPToolbox {
         return .data("\(loaded.siteID) \(ISOTime.string(loaded.time)) at \(String(format: "%.4f, %.4f", p.latitude, p.longitude)): "
                      + String(format: "%.1f km from the radar, ", polar.range / 1000) + "lowest sweep reflectivity \(z); \(rows.count) sweep(s) read."
                      + (shearKernel.map {
-                         String(format: " ASHR/RSHR: LLSD plane fit over %d rays × %d gates (%.1f × %.1f km here, llsd_kernel_km) after a 3×3 median: "
+                         String(format: " ASHR/RSHR: LLSD plane fit over %d rays × %d gates (%.1f × %.1f km here, llsd_kernel_km; %@ kernel)%@: "
                                 + "a couplet of 1–2 gates reads as a fraction of its ΔV/separation (find_couplets).",
-                                $0.rays, $0.bins, $0.across / 1000, $0.along / 1000)
+                                $0.rays, $0.bins, $0.across / 1000, $0.along / 1000, kernelPreset.rawValue,
+                                kernelPreset == .fine ? ", no median: noisier" : " after a 3×3 median")
                      } ?? ""),
                      result)
     }
@@ -714,7 +803,22 @@ extension MCPToolbox {
                           + "the radar; convective updraughts lift it locally); pass freezing_level_km to override", h / 1000, heights.count))
     }
 
-    func cellJSON(_ cell: StormCell, run: MCPCellRun, frame: Int, index: Int) -> JSONValue {
+    /// What a cell's maximum left out (`PointTargetFilter`), when anything was.
+    static func leftOutJSON(_ cell: StormCell?) -> JSONValue? {
+        guard let cell, cell.maxLeftOutCount > 0 else { return nil }
+        let more = cell.maxLeftOutCount - cell.maxLeftOut.count
+        return .array(cell.maxLeftOut.map { .string($0) } + (more > 0 ? [.string("and \(more) more")] : []))
+    }
+
+    /// The maximum per elevation (`per_sweep`): the gate, its beam-centre height and value.
+    static func sweepMaximaJSON(_ cell: StormCell?) -> JSONValue {
+        .array((cell?.sweepMaxima ?? []).map { m in
+            ["elevation_deg": .rounded(m.elevation, 1), "gate_m": .rounded(m.gateLength, 0), "dbz": .rounded(m.value, 1),
+             "at": m.location.position.json, "height_km_msl": .rounded(m.location.height / 1000, 2)]
+        })
+    }
+
+    func cellJSON(_ cell: StormCell, run: MCPCellRun, frame: Int, index: Int, perSweep: Bool = false) -> JSONValue {
         let site = LatLon(run.site)
         let r = site.distanceAndAzimuth(to: cell.centroid.position)
         let trackID = run.tracking.trackIDs[safe: frame]?[safe: index]
@@ -747,6 +851,8 @@ extension MCPToolbox {
         ]
         if !open.isEmpty { o["echo_tops_open"] = .array(open) }
         if let e = cell.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
+        if let l = Self.leftOutJSON(cell) { o["max_dbz_left_out"] = l }
+        if perSweep { o["max_dbz_per_sweep"] = Self.sweepMaximaJSON(cell) }
         if let d = cell.dualPolarisation {
             o["dual_pol"] = ["max_zdr_db": .finite(d.maxZDR), "mean_zdr_db": .finite(d.meanZDR), "max_kdp_deg_km": .finite(d.maxKDP),
                              "min_rhohv": .finite(d.minRHOHV)]
@@ -808,7 +914,7 @@ extension MCPToolbox {
         }
         indices.sort { CellSegmentation.ranksBefore(run.frames[frame][$0], run.frames[frame][$1]) }
         let shown = indices.prefix(args.int("max_cells") ?? 8)
-        var cells = shown.map { cellJSON(run.frames[frame][$0], run: run, frame: frame, index: $0) }
+        var cells = shown.map { cellJSON(run.frames[frame][$0], run: run, frame: frame, index: $0, perSweep: args.bool("per_sweep") == true) }
         // New updrafts: echo aloft before the lowest beam anywhere in the cell in the half hour before.
         let ids = shown.compactMap { run.tracking.trackIDs[safe: frame]?[safe: $0] }
         let probes = shown.map { index in
@@ -850,6 +956,7 @@ extension MCPToolbox {
             "tracked_volumes": .int(run.keys.count), "tracks": .int(run.tracking.tracks.count),
             "cells": .array(cells),
             "heights": .string(Self.cellHeightReferences),
+            "max_dbz_rule": .string(PointTargetFilter.rule),
             "new_updraft_rule": .string(Self.newUpdraftRule),
             "hail_rule": .string(Self.hailRule),
             "hhi_rule": .string(Self.hhiRule),
@@ -858,7 +965,8 @@ extension MCPToolbox {
         ]
         let top = shown.first.map { run.frames[frame][$0] }
         return .data("\(run.frames[frame].count) cell(s) ≥ \(Int(threshold)) dBZ at \(ISOTime.string(target.time))"
-                     + (top.map { String(format: "; strongest %.0f dBZ at %.1f km, VIL %.0f kg/m²", $0.maxReflectivity, $0.maxLocation.height / 1000, $0.vil) } ?? "")
+                     + (top.map { String(format: "; strongest %.0f dBZ at %.1f km, VIL %.0f kg/m²", $0.maxReflectivity, $0.maxLocation.height / 1000, $0.vil)
+                                  + ($0.maxLeftOut.first.map { " (" + $0 + ")" } ?? "") } ?? "")
                      + ".", result)
     }
 
@@ -909,6 +1017,8 @@ extension MCPToolbox {
             if !p.mergedFrom.isEmpty { o["merged_from"] = .array(p.mergedFrom.map { .int($0) }) }
             if let d = p.dualPolarisation { o["max_zdr_db"] = .finite(d.maxZDR); o["max_kdp_deg_km"] = .finite(d.maxKDP) }
             if let e = run.frames[safe: p.frame]?[safe: p.cellIndex]?.openTop45 { o["open_top_45_extrapolated"] = Self.openTopJSON(e) }
+            if let l = Self.leftOutJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]) { o["max_dbz_left_out"] = l }
+            if args.bool("per_sweep") == true { o["max_dbz_per_sweep"] = Self.sweepMaximaJSON(run.frames[safe: p.frame]?[safe: p.cellIndex]) }
             return .object(o)
         }
         var trends = Self.trends(track)
@@ -941,6 +1051,7 @@ extension MCPToolbox {
             "points": .array(points), "trends": .array(trends.map { .string($0) }),
             "freezing_level": .string(freezingNote(run, key: track.points.last.flatMap { run.keys[safe: $0.frame] })),
             "heights": .string(Self.cellHeightReferences),
+            "max_dbz_rule": .string(PointTargetFilter.rule),
             "hail_rule": .string(Self.hailRule),
             "hhi_rule": .string(Self.hhiRule),
             "hhi_persistence": Self.hhiPersistence(track.points.map { p in
@@ -1136,13 +1247,16 @@ extension MCPToolbox {
         guard !list.isEmpty else { throw ToolFailure("The volumes of that range were unloaded meanwhile.") }
         let site = LatLon(list[0].volume.site)
         let centre = args.point() ?? site
-        let radius = (args.double("radius_km") ?? (args.point() == nil ? 120 : 25)) * 1000
-        let maxElevation = args.double("max_elevation_deg") ?? 2.5
-        let minimumVrot = args.double("min_vrot_ms") ?? 10
-        let minimumDBZ = args.double("min_dbz") ?? 20
+        // preset "waterspout": the settings of `CoupletPreset.waterspout` where the call gives none.
+        let preset = args.string("preset").flatMap(CoupletPreset.init(rawValue:))
+        let radius = (args.double("radius_km") ?? (args.point() == nil ? 120 : preset?.radiusKm ?? 25)) * 1000
+        let maxElevation = args.double("max_elevation_deg") ?? preset?.maximumElevation ?? 2.5
+        let minimumVrot = args.double("min_vrot_ms") ?? preset?.minimumVrot ?? 10
+        let minimumDBZ = args.double("min_dbz") ?? preset?.minimumDBZ ?? 20
+        let maximumSeparation = (args.double("max_separation_km") ?? preset?.maximumSeparationKm).map { $0 * 1000 }
+        let includeBroad = args.bool("broad_shear") ?? false
         let reliabilityOrder = ["low": 0, "moderate": 1, "higher": 2]
         let minimumReliability = reliabilityOrder[args.string("min_reliability") ?? "low"] ?? 0
-        let centres = Self.coupletCentres(site: site, centre: centre, radius: radius)
         var jobs: [(key: String, time: Date, volume: RadarVolume, sweeps: [Int])] = []
         var neighbourJobs: [(key: String, time: Date, volume: RadarVolume, sweeps: [Int])] = []
         for (k, v) in (list + neighbours).enumerated() {
@@ -1153,53 +1267,106 @@ extension MCPToolbox {
             } else {
                 sweeps = Self.ppiSweeps(v.volume).filter { i in
                     let sw = v.volume.sweeps[i]
-                    return sw.elevation <= maxElevation + 0.05 && (sw.moments[.vradh] != nil || sw.moments[.dealiasedVelocity] != nil)
+                    return sw.elevation <= maxElevation + 0.05 && !(preset != nil && Self.isDualPRF(sw) && sw.rangeStep <= 130)
+                        && (sw.moments[.vradh] != nil || sw.moments[.dealiasedVelocity] != nil)
                 }
             }
             guard !sweeps.isEmpty else { continue }
             if k < list.count { jobs.append((v.key, v.time, v.volume, sweeps)) } else { neighbourJobs.append((v.key, v.time, v.volume, sweeps)) }
         }
         guard !jobs.isEmpty else { throw ToolFailure("No sweep at or below \(maxElevation)° carries velocity.") }
-        let work = jobs.reduce(0) { $0 + $1.sweeps.count } * centres.count
-        guard work <= 400_000 else {
-            throw ToolFailure("That search is too large (\(work) windows); give lat/lon with a smaller radius_km, or a shorter time range.")
+        // The search reads its circle and up to 20 km around it (`CoupletSearch`) on every sweep.
+        let area = Double(jobs.reduce(0) { $0 + $1.sweeps.count }) * .pi * pow(radius / 1000 + 20, 2)
+        guard area <= 8_000_000 else {
+            throw ToolFailure(String(format: "That search is too large (%.1f million km² of sweeps); give lat/lon with a smaller radius_km, "
+                                     + "or a shorter time range.", area / 1e6))
         }
         var found: [MCPCouplet] = []
+        var broadFound: [MCPCouplet] = []
+        // Couplets of the window's volumes within 6 km outside the circle (the continuity distance): what continuity and
+        // shared gates see near its edge, so a couplet's reliability does not depend on the circle either. Tracks read
+        // 12 km around it (`CoupletTracker.contextMargin`): the couplets a track may take, and what decides theirs.
+        let tracking = args.string("group_by") == "track"
+        let margin = tracking ? CoupletTracker.contextMargin : 6000
+        var windowAround: [MCPCouplet] = []
+        var broadAround: [MCPCouplet] = []
+        var motions: [String: (vector: WindVector, title: String)] = [:]
         var droppedWeak = 0
         for (n, job) in jobs.enumerated() {
             try context.checkCancellation()
             await context.progress(Double(n), of: Double(jobs.count), "Searching couplets at \(ISOTime.string(job.time)) (\(n + 1) of \(jobs.count))")
             let (key, time, volume, sweeps) = job
-            let pts = centres
-            let motion = model.analysis.analysis(key)?.motion
+            let analysis = model.analysis.analysis(key)
+            let motion = analysis?.motion
+            if let motion { motions[key] = (motion, analysis?.motionTitle ?? "") }
             // Clear air and noise: dropped, not flagged (a sweep without reflectivity keeps its couplets, flagged).
             let scan = try await Self.offMain { flag in
-                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centres: pts, minimumVrot: minimumVrot,
-                                  minimumDBZ: minimumDBZ, motion: motion, cancelled: flag)
+                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centre: centre, radius: radius, minimumVrot: minimumVrot,
+                                  minimumDBZ: minimumDBZ, maximumSeparation: maximumSeparation, broad: includeBroad, margin: margin,
+                                  motion: motion, cancelled: flag)
             }
             droppedWeak += scan.weak
             found += scan.couplets
+            broadFound += scan.broad
+            windowAround += scan.around
+            broadAround += scan.broadAround
         }
-        // The neighbours, only at centres within reach of a couplet found: 4 km search + 6 km continuity + 3 km (a hit
-        // merged into a stronger one within 3 km), so they count what a search over the whole span would.
+        // The neighbours, over the circle and 6 km around it (the continuity distance): the couplets a search over the
+        // whole span would see near the ones found.
         var around: [MCPCouplet] = []
-        let near = found.isEmpty ? [] : centres.filter { p in found.contains { $0.midpoint.distanceAndAzimuth(to: p).distance <= 13_000 } }
-        for (n, job) in neighbourJobs.enumerated() where !near.isEmpty {
+        for (n, job) in neighbourJobs.enumerated() where !found.isEmpty {
             try context.checkCancellation()
             await context.progress(Double(jobs.count), of: Double(jobs.count),
                                    "Continuity: volume \(ISOTime.string(job.time)) outside the window (\(n + 1) of \(neighbourJobs.count))")
             let (key, time, volume, sweeps) = job
             let motion = model.analysis.analysis(key)?.motion
             around += try await Self.offMain { flag in
-                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centres: near, minimumVrot: minimumVrot,
-                                  minimumDBZ: minimumDBZ, motion: motion, cancelled: flag)
+                Self.scanCouplets(key: key, time: time, volume: volume, sweeps: sweeps, centre: centre, radius: radius + margin,
+                                  minimumVrot: minimumVrot, minimumDBZ: minimumDBZ, maximumSeparation: maximumSeparation,
+                                  motion: motion, cancelled: flag)
             }.couplets
         }
         let loadedTimes = (jobs + neighbourJobs).map { (key: $0.key, time: $0.time) }
-        let evaluated = found.map { c in
-            var continuity = Self.continuity(c, among: found + around, minimumDBZ: minimumDBZ)
+        // Continuity of the found couplets, and for tracks of the margin's too (a track may take them).
+        let assessed = found + (tracking ? windowAround : [])
+        let continuities = assessed.map { c in
+            var continuity = Self.continuity(c, among: found + windowAround + around, minimumDBZ: minimumDBZ)
             continuity.otherVolumesLoaded = loadedTimes.count { $0.key != c.key && abs($0.time.timeIntervalSince(c.time)) <= 900 }
-            return (couplet: c, assessment: assessCouplet(c, continuity: continuity, minimumDBZ: minimumDBZ))
+            return continuity
+        }
+        // Only a couplet's own continuity decides its note; the others are the opposite-sense partners.
+        let allJets = Self.jetNotes(found + windowAround, continuities: continuities
+                                    + Array(repeating: CoupletContinuity(), count: found.count + windowAround.count - continuities.count),
+                                    pool: found + windowAround + around, minimumDBZ: minimumDBZ)
+        let jets = Array(allJets.prefix(found.count))
+        let evaluated = found.indices.map { k in
+            (couplet: found[k], assessment: assessCouplet(found[k], continuity: continuities[k], minimumDBZ: minimumDBZ, jet: jets[k]))
+        }
+        if tracking {
+            // The members: the couplets of the sense asked (rotation by default) in the circle and the margin, and broad
+            // pairs when asked.
+            let trackSense = args.string("sense") ?? "rotation"
+            var members: [CoupletTracker.Member] = []
+            for (k, c) in assessed.enumerated() where Self.senseMatches(c.measurement, trackSense) {
+                let assessment = k < found.count ? evaluated[k].assessment
+                    : assessCouplet(c, continuity: continuities[k], minimumDBZ: minimumDBZ, jet: allJets[k])
+                members.append(CoupletTracker.Member(couplet: c, inside: k < found.count,
+                                                     reliability: reliabilityOrder[assessment.reliability] ?? 0,
+                                                     jet: allJets[k]?.capped == true, edge: Self.echoEdgeCap(c) != nil))
+            }
+            if includeBroad {
+                for (k, c) in (broadFound + broadAround).enumerated() where Self.senseMatches(c.measurement, trackSense) {
+                    let assessment = assessCouplet(c, continuity: CoupletContinuity(), minimumDBZ: minimumDBZ, jet: nil)
+                    members.append(CoupletTracker.Member(couplet: c, inside: k < broadFound.count,
+                                                         reliability: reliabilityOrder[assessment.reliability] ?? 0,
+                                                         edge: Self.echoEdgeCap(c) != nil))
+                }
+            }
+            let window = jobs.sorted { $0.time < $1.time }
+            return coupletTracks(members, keys: window.map(\.key), times: window.map(\.time), radar: radar, site: site, centre: centre,
+                                 radius: radius, motions: motions, sense: trackSense, found: found.count, droppedWeak: droppedWeak,
+                                 settings: (minimumVrot, minimumDBZ, minimumReliability, args.string("rank_by") ?? "reliability",
+                                            args.int("max_results") ?? 10), preset: preset.map { ($0, maxElevation) })
         }
         let isRotation = { (c: MCPCouplet) in Self.isRotational(c.measurement) }
         let trusted = { (e: (couplet: MCPCouplet, assessment: CoupletAssessment)) in e.assessment.reliability != "low" }
@@ -1214,7 +1381,8 @@ extension MCPToolbox {
         }
         let keys = eligibleIndices.map { k in
             CoupletRankKey(time: evaluated[k].couplet.time, reliability: reliabilityOrder[evaluated[k].assessment.reliability] ?? 0,
-                           halfDeltaV: evaluated[k].couplet.measurement.rotationalVelocity, rotational: isRotation(evaluated[k].couplet))
+                           halfDeltaV: evaluated[k].couplet.measurement.rotationalVelocity, rotational: isRotation(evaluated[k].couplet),
+                           shear: evaluated[k].couplet.shear)
         }
         let ranking = Self.rankCouplets(keys, by: rankBy)
         var notes: [String] = []
@@ -1256,7 +1424,8 @@ extension MCPToolbox {
         func brief(_ e: (couplet: MCPCouplet, assessment: CoupletAssessment)) -> JSONValue {
             let m = e.couplet.measurement
             return ["time": Self.iso(e.couplet.time), "vrot_ms": Self.isRotational(m) ? .rounded(m.rotationalVelocity, 1) : .null,
-                    "half_delta_v_ms": .rounded(m.rotationalVelocity, 1),
+                    "half_delta_v_ms": .rounded(m.rotationalVelocity, 1), "separation_km": .rounded(m.separation / 1000, 2),
+                    "shear_per_s": .rounded(e.couplet.shear, 4),
                     "sweep": .int(m.sweepIndex), "elevation_deg": .rounded(m.elevation, 1),
                     "gate_length_m": .rounded(e.assessment.gateLength, 0), "sense": .string(m.sense.rawValue), "at": e.couplet.midpoint.json,
                     "height_km_msl": .rounded(m.beamHeight / 1000, 2), "reliability": .string(e.assessment.reliability)]
@@ -1282,31 +1451,42 @@ extension MCPToolbox {
         let highNIVolumes = jobs.filter { !Self.highNyquistLowSweeps($0.volume).isEmpty }
         let rankText = ["reliability": "reliability (higher, moderate, low), then Vrot (ΔV/2 for shear)",
                         "vrot": "Vrot (ΔV/2 for shear) whatever the reliability",
+                        "shear": "shear (ΔV/separation) whatever the reliability",
                         "time": "time, then reliability and Vrot"][rankBy] ?? rankBy
         let grouping = groupByTime
             ? "Grouped by time: each time step's best per_time couplet(s) in that order, plus its strongest rotation (listed_as says "
                 + "which), in time order; top_overall is the window's ranking. "
             : "The max_results best of the window; peak_per_time gives each time step's strongest. "
-        let method: String = "Extreme outbound and inbound gates (each supported by ≥ 2 similar neighbours) within 4 km of centres on a "
-            + "3 km grid, on the dealiased velocity where available; Vrot = (Vout − Vin)/2. Dropped when "
-            + "the reflectivity at the couplet (median of the two extreme gates and the midpoint; no echo counts as none) is below "
-            + "min_dbz; then pairs of one sense sharing a gate or within 3 km are merged. Ranked by " + rankText + ". " + grouping
+        let separationText = maximumSeparation.map { String(format: "at most %.1f km apart", $0 / 1000) }
+            ?? "at most max(3 km, 4 beam widths) apart, or up to 8 km with shear ≥ 0.0025 s⁻¹ (mesocyclone scale)"
+        let method: String = "Every gate that is a local velocity maximum (minimum) among the gates that may be extremes (a value, ≥ 2 "
+            + "similar neighbours, not noise) is paired with the local minimum (maximum) giving the largest ΔV in each sense, "
+            + separationText + "; on the dealiased velocity where available; Vrot = (Vout − Vin)/2. A pair is dropped when a "
+            + "stronger one of its sense shares a gate with it or lies within 3 km, and when the reflectivity at it (median of the two "
+            + "extreme gates and the midpoint; no echo counts as none) is below min_dbz. The pairs whose midpoints lie in the circle "
+            + "are listed: the same pairs for any circle that covers them. Wider or weaker pairs are broad shear, not vortex "
+            + "candidates (broad_shear lists them). shear_per_s = ΔV/separation. Ranked by " + rankText + ". " + grouping
             + "Continuity: other loaded volumes within ±15 min (also outside start/end) with a couplet of the same sense within 6 km "
             + "(echo present, since weaker ones are dropped), and other sweeps of the same volume, counted separately; moderate or higher needs a supporting one (at "
             + "least half the ΔV/2, extremes not one dual-PRF unfolding step off the median around them, no noise extreme, not on a 125 m dual-PRF sweep). "
-            + "Each extreme gate's own dbz, rhohv (or sqi), fold and confidence are given: a gate with no echo or below 5 dBZ, or with "
-            + "RHOHV < 0.8 below 35 dBZ (without RHOHV: SQI < 0.5), is noise, which makes the couplet low (it is kept, since the other "
-            + "extreme may be real); where DBZH was removed, TH is read. high_nyquist_check (sweeps with NI < 20 m/s): the same "
+            + "Each extreme gate's own dbz, rhohv (or sqi), fold and confidence are given. A gate with no echo or below 5 dBZ, or with "
+            + "RHOHV < 0.8 below 35 dBZ (without RHOHV: SQI < 0.5), is noise and never an extreme; a stronger noise gate within 2 km "
+            + "of an extreme is named (flag \"noise gate of … left out\", noise_left_out at the gate) and caps the reliability at "
+            + "moderate unless both extremes are ≥ 35 dBZ; where DBZH was removed, TH is read. Opposite-sense pairs within 6 km sharing an "
+            + "extreme gate (within 2 gates) are likely one jet: both are capped at moderate unless one is clearly stronger (higher "
+            + "Vrot, corroborated, and 1.5 times the Vrot or twice the support of the other sense). high_nyquist_check (sweeps with NI < 20 m/s): the same "
             + "volume's nearest higher-NI sweep within 1° at the extreme gates (median over each gate's range extent, moved with the "
-            + "storm motion over dt_s: moved_km), its elevation and start-time difference dt_s, and a verdict: disagrees (more than the "
+            + "storm motion (storm_motion) over dt_s: moved_km), its elevation and start-time difference dt_s, and a verdict: disagrees (more than the "
             + "couplet sweep's NI apart at either extreme: another fold fits better) lowers the reliability one step; smaller differences "
-            + "agree; no echo at an extreme on that sweep, or gates moved more than 5 km, is not comparable. sense: cyclonic/anticyclonic = rotation; "
+            + "agree; gates moved more than 5 km, no echo at an extreme on that sweep with the other agreeing, or a reference gate more "
+            + "than that NI from the median of its 8 neighbours (an outlier on its own sweep), is not comparable. sense: cyclonic/anticyclonic = rotation; "
             + "convergent/divergent = radial shear (not rotation)."
         var result: [String: JSONValue] = [
             "radar": .string(radar), "centre": centre.json, "radius_km": .rounded(radius / 1000, 0),
             "volumes_searched": .int(jobs.count), "continuity_volumes_outside_window": .int(neighbourJobs.count), "min_vrot_ms": .number(minimumVrot), "min_dbz": .number(minimumDBZ),
             "min_reliability": .string(args.string("min_reliability") ?? "low"), "sense": sense.map { .string($0) } ?? .null,
             "rank_by": .string(rankBy), "group_by": .string(groupByTime ? "time" : "none"),
+            "max_separation_km": maximumSeparation.map { .rounded($0 / 1000, 2) } ?? "auto",
             "candidates": .int(found.count), "after_filters": .int(eligibleIndices.count), "dropped_below_min_dbz": .int(droppedWeak),
             "by_reliability": ["higher": .int(evaluated.count { $0.assessment.reliability == "higher" }),
                                "moderate": .int(evaluated.count { $0.assessment.reliability == "moderate" }),
@@ -1322,6 +1502,17 @@ extension MCPToolbox {
             ].map { .string($0) }),
             "notes": .array(notes.map { .string($0) }),
         ]
+        if let preset { result["preset"] = preset.settings(radius: radius, maxElevation: maxElevation, minimumVrot: minimumVrot, minimumDBZ: minimumDBZ) }
+        let motionUsed = Self.motionsUsed(jobs.map { motions[$0.key] })
+        result["storm_motion"] = motionUsed.json
+        if includeBroad {
+            let wide = broadFound.filter { Self.senseMatches($0.measurement, sense) }.sorted { $0.measurement.deltaV > $1.measurement.deltaV }
+            result["broad_shear_pairs"] = .array(wide.prefix(maxResults).map { c in
+                guard case .object(var o) = assessCouplet(c, continuity: CoupletContinuity(), minimumDBZ: minimumDBZ, jet: nil).json else { return .null }
+                o["vrot_ms"] = .null
+                return .object(o)
+            })
+        }
         if groupByTime {
             result["per_time"] = .array(perTimeJSON)
             result["per_time_listed"] = .int(args.int("per_time") ?? 1)
@@ -1332,8 +1523,10 @@ extension MCPToolbox {
         func line(_ label: String, _ e: (couplet: MCPCouplet, assessment: CoupletAssessment)?) -> String {
             guard let e else { return "" }
             let m = e.couplet.measurement
-            let what = Self.isRotational(m) ? String(format: "Vrot %.1f m/s (ΔV %.1f, %@)", m.rotationalVelocity, m.deltaV, m.sense.rawValue)
-                : String(format: "%@ radial shear, ΔV %.1f m/s (not rotation)", m.sense.rawValue, m.deltaV)
+            let what = Self.isRotational(m)
+                ? String(format: "Vrot %.1f m/s (ΔV %.1f over %.2f km, shear %.4f s⁻¹, %@)", m.rotationalVelocity, m.deltaV,
+                         m.separation / 1000, e.couplet.shear, m.sense.rawValue)
+                : String(format: "%@ radial shear, ΔV %.1f m/s over %.2f km (not rotation)", m.sense.rawValue, m.deltaV, m.separation / 1000)
             return String(format: " %@: %@ at %@ on %.1f° %.0f m gates, %.1f km height, reliability %@.", label, what,
                           ISOTime.string(e.couplet.time), m.elevation, e.assessment.gateLength, m.beamHeight / 1000, e.assessment.reliability)
         }
@@ -1353,140 +1546,103 @@ extension MCPToolbox {
         }
         if droppedWeak > 0 { summary += " \(droppedWeak) weaker-echo candidate(s) dropped (min_dbz)." }
         let noisy = found.count { !$0.noiseGates(minimumDBZ: minimumDBZ).isEmpty }
+        let leftOut = found.count { !$0.noiseLeftOut.isEmpty }
         let contradicted = found.count { $0.highNyquist?.disagrees == true }
         if noisy > 0 { summary += " \(noisy) with a noise extreme gate (low)." }
+        if leftOut > 0 { summary += " \(leftOut) with a stronger noise gate left out (named in the flags)." }
         if contradicted > 0 { summary += " \(contradicted) contradicted by the high-Nyquist sweep." }
+        let jetCount = jets.count { $0 != nil }
+        if jetCount > 0 { summary += " \(jetCount) share an extreme gate with an opposite-sense pair (likely one jet)." }
+        if includeBroad { summary += " \(broadFound.count) broad-shear pair(s) beyond the separation limit (broad_shear_pairs)." }
+        if let preset { summary += " Preset \(preset.rawValue): " + preset.summary + "." }
         if !highNIVolumes.isEmpty {
             summary += " High-Nyquist low sweep in " + highNIVolumes.map { ISOTime.string($0.time) }.joined(separator: ", ") + "."
         }
+        if !found.isEmpty { summary += " " + motionUsed.text }
         if !notes.isEmpty { summary += " " + notes.joined(separator: " ") }
         return .data(summary + " Read the flags before relying on any.", .object(result))
     }
 
-    /// `cancelled`: checked at every centre; once set the scan stops (and returns what it found so far).
+    /// The storm motions a couplet search used, one per volume searched (nil: none): the high-Nyquist cross-check moves
+    /// the reference gates with it (moved_km), so a reader always sees which motion shaped the result, and whether it was
+    /// set by hand. JSON: each distinct motion with its source and volume count (at most 4, the rest counted); the text
+    /// names the motion when there is one.
+    nonisolated static func motionsUsed(_ motions: [(vector: WindVector, title: String)?]) -> (json: JSONValue, text: String) {
+        var order: [String] = []
+        var groups: [String: (vector: WindVector, count: Int)] = [:]
+        for m in motions.compactMap({ $0 }) {
+            if groups[m.title] == nil { order.append(m.title) }
+            groups[m.title, default: (m.vector, 0)].count += 1
+        }
+        let without = motions.count { $0 == nil }
+        let entries: [JSONValue] = order.prefix(4).map { title in
+            let g = groups[title]!
+            return ["from_deg": .rounded(g.vector.directionFrom, 0), "speed_ms": .rounded(g.vector.speed, 1), "source": .string(title),
+                    "volumes": .int(g.count)]
+        }
+        var json: [String: JSONValue] = ["used_for": "moving the high-Nyquist reference gates over dt_s (moved_km)",
+                                         "motions": .array(entries), "volumes_without": .int(without)]
+        if order.count > 4 { json["other_motions"] = .int(order.count - 4) }
+        let text: String
+        switch order.count {
+        case 0: text = "No storm motion, so the high-Nyquist reference gates were not moved (moved_km 0)."
+        case 1: text = "Storm motion for the high-Nyquist cross-check (moved_km): " + order[0]
+            + (without > 0 ? " (\(without) volume(s) without one)." : ".")
+        default: text = "Storm motion for the high-Nyquist cross-check (moved_km): each volume's own, \(order.count) different (storm_motion)"
+            + (without > 0 ? "; \(without) volume(s) without one." : ".")
+        }
+        return (.object(json), text)
+    }
+
+    /// The couplets of `sweeps` whose midpoints lie within `radius` (m) of `centre` (`CoupletSearch`: the same couplets
+    /// whatever the circle that covers them), with echo of at least `minimumDBZ`, each checked against its surroundings,
+    /// its gates' echo and the high-Nyquist sweep. `maximumSeparation`: the separation limit (m; nil: automatic);
+    /// `broad`: also the pairs beyond it. `cancelled`: once set the scan stops (and returns what it found so far).
     /// `motion`: the storm motion, which moves the extremes to where the high-Nyquist sweep saw them (`highNyquistCheck`).
-    nonisolated static func scanCouplets(key: String, time: Date, volume: RadarVolume, sweeps: [Int], centres: [LatLon],
-                                         minimumVrot: Double, minimumDBZ: Double = -.infinity, motion: WindVector? = nil,
+    nonisolated static func scanCouplets(key: String, time: Date, volume: RadarVolume, sweeps: [Int], centre: LatLon, radius: Double,
+                                         minimumVrot: Double, minimumDBZ: Double = -.infinity, maximumSeparation: Double? = nil,
+                                         broad: Bool = false, margin: Double = 0, motion: WindVector? = nil,
                                          cancelled: CancellationFlag? = nil) -> CoupletScan {
         let results = Mutex(CoupletScan())
-        let site = LatLon(volume.site)
         DispatchQueue.concurrentPerform(iterations: sweeps.count) { k in
             let s = sweeps[k]
             let sweep = volume.sweeps[s]
-            let geometry = SweepGeometry(sweep)
-            let dbz = sweep.moments[.dbzh] ?? sweep.moments[Quantity("TH")]
-            /// Reflectivity at a gate: a value, −∞ for no echo / no data.
-            func z(ray: Int?, bin: Int?) -> Double {
-                guard let dbz, let ray, let bin, ray < dbz.plane.rays, bin < dbz.plane.bins else { return -.infinity }
-                return dbz.encoding.value(dbz.plane[ray, bin]) ?? -.infinity
+            var options = CoupletSearch.Options()
+            options.minimumDeltaV = 2 * minimumVrot
+            options.maximumSeparation = maximumSeparation
+            options.includeBroad = broad
+            options.noiseMinimumDBZ = minimumDBZ
+            options.minimumDBZ = minimumDBZ
+            options.margin = margin
+            let echo = CoupletCaliper.GateEchoReader(volume: volume, sweepIndex: s, sameElevation: SweepMatching.sameElevationTolerance)
+            let found = CoupletSearch.find(volume: volume, sweepIndex: s, centre: centre, radius: radius, options: options, echo: echo) {
+                cancelled?.isSet == true
             }
-            var hits: [MCPCouplet] = []
-            // A short-range sweep (TDWR Doppler cuts end near 89 km) cannot reach centres beyond its last gate plus
-            // the search window: skip them rather than ask the caliper.
-            let reach = BeamGeometry.standard.groundDistance(range: sweep.maxRange, elevation: sweep.elevation)
-                + CoupletCaliper.Options().searchRadius
-            for c in centres where site.distanceAndAzimuth(to: c).distance <= reach {
-                if cancelled?.isSet == true { break }
-                guard let m = CoupletCaliper.find(volume: volume, sweepIndex: s, centre: c), m.rotationalVelocity >= minimumVrot else { continue }
-                let mid = LatLon(latitude: (m.outbound.position.latitude + m.inbound.position.latitude) / 2,
-                                 longitude: (m.outbound.position.longitude + m.inbound.position.longitude) / 2)
-                var reflectivity: Double?
-                if dbz != nil {
-                    let polar = site.distanceAndAzimuth(to: mid)
-                    let slant = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: sweep.elevation)
-                    let values = [z(ray: m.outbound.ray, bin: m.outbound.bin), z(ray: m.inbound.ray, bin: m.inbound.bin),
-                                  z(ray: geometry.ray(azimuth: polar.azimuth), bin: slant.flatMap { geometry.bin(slantRange: $0) })].sorted()
-                    reflectivity = values[1]
-                }
-                hits.append(MCPCouplet(key: key, time: time, measurement: m, midpoint: mid, reflectivity: reflectivity))
-            }
-            hits.sort { $0.measurement.rotationalVelocity > $1.measurement.rotationalVelocity }
-            /// The strongest of each group of hits of one sense that share an extreme gate or lie within 3 km: a pair of
-            /// another sense (a radial-shear pair sharing the tornado's inbound gate) is a different signature, kept apart.
-            func distinct(_ list: [MCPCouplet]) -> [MCPCouplet] {
-                var kept: [MCPCouplet] = []
-                for h in list where !kept.contains(where: { $0.measurement.sense == h.measurement.sense && (
-                    ($0.measurement.outbound.ray == h.measurement.outbound.ray && $0.measurement.outbound.bin == h.measurement.outbound.bin)
-                        || ($0.measurement.inbound.ray == h.measurement.inbound.ray && $0.measurement.inbound.bin == h.measurement.inbound.bin)
-                        || $0.midpoint.distanceAndAzimuth(to: h.midpoint).distance < 3000) }) {
-                    kept.append(h)
-                }
-                return kept
-            }
-            // Weak echo is set aside before the merging, so that a pair dropped for it cannot take a valid one with it.
-            let strong = { (h: MCPCouplet) in h.reflectivity.map { $0 >= minimumDBZ } ?? true }
-            let weak = distinct(hits.filter { !strong($0) }).count
             let noisy = Self.isDualPRF(sweep) && sweep.rangeStep <= 130
-            var kept: [MCPCouplet] = []
-            for var h in distinct(hits.filter(strong)) {
+            var kept: [MCPCouplet] = [], wide: [MCPCouplet] = [], near: [MCPCouplet] = [], wideNear: [MCPCouplet] = []
+            for pair in found.pairs where pair.measurement.rotationalVelocity >= minimumVrot {
+                var h = MCPCouplet(key: key, time: time, measurement: pair.measurement, midpoint: pair.midpoint, reflectivity: pair.reflectivity)
+                h.limit = pair.limit
+                h.broadShear = pair.broad
                 h.noisySweep = noisy
                 let q = h.measurement.velocityQuantity
                 h.outboundCheck = CoupletCaliper.peakCheck(volume: volume, sweepIndex: s, gate: h.measurement.outbound, quantity: q)
                 h.inboundCheck = CoupletCaliper.peakCheck(volume: volume, sweepIndex: s, gate: h.measurement.inbound, quantity: q)
-                h.outboundEcho = Self.gateEcho(volume: volume, sweepIndex: s, gate: h.measurement.outbound)
-                h.inboundEcho = Self.gateEcho(volume: volume, sweepIndex: s, gate: h.measurement.inbound)
+                h.outboundEcho = echo.echo(at: h.measurement.outbound)
+                h.inboundEcho = echo.echo(at: h.measurement.inbound)
                 h.highNyquist = Self.highNyquistCheck(volume: volume, sweepIndex: s, measurement: h.measurement, motion: motion)
-                kept.append(h)
+                if pair.broad { if pair.inside { wide.append(h) } else { wideNear.append(h) } } else if pair.inside { kept.append(h) } else { near.append(h) }
             }
-            results.withLock { $0.couplets += kept; $0.weak += weak }
+            results.withLock { $0.couplets += kept; $0.broad += wide; $0.around += near; $0.broadAround += wideNear; $0.weak += found.weak }
         }
         return results.withLock { $0 }
-    }
-
-    /// find_couplets' search centres: a 3 km grid within `radius` (m) of `centre`, 5–250 km from the radar.
-    nonisolated static func coupletCentres(site: LatLon, centre: LatLon, radius: Double) -> [LatLon] {
-        let c = site.distanceAndAzimuth(to: centre)
-        let cx = c.distance * sin(c.azimuth * .pi / 180), cy = c.distance * cos(c.azimuth * .pi / 180)
-        let spacing = 3000.0
-        let n = Int(radius / spacing)
-        var centres: [LatLon] = []
-        for i in -n...n {
-            for j in -n...n {
-                let dx = Double(i) * spacing, dy = Double(j) * spacing
-                guard hypot(dx, dy) <= radius else { continue }
-                let x = cx + dx, y = cy + dy
-                guard hypot(x, y) >= 5000, hypot(x, y) <= 250_000 else { continue }
-                centres.append(site.point(x: x, y: y))
-            }
-        }
-        return centres
     }
 
     /// An extreme gate's own reflectivity, RHOHV and SQI: on its sweep, else on a sweep at the same elevation that
     /// carries the quantity (NEXRAD's split cuts: dual-pol on the surveillance cut), at the gate's position. Where DBZH
     /// has no data at the gate (FMI removes echo it judges non-meteorological), TH, the unfiltered reflectivity, is read.
     nonisolated static func gateEcho(volume: RadarVolume, sweepIndex s: Int, gate: CoupletCaliper.GatePick) -> CoupletGateEcho {
-        let sweep = volume.sweeps[s]
-        let polar = LatLon(volume.site).distanceAndAzimuth(to: gate.position)
-        let others = volume.sweeps.indices.filter { $0 != s && abs(volume.sweeps[$0].elevation - sweep.elevation) <= SweepMatching.sameElevationTolerance }
-            .sorted { i, j in
-                func dt(_ k: Int) -> Double { abs((volume.sweeps[k].startTime ?? volume.nominalTime).timeIntervalSince(sweep.startTime ?? volume.nominalTime)) }
-                return dt(i) < dt(j)
-            }
-        /// The value of the first of `quantities` with data at the gate (`noEcho` for an undetect gate), on the first
-        /// sweep that carries any of them; nil for no data or quantities not measured.
-        func read(_ quantities: [Quantity], noEcho: Double?) -> Double? {
-            for i in [s] + others {
-                let other = volume.sweeps[i]
-                let moments = quantities.compactMap { other.moments[$0] }
-                guard !moments.isEmpty else { continue }
-                var ray: Int? = gate.ray, bin: Int? = gate.bin
-                if i != s {
-                    let geometry = SweepGeometry(other)
-                    ray = geometry.ray(azimuth: polar.azimuth)
-                    bin = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: other.elevation).flatMap { geometry.bin(slantRange: $0) }
-                }
-                guard let ray, let bin else { return nil }
-                for moment in moments where ray < moment.plane.rays && bin < moment.plane.bins {
-                    let code = moment.plane[ray, bin]
-                    if let value = moment.encoding.value(code) { return value }
-                    if code == MomentEncoding.undetectCode { return noEcho }
-                }
-                return nil
-            }
-            return nil
-        }
-        return CoupletGateEcho(dbz: read([.dbzh, .th], noEcho: -.infinity), rhohv: read([.rhohv], noEcho: nil), sqi: read([.sqih], noEcho: nil))
+        CoupletCaliper.GateEchoReader(volume: volume, sweepIndex: s, sameElevation: SweepMatching.sameElevationTolerance).echo(at: gate)
     }
 
     /// The cross-check of a couplet on a sweep with NI < 20 m/s against the same volume's nearest-elevation sweep (within
@@ -1511,25 +1667,42 @@ extension MCPToolbox {
         let dt = other.startTime.flatMap { a in sweep.startTime.map { a.timeIntervalSince($0) } }
         let moved = motion.map { hypot($0.u, $0.v) * (dt ?? 0) } ?? 0
         let heading = motion.map { atan2($0.u, $0.v) * 180 / .pi } ?? 0
-        func value(_ gate: CoupletCaliper.GatePick) -> Double? {
+        func median(_ values: [Double]) -> Double? {
+            guard !values.isEmpty else { return nil }
+            let v = values.sorted()
+            return v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2
+        }
+        /// The reference value at the gate, the median of the 8 neighbours of its central gate, and whether it is a lone gate.
+        func value(_ gate: CoupletCaliper.GatePick) -> (Double?, Double?, Bool) {
             let at = moved != 0 ? gate.position.destination(azimuth: moved > 0 ? heading : heading + 180, distance: abs(moved)) : gate.position
             let polar = site.distanceAndAzimuth(to: at)
             guard let ray = geometry.ray(azimuth: polar.azimuth), ray < moment.plane.rays,
-                  let slant = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: other.elevation) else { return nil }
+                  let slant = BeamGeometry.standard.slantRange(groundDistance: polar.distance, elevation: other.elevation) else { return (nil, nil, false) }
             let half = max(sweep.rangeStep, other.rangeStep) / 2
             let first = max(0, Int(((slant - half) - other.rangeStart) / other.rangeStep))
             let last = min(moment.plane.bins - 1, Int(((slant + half) - other.rangeStart) / other.rangeStep))
-            guard first <= last else { return nil }
-            let values = (first...last).filter { abs(geometry.rangeCenter(bin: $0) - slant) <= half }
-                .compactMap { moment.encoding.value(moment.plane[ray, $0]) }.sorted()
-            guard !values.isEmpty else { return nil }
-            return values.count % 2 == 1 ? values[values.count / 2] : (values[values.count / 2 - 1] + values[values.count / 2]) / 2
+            guard first <= last else { return (nil, nil, false) }
+            let reference = median((first...last).filter { abs(geometry.rangeCenter(bin: $0) - slant) <= half }
+                .compactMap { moment.encoding.value(moment.plane[ray, $0]) })
+            guard let centre = geometry.bin(slantRange: slant) else { return (reference, nil, false) }
+            var around: [Double] = []
+            for d in -1...1 {
+                guard let r = geometry.neighbourRay(ray, d) else { continue }
+                for db in -1...1 where !(d == 0 && db == 0) {
+                    let b = centre + db
+                    guard b >= 0, b < moment.plane.bins, let w = moment.encoding.value(moment.plane[r, b]) else { continue }
+                    around.append(w)
+                }
+            }
+            return (reference, around.count >= 3 ? median(around) : nil, reference != nil && around.count < 3)
         }
-        let outbound = value(m.outbound), inbound = value(m.inbound)
+        let (outbound, outboundAround, outboundIsolated) = value(m.outbound), (inbound, inboundAround, inboundIsolated) = value(m.inbound)
         return CoupletHighNyquistCheck(sweepIndex: index, elevation: other.elevation, elevationDifference: other.elevation - sweep.elevation,
                                        timeDifference: dt, outbound: outbound, inbound: inbound,
                                        outboundDifference: outbound.map { $0 - m.outbound.velocity },
-                                       inboundDifference: inbound.map { $0 - m.inbound.velocity }, moved: abs(moved), nyquist: nyquist)
+                                       inboundDifference: inbound.map { $0 - m.inbound.velocity }, moved: abs(moved), nyquist: nyquist,
+                                       outboundAround: outboundAround, inboundAround: inboundAround, outboundIsolated: outboundIsolated,
+                                       inboundIsolated: inboundIsolated, noisyReference: Self.isDualPRF(other) && other.rangeStep <= 130)
     }
 
     struct CoupletAssessment {
@@ -1542,7 +1715,7 @@ extension MCPToolbox {
     /// weak echo, isolated detections, or no supporting couplet (`CoupletContinuity`) — on a dual-PRF sweep an extreme
     /// one unfolding step off its surroundings needs that support most; "moderate" when other caveats apply; "higher"
     /// otherwise.
-    func assessCouplet(_ c: MCPCouplet, continuity: CoupletContinuity, minimumDBZ: Double) -> CoupletAssessment {
+    func assessCouplet(_ c: MCPCouplet, continuity: CoupletContinuity, minimumDBZ: Double, jet: CoupletJetNote? = nil) -> CoupletAssessment {
         let m = c.measurement
         guard let loaded = model.volumes.first(where: { $0.key == c.key }), loaded.volume.sweeps.indices.contains(m.sweepIndex) else {
             return CoupletAssessment(json: .null, reliability: "low", gateLength: 0)
@@ -1575,6 +1748,27 @@ extension MCPToolbox {
         for gate in c.noiseGates(minimumDBZ: minimumDBZ) {
             flags.append("noise at the \(gate.name) extreme (\(gate.reason)): its velocity is not a wind measurement")
         }
+        // Stronger gates left out as noise beside an extreme: the pair is at the edge of echo, where the velocities next to the
+        // removed gate are the least trustworthy, so moderate at most, unless both extremes are well inside echo (≥ 35 dBZ,
+        // the strong-echo rule: a tornado's debris).
+        var informational: Set<String> = []
+        flags += c.noiseLeftOut
+        if let cap = Self.echoEdgeCap(c) {
+            flags.append(cap)
+        } else {
+            informational.formUnion(c.noiseLeftOut)
+        }
+        // Opposite-sense pairs on one extreme: likely a single jet.
+        if let jet {
+            flags.append(jet.text)
+            if !jet.capped { informational.insert(jet.text) }
+        }
+        if c.broadShear {
+            let compact = CoupletSearch.compactLimit(beamWidthAcross: m.beamWidthAcross)
+            flags.append(String(format: "broad shear: %.1f km apart, beyond max(3 km, 4 beam widths) = %.1f km here with shear %.4f s⁻¹ "
+                                + "(below 0.0025, or beyond max_separation_km): storm-scale shear, not a vortex candidate",
+                                m.separation / 1000, compact / 1000, c.shear))
+        }
         // The higher-Nyquist sweep of the volume at the extremes: lowers the reliability one step when it disagrees.
         let highNyquistText = c.highNyquist.flatMap { h -> String? in
             guard h.disagrees else { return nil }
@@ -1584,9 +1778,10 @@ extension MCPToolbox {
                           h.timeDifference.map { String(format: "%+.0f s", $0) } ?? "time unknown",
                           h.moved > 0 ? String(format: ", moved %.1f km with the storm", h.moved / 1000) : "",
                           v(h.outbound), v(h.inbound), m.outbound.velocity, m.inbound.velocity, h.limit)
+                + (h.outlierText.map { "; " + $0 + ": that extreme is not compared" } ?? "")
         }
-        let rotational = Self.isRotational(m)
-        if !rotational {
+        let rotational = Self.isRotational(m) && !c.broadShear
+        if !Self.isRotational(m) {
             flags.append("radially oriented (\(m.sense.rawValue)): radial shear, not rotation; Vrot does not apply")
         }
         // The dealiaser's view of the two extreme gates (fold number, confidence), as the caliper shows it.
@@ -1603,7 +1798,11 @@ extension MCPToolbox {
             dbz = z.state == .value ? .finite(z.value) : .string(Self.gateWord(z.state))
         }
         // The median of the extreme gates and the midpoint (what min_dbz drops on): flagged when weak but kept.
-        if let r = c.reflectivity, r < max(minimumDBZ, 20) {
+        if let r = c.reflectivity, r.isFinite, r < 20, minimumDBZ < 20, r >= minimumDBZ {
+            // Weak echo asked for (min_dbz below 20, the waterspout preset): both extremes passed the per-gate noise test.
+            flags.append(String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ, kept by min_dbz %.0f): reliability at most moderate",
+                                r, minimumDBZ))
+        } else if let r = c.reflectivity, r < max(minimumDBZ, 20) {
             flags.append(r.isFinite ? String(format: "weak echo at the couplet (%.0f dBZ < 20 dBZ): likely noise or clear air", r)
                                     : "weak or no echo at the couplet: likely noise or clear air")
         } else if c.reflectivity == nil {
@@ -1612,9 +1811,10 @@ extension MCPToolbox {
         let severe = flags.contains {
             $0.hasPrefix("dealiasing grade POOR") || $0.hasPrefix("an extreme gate has low") || $0.hasPrefix("125 m")
                 || $0.hasPrefix("isolated") || $0.hasPrefix("uncorroborated") || $0.hasPrefix("weak") || $0.hasPrefix("velocity not")
-                || $0.hasPrefix("noise at")
+                || $0.hasPrefix("noise at") || $0.hasPrefix("broad shear")
         }
-        func gateJSON(_ g: CaliperGateCheck, _ check: CoupletCaliper.PeakCheck?, _ echo: CoupletGateEcho) -> JSONValue {
+        func gateJSON(_ g: CaliperGateCheck, _ check: CoupletCaliper.PeakCheck?, _ echo: CoupletGateEcho,
+                      _ noise: CoupletCaliper.NoiseGate?) -> JSONValue {
             var o: [String: JSONValue] = ["fold": g.fold.map { .int($0) } ?? .null, "confidence_pct": g.confidence.map { .rounded($0, 0) } ?? .null]
             if let z = echo.dbz { o["dbz"] = z.isFinite ? .rounded(z, 1) : "no echo" }
             if let r = echo.rhohv { o["rhohv"] = .rounded(r, 2) } else if let q = echo.sqi { o["sqi"] = .rounded(q, 2) }
@@ -1622,10 +1822,13 @@ extension MCPToolbox {
                 o["median_around_ms"] = .rounded(check.background, 1)
                 if let step = check.dualPRFStep { o["dual_prf_step_ms"] = .rounded(step, 1) }
             }
+            if let noise {
+                o["noise_left_out"] = ["velocity_ms": .rounded(noise.gate.velocity, 1), "at": noise.gate.position.json, "why": .string(noise.reason)]
+            }
             return .object(o)
         }
         let grade = model.analysis.analysis(c.key)?.dealias[m.sweepIndex]
-        var level = severe ? 0 : flags.allSatisfy { $0.hasPrefix("continuity not checked") } ? 2 : 1
+        var level = severe ? 0 : flags.allSatisfy { $0.hasPrefix("continuity not checked") || informational.contains($0) } ? 2 : 1
         if let highNyquistText {
             flags.append(highNyquistText)
             level = max(0, level - 1)
@@ -1636,13 +1839,16 @@ extension MCPToolbox {
             "vrot_ms": rotational ? .rounded(m.rotationalVelocity, 1) : .null, "delta_v_ms": .rounded(m.deltaV, 1),
             "half_delta_v_ms": .rounded(m.rotationalVelocity, 1),
             "outbound_ms": .rounded(m.outbound.velocity, 1), "inbound_ms": .rounded(m.inbound.velocity, 1),
-            "separation_km": .rounded(m.separation / 1000, 2), "shear_per_s": .rounded(m.shear, 4),
+            "separation_km": .rounded(m.separation / 1000, 2), "shear_per_s": .rounded(c.shear, 4),
+            "separation_limit_km": .rounded(c.limit / 1000, 1),
             "sense": .string(m.sense.rawValue), "rotation": .bool(rotational),
-            "outbound_gate": gateJSON(gates.outbound, c.outboundCheck, c.outboundEcho),
-            "inbound_gate": gateJSON(gates.inbound, c.inboundCheck, c.inboundEcho),
+            "outbound_gate": gateJSON(gates.outbound, c.outboundCheck, c.outboundEcho, m.outboundNoise),
+            "inbound_gate": gateJSON(gates.inbound, c.inboundCheck, c.inboundEcho, m.inboundNoise),
             "high_nyquist_check": c.highNyquist.map { h in
                 ["sweep": .int(h.sweepIndex), "elevation_deg": .rounded(h.elevation, 1), "dt_s": h.timeDifference.map { .rounded($0, 0) } ?? .null,
                  "outbound_ms": h.outbound.map { .rounded($0, 1) } ?? .null, "inbound_ms": h.inbound.map { .rounded($0, 1) } ?? .null,
+                 "outbound_around_ms": h.outboundAround.map { .rounded($0, 1) } ?? .null,
+                 "inbound_around_ms": h.inboundAround.map { .rounded($0, 1) } ?? .null,
                  "moved_km": .rounded(h.moved / 1000, 1), "verdict": .string(h.verdict)]
             } ?? .null,
             "dealiasing_grade": grade.map { .string($0.grade.title.lowercased()) } ?? .null,
@@ -1691,6 +1897,9 @@ extension MCPToolbox {
             case "vrot":
                 if a.halfDeltaV != b.halfDeltaV { return a.halfDeltaV > b.halfDeltaV }
                 return byReliability(a, b)
+            case "shear":
+                if a.shear != b.shear { return a.shear > b.shear }
+                return byReliability(a, b)
             case "time":
                 if a.time != b.time { return a.time < b.time }
                 return byReliability(a, b)
@@ -1719,21 +1928,94 @@ extension MCPToolbox {
         return out
     }
 
+    /// The cap on a couplet from which a stronger noise gate beside an extreme was left out: it is at the edge of echo,
+    /// where the velocities next to the removed gate are the least trustworthy (moderate at most). Nil when none was
+    /// left out, or when both extremes are well inside echo (≥ 35 dBZ, the strong-echo rule: a tornado's debris).
+    nonisolated static func echoEdgeCap(_ c: MCPCouplet) -> String? {
+        guard !c.noiseLeftOut.isEmpty else { return nil }
+        let inside = [c.outboundEcho.dbz, c.inboundEcho.dbz].allSatisfy { ($0 ?? -.infinity) >= CoupletGateEcho.strongEchoDBZ }
+        return inside ? nil : "extreme at the echo edge, a stronger noise gate beside it was left out: reliability at most moderate"
+    }
+
+    /// Couplets on one sweep of one volume whose extreme gate of one role (outbound or inbound) lies within 2 gates of an
+    /// opposite-sense pair's (cyclonic/anticyclonic, convergent/divergent) with its midpoint within 6 km: one velocity
+    /// maximum (a jet) read as rotation both ways (Utö, 18 Jul 2017 10:00, 2.0°: one −9.4 m/s gate the inbound extreme of
+    /// a 6.6 m/s cyclonic and a 5.9 m/s anticyclonic pair). Both are capped at moderate unless one is clearly stronger:
+    /// a higher Vrot, a supporting couplet (`continuities`), and either at least 1.5 times the other's Vrot or at least
+    /// twice the support the other's sense has around it (`continuity(sense:vrot:…)` over `pool`: Moore, 20 May 2013
+    /// 20:12, 0.5°: the tornado's Vrot 41.9 m/s with 8 supporting couplets against an anticyclonic 31.4 with 2 keeps its
+    /// reliability). Everything it reads lies within 6 km of the couplet, so any circle covering the couplet (scanned with
+    /// a 6 km margin) gives the same note.
+    nonisolated static func jetNotes(_ found: [MCPCouplet], continuities: [CoupletContinuity], pool: [MCPCouplet] = [],
+                                     minimumDBZ: Double = 20) -> [CoupletJetNote?] {
+        func opposite(_ a: CoupletCaliper.Sense, _ b: CoupletCaliper.Sense) -> Bool {
+            switch (a, b) {
+            case (.cyclonic, .anticyclonic), (.anticyclonic, .cyclonic), (.convergent, .divergent), (.divergent, .convergent): return true
+            default: return false
+            }
+        }
+        /// Within 2 gates in range and in azimuth (rays across north: a large index difference, a small angle).
+        func near(_ a: CoupletCaliper.GatePick, _ b: CoupletCaliper.GatePick) -> Bool {
+            let rays = abs(a.ray - b.ray)
+            return abs(a.bin - b.bin) <= 2 && (rays <= 2 || (rays > 100 && min(abs(a.azimuth - b.azimuth), 360 - abs(a.azimuth - b.azimuth)) < 3))
+        }
+        var notes = [CoupletJetNote?](repeating: nil, count: found.count)
+        for i in found.indices {
+            for j in found.indices where j != i {
+                let a = found[i], b = found[j]
+                guard a.key == b.key, a.measurement.sweepIndex == b.measurement.sweepIndex,
+                      opposite(a.measurement.sense, b.measurement.sense),
+                      a.midpoint.distanceAndAzimuth(to: b.midpoint).distance <= 6000 else { continue }
+                let role: String
+                if near(a.measurement.inbound, b.measurement.inbound) { role = "inbound" }
+                else if near(a.measurement.outbound, b.measurement.outbound) { role = "outbound" }
+                else { continue }
+                let va = a.measurement.rotationalVelocity, vb = b.measurement.rotationalVelocity
+                let own = continuities[i].supporting
+                let other = continuity(sense: b.measurement.sense, vrot: vb, key: a.key, sweepIndex: a.measurement.sweepIndex,
+                                       time: a.time, at: a.midpoint, among: pool, minimumDBZ: minimumDBZ).supporting
+                let muchStronger = va > vb && own > 0 && va >= 1.5 * vb
+                let betterCorroborated = va > vb && own > 0 && own >= 2 * max(1, other)
+                let clearlyStronger = muchStronger || betterCorroborated
+                func couplets(_ n: Int) -> String { n == 1 ? "1 supporting couplet" : "\(n) supporting couplets" }
+                let text = String(format: "shares its %@ extreme with %@ %@ pair (ΔV/2 %.1f m/s)",
+                                  role, b.measurement.sense == .anticyclonic ? "an" : "a", b.measurement.sense.rawValue, vb)
+                    + (muchStronger ? "; this one is at least 1.5 times as strong and corroborated: not taken for a jet"
+                       : betterCorroborated
+                       ? "; this one is stronger and better corroborated (\(couplets(own)); \(other) for the \(b.measurement.sense.rawValue) "
+                         + "sense here): not taken for a jet"
+                       : ": likely a single jet, not rotation; reliability at most moderate")
+                // The note that caps, if any, wins.
+                if notes[i] == nil || (notes[i]?.capped == false && !clearlyStronger) {
+                    notes[i] = CoupletJetNote(text: text, capped: !clearlyStronger)
+                }
+            }
+        }
+        return notes
+    }
+
     /// Continuity of a couplet: other volumes (±15 min) with a couplet of the same sense within 6 km, and other sweeps
     /// of the same volume with one; and of those, the ones that support it (`CoupletContinuity`): not a suspected
     /// dual-PRF error and no noise extreme gate (`MCPCouplet.noiseGates`). `among` holds only couplets with echo
     /// (weaker ones are dropped before).
     nonisolated static func continuity(_ c: MCPCouplet, among found: [MCPCouplet], minimumDBZ: Double = 20) -> CoupletContinuity {
+        continuity(sense: c.measurement.sense, vrot: c.measurement.rotationalVelocity, key: c.key,
+                   sweepIndex: c.measurement.sweepIndex, time: c.time, at: c.midpoint, among: found, minimumDBZ: minimumDBZ)
+    }
+
+    /// `continuity(_:among:)` for a couplet of `sense` and `vrot` on sweep `sweepIndex` of volume `key` at `at`.
+    nonisolated static func continuity(sense: CoupletCaliper.Sense, vrot: Double, key: String, sweepIndex: Int, time: Date,
+                                       at point: LatLon, among found: [MCPCouplet], minimumDBZ: Double = 20) -> CoupletContinuity {
         var volumes = Set<String>(), sweeps = Set<Int>()
         var supportingVolumes = Set<String>(), supportingSweeps = Set<Int>()
-        for o in found where o.measurement.sense == c.measurement.sense
-            && abs(o.time.timeIntervalSince(c.time)) <= 900 && o.midpoint.distanceAndAzimuth(to: c.midpoint).distance <= 6000 {
-            let supports = o.measurement.rotationalVelocity >= 0.5 * c.measurement.rotationalVelocity && !o.dualPRFSuspect
+        for o in found where o.measurement.sense == sense
+            && abs(o.time.timeIntervalSince(time)) <= 900 && o.midpoint.distanceAndAzimuth(to: point).distance <= 6000 {
+            let supports = o.measurement.rotationalVelocity >= 0.5 * vrot && !o.dualPRFSuspect
                 && !o.noisySweep && o.noiseGates(minimumDBZ: minimumDBZ).isEmpty
-            if o.key != c.key {
+            if o.key != key {
                 volumes.insert(o.key)
                 if supports { supportingVolumes.insert(o.key) }
-            } else if o.measurement.sweepIndex != c.measurement.sweepIndex {
+            } else if o.measurement.sweepIndex != sweepIndex {
                 sweeps.insert(o.measurement.sweepIndex)
                 if supports { supportingSweeps.insert(o.measurement.sweepIndex) }
             }
@@ -1824,13 +2106,25 @@ extension MCPToolbox {
             let site = AnalysisStore.siteID(loaded.volume)
             let series = model.volumes.filter { AnalysisStore.siteID($0.volume) == site }
                 .compactMap { v in model.analysis.analysis(v.key)?.vad.map { (time: v.time, profile: $0) } }.sorted { $0.time < $1.time }
+            let size = CGSize(width: 520, height: 330)
+            // The time–height plot's volumes: centred on this one among those analysed so far.
+            let columns = AnalysisCharts.vadColumns(AnalysisCharts.vadLayout(CGRect(origin: .zero, size: size),
+                                                                             motionTitle: "storm motion " + analysis.motionTitle).timeHeight)
+            let window = AnalysisCharts.vadWindow(series.map(\.time), current: loaded.time, columns: columns).map { series[$0].time }
+            var timeHeight: [String: JSONValue] = ["start": Self.iso(window.first), "end": Self.iso(window.last),
+                                                   "volumes": .int(window.count), "marked": Self.iso(loaded.time)]
+            let waiting = model.volumes.filter { AnalysisStore.siteID($0.volume) == site && model.analysis.analysis($0.key) == nil }.count
+            // Off centre for want of analyses (not at the event's end): said so.
+            if waiting > 0, window.count < columns || window.firstIndex(of: loaded.time) != columns / 2 {
+                timeHeight["note"] = .string("\(waiting) loaded volume(s) not analysed yet are not shown: call again later for a window centred on \(ISOTime.string(loaded.time))")
+            }
             let panel = try panelImage(stem: "\(loaded.siteID)-\(Self.fileTime(loaded.time))Z-vad") { url in
-                try AnalysisCharts.writeImage(size: CGSize(width: 520, height: 330), to: url) { ctx, rect in
+                try AnalysisCharts.writeImage(size: size, to: url) { ctx, rect in
                     AnalysisCharts.drawVAD(ctx, rect: rect, series: series, current: loaded.time, siteHeight: loaded.volume.site.height,
                                            motion: analysis.motion, motionTitle: "storm motion " + analysis.motionTitle)
                 }
             }
-            if case .object(var o) = result { o["image"] = .string(panel.path); result = .object(o) }
+            if case .object(var o) = result { o["image"] = .string(panel.path); o["time_height"] = .object(timeHeight); result = .object(o) }
             images = panel.content
         }
         return .data(String(format: "VAD at %@: %d levels %.1f–%.1f km MSL; lowest %.0f° %.1f m/s", ISOTime.string(loaded.time), levels.count,
@@ -1947,6 +2241,7 @@ extension MCPToolbox {
             result["dealias_chain"] = chain.previousKey == nil ? "not chained (first volume, or chaining off)"
                 : ["previous_volume": chain.previousTime.map { Self.iso($0) } ?? .null, "provisional": .bool(chain.provisional)]
             result["shear_mask"] = .string(analysis.shearMask.rawValue)
+            result["shear_kernel"] = .string(analysis.shearKernel.rawValue)
             result["freezing_level"] = .string(model.freezingLevelTitle(loaded.key))
             let grades = analysis.dealias.values.map(\.grade)
             result["dealiasing_grades"] = ["good": .int(grades.count { $0 == .good }), "fair": .int(grades.count { $0 == .fair }),

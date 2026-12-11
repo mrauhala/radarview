@@ -86,6 +86,7 @@ enum RenderPNGCommand {
             printAnalysis(model, wall: analysisTime)
             if options.environment != nil, options.cellThreshold != nil { printColumnPOH(model, maps: options.hailMaps, probes: options.hailProbes, renderer: renderer,
                                                                                                size: min(options.size.x, options.size.y)) }
+            else if options.hailMaps != nil { print("hail maps: none written (--hail-maps needs --environment and --cells)") }
 
             let focus = min(options.focus, model.viewports.count) - 1
             model.focus(focus)
@@ -171,6 +172,7 @@ enum RenderPNGCommand {
                       + (c.height.map { String(format: ", %.2f km", $0 / 1000) } ?? ""))
                 for line in report.lines { print("  \(line.letter) \(line.quantity): \(line.value) · \(line.context)") }
                 for line in report.column { print("    " + line) }
+                for line in report.station { print("    station: " + line) }
                 if report.lines.isEmpty, let s = report.sample {
                     // One viewport: the gate under the cursor, every quantity of its sweep.
                     print("  " + s.values.map { "\($0.quantity.name) \(Presentation.gateText($0))" }.joined(separator: " · "))
@@ -531,6 +533,8 @@ enum RenderPNGCommand {
             case "shear-mask=on": settings.shearMask = .on
             case "shear-mask=off": settings.shearMask = .off
             case "shear-mask=auto": settings.shearMask = .automatic
+            case "shear-kernel=standard": settings.shearKernel = .standard
+            case "shear-kernel=fine": settings.shearKernel = .fine
             case "dealias-first-guess=off": settings.dealiasFirstGuess = .off
             case "dealias-first-guess=fallback": settings.dealiasFirstGuess = .fallback
             case "dealias-first-guess=override": settings.dealiasFirstGuess = .override
@@ -611,7 +615,8 @@ enum RenderPNGCommand {
         }
     }
 
-    /// Place-name density, the observer annotation and the lightning overlay (fetched here, synchronously).
+    /// Place-name density, the observer annotation, the lightning overlay and the station plots (fetched here,
+    /// synchronously).
     private static func applyOverlayOptions(_ options: CommandLineOptions, model: ViewerModel) {
         if let labels = options.labels { model.placeLabels = labels }
         if let (point, label) = options.observer {
@@ -644,6 +649,7 @@ enum RenderPNGCommand {
                 if let layer = model.lightningLayer(i) { print("lightning \(viewportLetter(i)): \(layer.legend)") }
             }
         }
+        applyStationOptions(options, model: model)
         model.notify(.scene)
     }
 

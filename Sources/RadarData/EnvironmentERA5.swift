@@ -186,6 +186,40 @@ public final class ERA5Source: EnvironmentSource {
         return boxes.count == 2 ? ERA5Assembly.blend(first, boxes[1], at: time) : first
     }
 
+    /// ERA5's sea-surface temperature at the sea grid point nearest `point` within `searchKm` (land and lakes have
+    /// none), at the hour nearest `time`: a daily analysis, the same all day. One single-level field over the tiles
+    /// around the point (a few hundred kB), cached under `era5-sst/`. Nil: no sea point that near.
+    public func seaSurfaceTemperature(near point: LatLon, time: Date, searchKm: Double = 60,
+                                      progress: EnvironmentProgressHandler? = nil) async throws -> (reading: WaterTemperature.Reading, bytes: Int64)? {
+        try checkCovered(point, time)
+        let x = time.timeIntervalSince(ERA5Hours.epoch) / 3600
+        guard x.isFinite, let hour = Int(exactly: x.rounded()) else { return nil }
+        let dLat = searchKm / 111.0, dLon = searchKm / (111.0 * max(0.1, cos(point.latitude * .pi / 180)))
+        let ids = ERA5TileID.covering(LatLonBox(south: max(-90, point.latitude - dLat), west: point.longitude - dLon,
+                                                north: min(90, point.latitude + dLat), east: point.longitude + dLon))
+        let variable = "sea_surface_temperature"
+        let (tiles, report) = try await reader.tiles(ids, hours: [hour], progress: progress, pressureVariables: [],
+                                                     surfaceVariables: [variable], prefix: "era5-sst")
+        var best: WaterTemperature.Reading?
+        for id in ids {
+            guard let tile = tiles[ERA5TileHour(tile: id, hour: hour)], let field = tile.surfaceFields[variable] else { continue }
+            for (i, lat) in tile.header.latitudes.enumerated() {
+                for (j, lon) in tile.header.longitudes.enumerated() {
+                    let k = i * tile.columns + j
+                    guard k < field.count, field[k].isFinite, field[k] > 260, field[k] < 320 else { continue }
+                    let polar = point.distanceAndAzimuth(to: LatLon(latitude: lat, longitude: lon))
+                    guard polar.distance <= searchKm * 1000, polar.distance < best?.distance ?? .infinity else { continue }
+                    let validTime = ERA5Hours.date(hour)
+                    best = WaterTemperature.Reading(
+                        observation: WaterTemperature.Observation(latitude: lat, longitude: lon, time: validTime,
+                                                                  celsius: Double(field[k]) - 273.15, kind: .era5),
+                        distance: polar.distance, bearing: polar.azimuth, offset: validTime.timeIntervalSince(time))
+                }
+            }
+        }
+        return best.map { ($0, report.bytes) }
+    }
+
     /// Fetches every tile-hour of `box` over `interval` in one planned pass (hours rounded outwards), so later
     /// profiles and boxes in that area and span are served from the cache.
     public func prepare(_ box: LatLonBox, during interval: DateInterval, progress: EnvironmentProgressHandler?) async throws -> EnvironmentFetchReport {
@@ -656,11 +690,12 @@ final class ERA5Reader: Sendable {
 
     // MARK: Cache
 
-    static func cacheKey(_ th: ERA5TileHour) -> String { "era5/\(ERA5Hours.path(th.hour))/\(th.tile.name).bin" }
+    static func cacheKey(_ th: ERA5TileHour, prefix: String = "era5") -> String { "\(prefix)/\(ERA5Hours.path(th.hour))/\(th.tile.name).bin" }
 
-    func cachedTile(_ th: ERA5TileHour, now: Date) -> ERA5Tile? {
-        guard let data = configuration.cache.data(Self.cacheKey(th), now: now), let tile = ERA5Tile(data),
+    func cachedTile(_ th: ERA5TileHour, now: Date, prefix: String = "era5", surfaceVariables: [String] = ERA5Source.surfaceVariables) -> ERA5Tile? {
+        guard let data = configuration.cache.data(Self.cacheKey(th, prefix: prefix), now: now), let tile = ERA5Tile(data),
               tile.header.store == configuration.storeURL.absoluteString,
+              Set(surfaceVariables).isSubset(of: tile.header.surfaceVariables),
               tile.header.pressures.allSatisfy({ $0 >= configuration.minimumPressure }) else { return nil }
         if tile.header.preliminary && now.timeIntervalSince(tile.header.fetched) > Self.preliminaryRefresh { return nil }
         return tile
@@ -668,8 +703,12 @@ final class ERA5Reader: Sendable {
 
     // MARK: Fetch
 
-    /// The tiles for every (tile, hour), from the cache or the store, with what the fetch cost.
-    func tiles(_ ids: [ERA5TileID], hours: [Int], progress: EnvironmentProgressHandler?, now: Date = Date()) async throws
+    /// The tiles for every (tile, hour), from the cache or the store, with what the fetch cost. The profile fields by
+    /// default; other variables (the sea-surface temperature) under their own cache `prefix`, without the profile's
+    /// fill-value check (a single-level field such as SST has none over land by design).
+    func tiles(_ ids: [ERA5TileID], hours: [Int], progress: EnvironmentProgressHandler?, now: Date = Date(),
+               pressureVariables: [String] = ERA5Source.pressureVariables, surfaceVariables: [String] = ERA5Source.surfaceVariables,
+               prefix: String = "era5") async throws
         -> (tiles: [ERA5TileHour: ERA5Tile], report: EnvironmentFetchReport) {
         let started = Date()
         var result: [ERA5TileHour: ERA5Tile] = [:]
@@ -677,7 +716,11 @@ final class ERA5Reader: Sendable {
         for hour in hours {
             for id in ids {
                 let th = ERA5TileHour(tile: id, hour: hour)
-                if let tile = cachedTile(th, now: now) { result[th] = tile } else { missing[hour, default: []].append(id) }
+                if let tile = cachedTile(th, now: now, prefix: prefix, surfaceVariables: surfaceVariables) {
+                    result[th] = tile
+                } else {
+                    missing[hour, default: []].append(id)
+                }
             }
         }
         var report = EnvironmentFetchReport(cached: result.count)
@@ -686,6 +729,10 @@ final class ERA5Reader: Sendable {
 
         progress?(EnvironmentProgress(sourceID: ERA5Source.sourceID, phase: "metadata", completed: 0, total: 1, bytes: 0))
         let grid = try await grid(now: now)
+        for name in pressureVariables + surfaceVariables {
+            guard let array = grid.arrays[name] else { throw EnvironmentError.unsupportedFormat("ARCO-ERA5 store has no '\(name)' array") }
+            try array.checkSupported()
+        }
         let store = ZarrStore(arrays: grid.arrays, attributes: [:])
         for hour in missing.keys.sorted() {
             guard ERA5Hours.date(hour) <= grid.availability.preliminaryEnd else {
@@ -764,12 +811,12 @@ final class ERA5Reader: Sendable {
         for (hour, tileIDs) in missing {
             for id in tileIDs {
                 guard let g = geometries[id] else { continue }
-                for variable in ERA5Source.pressureVariables {
+                for variable in pressureVariables {
                     for level in levelIndices {
                         for row in g.rows { for column in g.columns { try add(variable, hour, [hour, level, row, column]) } }
                     }
                 }
-                for variable in ERA5Source.surfaceVariables {
+                for variable in surfaceVariables {
                     for row in g.rows { for column in g.columns { try add(variable, hour, [hour, row, column]) } }
                 }
             }
@@ -880,7 +927,7 @@ final class ERA5Reader: Sendable {
                     return valuesByJob[j][offset] ?? .nan
                 }
                 var pl: [String: [Float]] = [:], sl: [String: [Float]] = [:]
-                for variable in ERA5Source.pressureVariables {
+                for variable in pressureVariables {
                     var out: [Float] = []
                     out.reserveCapacity(levelIndices.count * g.rows.count * g.columns.count)
                     for level in levelIndices {
@@ -888,24 +935,24 @@ final class ERA5Reader: Sendable {
                     }
                     pl[variable] = out
                 }
-                for variable in ERA5Source.surfaceVariables {
+                for variable in surfaceVariables {
                     var out: [Float] = []
                     for i in order { for column in g.columns { out.append(value(variable, [hour, g.rows[i], column])) } }
                     sl[variable] = out
                 }
                 // Fill values in the core fields mean the hour is not really there.
                 let core = (pl["temperature"] ?? []) + (pl["geopotential"] ?? []) + (sl["surface_pressure"] ?? [])
-                guard !core.isEmpty, core.allSatisfy(\.isFinite) else {
+                guard pressureVariables.isEmpty || (!core.isEmpty && core.allSatisfy(\.isFinite)) else {
                     throw EnvironmentError.noData("ARCO-ERA5 holds fill values (no data) for \(EnvironmentFormat.hour(ERA5Hours.date(hour))) at tile \(id.name)")
                 }
                 let header = ERA5Tile.Header(version: 1, latitudes: order.map { g.latitudes[$0] }, longitudes: g.longitudes,
                                              pressures: levelIndices.map { grid.levels[$0] },
-                                             pressureVariables: ERA5Source.pressureVariables, surfaceVariables: ERA5Source.surfaceVariables,
+                                             pressureVariables: pressureVariables, surfaceVariables: surfaceVariables,
                                              validTime: ERA5Hours.date(hour), preliminary: preliminary, fetched: fetched,
                                              store: configuration.storeURL.absoluteString)
                 let tile = ERA5Tile(header: header, pressureFields: pl, surfaceFields: sl)
                 let th = ERA5TileHour(tile: id, hour: hour)
-                configuration.cache.store(tile.encoded(), Self.cacheKey(th), now: fetched)
+                configuration.cache.store(tile.encoded(), Self.cacheKey(th, prefix: prefix), now: fetched)
                 result[th] = tile
                 report.fetched += 1
             }

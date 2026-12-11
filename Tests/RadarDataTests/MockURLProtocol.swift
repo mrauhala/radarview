@@ -42,23 +42,69 @@ struct MockResponse: Sendable {
     }
 }
 
-/// A latch the test opens to let a held transfer continue.
+/// A count tests await: `wait(for:)` returns once `increment()` has brought it to `n`, or when the waiting task is
+/// cancelled (a test's time limit). No clock: on a loaded machine it waits for the event itself, however long.
+final class AsyncCounter: Sendable {
+    private struct State {
+        var count = 0
+        var waiters: [UUID: (n: Int, continuation: CheckedContinuation<Void, Never>)] = [:]
+    }
+    private let state = Mutex(State())
+
+    var value: Int { state.withLock { $0.count } }
+
+    func increment() {
+        let due = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.count += 1
+            let ready = s.waiters.filter { $0.value.n <= s.count }
+            for key in ready.keys { s.waiters[key] = nil }
+            return ready.values.map(\.continuation)
+        }
+        for c in due { c.resume() }
+    }
+
+    func wait(for n: Int) async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let now = state.withLock { s -> Bool in
+                    if s.count >= n || Task.isCancelled { return true }
+                    s.waiters[id] = (n, c)
+                    return false
+                }
+                if now { c.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.continuation.resume()
+        }
+    }
+}
+
+/// A latch the test opens to let a held transfer continue. `held` counts the transfers that have reached it.
 final class Gate: Sendable {
     private let state = Mutex(false)
+    let held = AsyncCounter()
     func release() { state.withLock { $0 = true } }
     var isOpen: Bool { state.withLock { $0 } }
 }
 
-/// Counts and records requests, thread-safely.
+/// Counts and records requests, thread-safely, and the most transfers that were under way at once.
 final class RequestLog: Sendable {
     private let state = Mutex<[URLRequest]>([])
     private let stops = Mutex(0)
+    private let flight = Mutex((now: 0, most: 0))
 
     func record(_ request: URLRequest) { state.withLock { $0.append(request) } }
     func recordStop() { stops.withLock { $0 += 1 } }
     var requests: [URLRequest] { state.withLock { $0 } }
     var count: Int { state.withLock { $0.count } }
     var stopCount: Int { stops.withLock { $0 } }
+
+    /// A transfer started (`startLoading`) or ended (before the client hears that it finished, failed or stopped,
+    /// so a client that starts the next one on that news never overlaps it).
+    func began() { flight.withLock { $0.now += 1; $0.most = max($0.most, $0.now) } }
+    func ended() { flight.withLock { $0.now -= 1 } }
+    var mostInFlight: Int { flight.withLock { $0.most } }
 }
 
 /// URLProtocol that serves scripted responses per host. Each test registers a unique host, so tests can run
@@ -98,28 +144,33 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         log.record(request)
+        log.began()
         let response = handler(request)
         if let code = response.error {
+            log.ended()
             client?.urlProtocol(self, didFailWithError: URLError(code, userInfo: [NSURLErrorFailingURLErrorKey: url]))
             return
         }
         Thread.detachNewThread { [self] in
             guard let http = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1",
-                                             headerFields: response.headers) else { return }
-            if stopped.withLock({ $0 }) { log.recordStop(); return }
+                                             headerFields: response.headers) else { log.ended(); return }
+            if stopped.withLock({ $0 }) { log.recordStop(); log.ended(); return }
             client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
             for (index, chunk) in response.chunks.enumerated() {
                 if response.chunkDelay > .zero { Thread.sleep(forTimeInterval: response.chunkDelay.seconds) }
                 if let gate = response.gate, index == response.gateIndex {
+                    gate.held.increment()
                     while !gate.isOpen, !stopped.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.005) }
                 }
-                if stopped.withLock({ $0 }) { log.recordStop(); return }
+                if stopped.withLock({ $0 }) { log.recordStop(); log.ended(); return }
                 if let failAfter = response.failAfterChunks, index >= failAfter {
+                    log.ended()
                     client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
                     return
                 }
                 client?.urlProtocol(self, didLoad: chunk)
             }
+            log.ended()
             client?.urlProtocolDidFinishLoading(self)
         }
     }
@@ -145,6 +196,14 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: @Sendable () async 
         try? await Task.sleep(for: .milliseconds(10))
     }
     return await condition()
+}
+
+/// Waits until `condition` holds, for a state the test has made certain (a transfer held at a gate, so its bytes can
+/// only settle), however long a loaded machine takes; returns early only when the task is cancelled (time limit).
+func until(_ condition: @Sendable () async -> Bool) async {
+    while !(await condition()), !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
 }
 
 /// A fresh, empty temporary directory.

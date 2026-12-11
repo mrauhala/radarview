@@ -256,7 +256,8 @@ extension RenderPNGCommand {
         v.productGrids = [layer]
         var scene = Scene(viewports: [v], theme: .dark)
         scene.credit = ExportCredit.make(data: current.attribution, width: Double(size), scale: Double(renderer.uiScale),
-                                         overlays: model.hailCredits(key: current.key, volume: volume, product: product))
+                                         overlays: model.hailCredits(key: current.key, volume: volume, product: product),
+                                         mapCredit: ExportCredit.mapCredit(of: scene, uiScale: Double(renderer.uiScale)))
         renderer.loadBasemapDetail(for: scene)
         return try renderer.renderImage(scene, width: size, height: size)
     }

@@ -5,7 +5,8 @@ import Foundation
 /// S3 speaks HTTP/1.1, so throughput comes from a keep-alive pool of a few parallel connections per host.
 /// Responses are never cached by URLSession: listings must be fresh and volumes are cached by `VolumeStore`.
 public enum RadarHTTP {
-    public static let userAgent = "RadarView/0.1"
+    /// Generic: the app and its version only, nothing about the user or the machine.
+    public static let userAgent = "RadarView/\(RadarViewVersion.current)"
 
     public static let session: URLSession = URLSession(configuration: makeConfiguration())
 

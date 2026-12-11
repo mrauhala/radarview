@@ -68,6 +68,20 @@ public enum LLSDShear {
         public var fit: Fit = .leastSquares
 
         public init() {}
+
+        /// The fine preset: a 1.0 km × 0.5 km kernel (still at least 3 rays and 3 gates) and no 3×3 median prefilter, for
+        /// couplets of 1–2 km that the default smooths away. Noisier: a single bad gate that the confidence mask and the
+        /// fold repair let through enters the fit unfiltered, and each fit has fewer gates. On 1° rays beyond about 24 km
+        /// the kernel is 3 rays wide either way, so there it differs from the default only by the missing median.
+        /// Rankine vortex of 0.75 km core radius (extremes 1.5 km apart) at 45 km, peak ASHR against Vmax/R:
+        /// 0.5° rays, 250 m gates: 100 % (default 49 %); 1° rays, 250 m: 72 % (45 %); 1° rays, 500 m: 63 % (38 %).
+        public static var fine: Options {
+            var o = Options()
+            o.azimuthalLength = 1000
+            o.radialLength = 500
+            o.medianPrefilter = false
+            return o
+        }
     }
 
     public struct Result: Sendable {

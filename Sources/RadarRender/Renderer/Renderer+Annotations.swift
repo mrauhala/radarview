@@ -110,9 +110,9 @@ extension Renderer {
 
     /// The labels of `viewport`'s annotations, laid out once for everything that must agree on where they are: place
     /// names keep clear of them (reserved before the names are placed), the labels are drawn there, and the gate loupe
-    /// keeps clear of the readout panels. Plain labels first, then each readout panel clear of the earlier ones;
-    /// beside their point, inside the map, left of the colour bar, and clear of `credit` (an exported image's credit
-    /// lines in this viewport). A label with candidate points takes the first that is inside the map (below the title
+    /// keeps clear of the readout panels. Plain labels first, then each readout panel clear of the earlier ones and
+    /// of the lightning and station legends; beside their point, inside the map, left of the colour bar, and clear of
+    /// `credit` (an exported image's credit lines in this viewport). A label with candidate points takes the first that is inside the map (below the title
     /// strip, above the credit) with its label clear of the credit; without one it is left out. A plain label stays
     /// within `labelLeader` of its point (another side when an edge pushes it off), else it is left out.
     func annotationLabelLayout(_ viewport: Viewport, clip: CGRect, avoiding credit: SIMD4<Float>?) -> [AnnotationLabelPlacement] {
@@ -127,6 +127,12 @@ extension Renderer {
         var placements: [AnnotationLabelPlacement] = []
         var panels: [SIMD4<Float>] = []
         func hitsCredit(_ b: SIMD4<Float>) -> Bool { credit.map { Self.overlaps($0, b) } ?? false }
+        let legends = [lightningLegendBox(viewport, clip: clip, uiScale: uiScale), stationLegendBox(viewport, clip: clip, uiScale: uiScale)]
+            .compactMap { $0 }
+        // What a readout panel keeps clear of besides the colour bar and the map's edges.
+        func blocked(_ b: SIMD4<Float>) -> Bool {
+            panels.contains { Self.overlaps($0, b) } || legends.contains { Self.overlaps($0, b) } || hitsCredit(b)
+        }
         for index in labelled.filter({ !all[$0].labelPanel }) + labelled.filter({ all[$0].labelPanel }) {
             let a = all[index]
             let lines = a.labelWrapWidth > 0 ? Self.wrapLabel(a.label, width: Float(a.labelWrapWidth) * s, measure: measure) : a.label
@@ -192,8 +198,7 @@ extension Renderer {
                 func fits(_ o: SIMD2<Float>) -> Bool {
                     let bx = box(o)
                     return bx.x >= bounds.x + 2 * s && bx.z <= bounds.z - 2 * s && bx.y >= top - pad && bx.w <= bottom
-                        && !(colorBar.map { Self.overlaps($0, bx) } ?? false) && !panels.contains { Self.overlaps($0, bx) }
-                        && !hitsCredit(bx)
+                        && !(colorBar.map { Self.overlaps($0, bx) } ?? false) && !blocked(bx)
                 }
                 if let free = options.first(where: fits) {
                     origin = free
@@ -208,10 +213,10 @@ extension Renderer {
                     }
                     origin = options.map(clamped).min { covered($0) < covered($1) } ?? origin
                 }
-            } else if a.labelPanel, panels.contains(where: { Self.overlaps($0, box(origin)) }) {
+            } else if a.labelPanel, blocked(box(origin)) {
                 let options = [place(c, above: !a.labelAbove, left: false), place(c, above: a.labelAbove, left: true),
                                place(c, above: !a.labelAbove, left: true)]
-                if let free = options.first(where: { o in !panels.contains { Self.overlaps($0, box(o)) } }) {
+                if let free = options.first(where: { !blocked(box($0)) }) {
                     origin = free
                 } else {
                     let below = panels.filter { Self.overlaps($0, box(origin)) }.map(\.w).max() ?? origin.y

@@ -261,7 +261,7 @@ private func mockLightningSource(now: Date = utcDate(2026, 12, 9), directory: UR
         #expect(queryItem(request, "starttime") == "2026-08-16T12:00:00Z")
         #expect(queryItem(request, "endtime") == "2026-08-16T18:00:00Z")
         #expect(queryItem(request, "parameters") == "multiplicity,peak_current,cloud_indicator,ellipse_major")
-        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/0.1")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "RadarView/\(RadarViewVersion.current)")
         #expect(data.coverage == .covered && data.attribution == "Lightning: FMI open data (CC BY 4.0)")
 
         let summary = LightningSummary.compute(data, area: TrombiCase.area)
@@ -340,7 +340,7 @@ private func mockLightningSource(now: Date = utcDate(2026, 12, 9), directory: UR
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("fmi/2026-08-16T12/61_22.json").path))
     }
 
-    @Test func cancellationStopsTheFetch() async throws {
+    @Test(.timeLimit(.minutes(2))) func cancellationStopsTheFetch() async throws {
         let gate = Gate()
         let body = try DataFixtures.data("lightning/fmi_wfs_small.xml")
         let (source, log, _) = try mockLightningSource { _ in
@@ -350,7 +350,8 @@ private func mockLightningSource(now: Date = utcDate(2026, 12, 9), directory: UR
             return response
         }
         let task = Task { try await source.strokes(in: TrombiCase.area.boundingBox, during: TrombiCase.interval) }
-        #expect(await waitUntil { log.count == 1 })
+        await gate.held.wait(for: 1)   // the transfer is under way, held after its first half
+        #expect(log.count >= 1)
         task.cancel()
         let result = await task.result
         #expect(throws: CancellationError.self) { try result.get() }

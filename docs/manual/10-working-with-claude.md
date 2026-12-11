@@ -90,8 +90,13 @@ Things to know:
   lightning and map credits, and "not a warning product".
 - **Measurements come from tools**, not from reading colours off an image. Thresholds are reported as values,
   not verdicts.
+- **Boundaries in station data.** `surface_obs` finds wind-shift passages without a gust threshold (a held turn
+  of 40° or more with a temperature or dew-point change) and fits the front they make: "wind shift
+  12:30–15:20Z, from 347° at 2.8 m/s, 8 stations, moderate".
 - **Loading takes time.** An event can take a minute or more, depending on the network and the cache.
-  `open_event` estimates the memory of the whole load against the 4 GiB cap before it goes far.
+  `open_event` estimates the memory of the whole load against the 4 GiB cap before it goes far, and above
+  90 % of it says what a second radar would need and which `max_volumes_per_radar` leaves room for one. At the
+  cap it stops loading; nothing loaded is dropped.
   `session_status` answers within a second during a load, and calls that need only loaded volumes run as
   usual. A call that needs volumes still loading waits at most about 90 s, then returns saying what it waits
   for and when to call again; Claude can work with what is loaded meanwhile.
@@ -99,9 +104,28 @@ Things to know:
   VAD panel (hodograph and time–height winds) or the environment panel (skew-T and hodograph), as drawn in
   the window.
 - **Couplets are checked gate by gate.** `find_couplets` gives each extreme gate's own reflectivity (TH where
-  DBZH was removed), RHOHV, fold and confidence; a couplet built on a noise gate is rated low and supports no other,
-  and on a low-Nyquist sweep it is compared with the volume's high-Nyquist sweep (`high_nyquist_check`): more than
-  the Nyquist velocity apart at an extreme, it is rated a step lower.
+  DBZH was removed), RHOHV, fold and confidence. The extremes are picked among gates in echo: a stronger noise
+  gate beside one (no echo, or low RHOHV in weak echo) is left out and named in the flags, and the pair, at the
+  echo edge, is rated moderate at most. On a low-Nyquist sweep it is compared with the volume's high-Nyquist
+  sweep (`high_nyquist_check`): more than the Nyquist velocity apart at an extreme, it is rated a step lower,
+  unless the reference gate is an outlier on its own sweep.
+- **A couplet is compact.** `find_couplets` pairs extremes at most max(3 km, 4 beam widths) apart, up to 8 km
+  for mesocyclone shear (ΔV/separation ≥ 2.5 m/s per km), or `max_separation_km`; wider pairs are broad shear,
+  listed with `broad_shear`. Any search circle that covers a couplet returns the same numbers. Two pairs of
+  opposite sense on one extreme gate are flagged as one jet, not rotation, and rated moderate at most, unless one
+  is clearly stronger: 1.5 times the Vrot, or twice the support of the other sense, and corroborated.
+- **Waterspouts and landspouts.** `find_couplets` with `preset: "waterspout"` searches 10 km around the point on
+  the sweeps up to 3° except the 125 m dual-PRF ones (their unfolding errors are as large as the Vrot sought) for
+  Vrot of 3 m/s or more in echo down to 5 dBZ (the noise test still applies), pairs at most 2.5 km apart; weak
+  echo then caps a couplet at moderate rather than low. For AzShear images, set the fine LLSD kernel.
+- **Couplets as tracks.** `find_couplets` with `group_by: "track"` links couplets of one sense over the sweeps of a
+  volume (midpoints within about their half-widths plus 1 km, more with height for tilt) and over volumes (within
+  10 m/s × the time step, 3 km at 5 min, of where the storm motion or the track's own motion puts it; one missing
+  volume is bridged). Pairs flagged as one jet never link. Each track gives its path, depth, Vrot per volume, size,
+  fitted motion beside the storm motion, its members' reliabilities and a reliability of its own with reasons, and a
+  caliper to show its strongest couplet in the window. On Moore (20 May 2013) the tornado is one track of 5 volumes,
+  0.6–1.7 km deep, moving towards 72° at 8.6 m/s, rated higher; at Utö (18 July 2017) the jet pairs make no track
+  above low.
 - **Images count against the client's tool-output limit.** `render_image` returns a copy at most 1280 px on its
   longer side by default (`inline_max_px`, up to 2000); the full-size file is in the output folder.
 - **No web access.** The server only downloads radar, lightning and station data from the supported providers.
@@ -135,10 +159,9 @@ Things that help:
 
 From case (d) in chapter 11, a weak landspout near Tampere, an assessment should read like this:
 
-- the evidence, each item with its reliability: a convergent signature of ΔV 15.4 m/s at 13:40 UTC at 0.87 km,
-  dealiasing FAIR, rated low because its inbound extreme is a noise gate; weak cyclonic couplets of Vrot 6.3–7.6 m/s at
-  13:30–13:35, rated low because they end at noise gates, and broad ones of 5.4–6.6 m/s at 13:25–13:45, rated
-  moderate;
+- the evidence, each item with its reliability: convergent pairs of ΔV 10.0–11.8 m/s at 13:40–13:45 UTC at
+  0.84–2.3 km, dealiasing FAIR, rated moderate; weak cyclonic couplets of Vrot 5.0–6.6 m/s at 13:30–13:45, rated
+  moderate, none of 5 m/s or more at 13:35, and at 13:25 only broad shear (Vrot 6.0 m/s over 4.9 km);
 - what the radar cannot see: the lowest beam's centre is 0.8 km above sea level there, a landspout is far smaller than a
   1.2 km wide beam, and a volume comes every 5 minutes;
 - a conclusion that matches the evidence: consistent with a convergence line and new updrafts, cannot confirm

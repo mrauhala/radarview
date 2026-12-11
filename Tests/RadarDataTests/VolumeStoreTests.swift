@@ -88,7 +88,7 @@ private final class ProgressLog: Sendable {
         #expect(logs.allSatisfy { $0.all.last == 1 })
     }
 
-    @Test func partialDownloadsAreNeverVisible() async throws {
+    @Test(.timeLimit(.minutes(2))) func partialDownloadsAreNeverVisible() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let body = testBytes(40_000)
@@ -104,14 +104,17 @@ private final class ProgressLog: Sendable {
         let destination = store.cacheURL(for: ref)
 
         let download = Task { try await store.localURL(for: ref) }
-        // Half the bytes have arrived and the transfer is held: only a hidden temporary file exists.
-        let partial = await waitUntil {
+        // Two of the four chunks sent and the transfer held: nothing more can arrive, so the store's temporary file
+        // settles at half the bytes. Only that hidden file exists meanwhile.
+        let halfWritten: @Sendable () -> Bool = {
             let hidden = hiddenFiles(in: directory)
             guard hidden.count == 1 else { return false }
             let size = (try? FileManager.default.attributesOfItem(atPath: directory.appendingPathComponent(hidden[0]).path)[.size]) as? Int
             return size == 20_000
         }
-        #expect(partial)
+        await gate.held.wait(for: 1)
+        await until(halfWritten)
+        #expect(halfWritten())
         #expect(!FileManager.default.fileExists(atPath: destination.path))
         #expect(!(await store.isCached(ref)))
 

@@ -52,7 +52,8 @@ public station metadata of NOAA and of EUMETNET OPERA.
 Small samples kept for the tests, each under its provider's terms:
 
 - Finnish Meteorological Institute open data (radar listings, lightning,
-  observations, MEPS model samples): CC BY 4.0.
+  observations, buoy and tide-gauge water temperatures and station lists,
+  MEPS model samples): CC BY 4.0.
 - ERA5 samples: Hersbach et al. (2020), Copernicus Climate Change Service /
   ECMWF, via the ARCO-ERA5 archive; CC BY 4.0. Contains modified Copernicus
   Climate Change Service information. Neither the European Commission nor
@@ -69,7 +70,8 @@ separately from the providers' open archives.
 
 The program credits each source on screen and in exported images.
 
-- Finnish Meteorological Institute open data: CC BY 4.0.
+- Finnish Meteorological Institute open data (radar, lightning, station
+  observations, buoy and tide-gauge water temperatures, MEPS): CC BY 4.0.
 - EUMETNET MeteoGate Open Radar Data (OPERA): licence per provider, mostly
   CC BY 4.0.
 - DMI (Danish Meteorological Institute): CC BY 4.0.
@@ -77,7 +79,7 @@ The program credits each source on screen and in exported images.
 - Deutscher Wetterdienst: CC BY 4.0.
 - NOAA National Weather Service NEXRAD Level II: United States Government
   work, public domain.
-- ERA5 (Copernicus Climate Change Service / ECMWF): CC BY 4.0, with the notice
-  above.
+- ERA5 (Copernicus Climate Change Service / ECMWF; profiles and sea-surface
+  temperature): CC BY 4.0, with the notice above.
 - Open-Meteo.com weather data: CC BY 4.0, free for non-commercial use.
 - IGRA v2 soundings (NOAA NCEI): public domain.

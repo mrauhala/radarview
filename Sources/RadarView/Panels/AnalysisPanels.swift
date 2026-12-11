@@ -187,6 +187,9 @@ final class CellPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     static func toolTip(_ id: String, _ r: CellRow) -> String? {
         var lines: [String] = []
         switch id {
+        case "z":
+            guard !r.maxLeftOut.isEmpty else { return nil }
+            lines = r.maxLeftOut.map { $0.prefix(1).uppercased() + $0.dropFirst() } + ["(ships, masts, clutter: not weather)"]
         case "hhi":
             guard let h = r.hhi else { return nil }
             lines.append(String(format: "HHI %.1f", h) + (r.hhiRange.map { String(format: " (beams allow %.1f–%.1f)", $0.lowerBound, $0.upperBound) } ?? ""))

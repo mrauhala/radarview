@@ -452,24 +452,30 @@ public enum VelocityDealiaser {
     /// sweeps with neither are skipped, their result nil). Sweeps are processed in parallel where they are
     /// independent. Range-folded gates (NEXRAD) are no data for the analysis and stay range folded in VRADDH.
     ///
-    /// - Parameter previous: an earlier volume of the same radar (≤ `maximumPreviousAge` older) carrying
-    ///   dealiased velocity — e.g. `VolumeResult.applied(to:includeConfidence: true)` of the previous call;
-    ///   its `VCONF`, when present, restricts the reference to confident gates. Used for low-Nyquist sweeps as a
-    ///   non-coincident reference (`temporalContinuity`).
+    /// - Parameters:
+    ///   - previous: an earlier volume of the same radar (≤ `maximumPreviousAge` older) carrying
+    ///     dealiased velocity — e.g. `VolumeResult.applied(to:includeConfidence: true)` of the previous call;
+    ///     its `VCONF`, when present, restricts the reference to confident gates. Used for low-Nyquist sweeps as a
+    ///     non-coincident reference (`temporalContinuity`).
+    ///   - isCancelled: checked once per sweep and pass (never per gate); once true the remaining work is skipped
+    ///     and the result has no sweeps (the caller discards it).
     public static func dealias(volume: RadarVolume, options: Options = Options(),
-                               previous: RadarVolume? = nil) -> VolumeResult {
+                               previous: RadarVolume? = nil,
+                               isCancelled: @escaping @Sendable () -> Bool = { false }) -> VolumeResult {
         let start = ContinuousClock.now
         let volume = volume.withDerivedNyquistVelocities()
-        let (all, profile) = works(volume: volume, options: options, previous: previous)
+        let (all, profile) = works(volume: volume, options: options, previous: previous, isCancelled: isCancelled)
 
         // 4. Confidence and output.
         var results = [SweepResult?](repeating: nil, count: volume.sweeps.count)
         let finished = ConcurrentSlots<SweepResult>(count: all.count)
         parallelFor(all.count) { k in
+            guard !isCancelled() else { return }
             var work = all[k]
             work.computeConfidence(options: options)
             finished.set(k, work.result(rawMoment: volume.sweeps[work.index].moments[options.quantity], options: options))
         }
+        guard !isCancelled() else { return VolumeResult(sweeps: results, referenceProfile: nil, milliseconds: 0) }
         for (k, r) in finished.values().enumerated() { results[all[k].index] = r }
         var skipped: [Int: String] = [:]
         let problems = volume.nyquistDerivationProblems()
@@ -483,19 +489,23 @@ public enum VelocityDealiaser {
     }
 
     /// Steps 1–3 of `dealias(volume:)` on a volume whose Nyquist velocities are already derived: the finalised
-    /// per-sweep work (in the order of the candidate sweeps) and the reference profile.
-    static func works(volume: RadarVolume, options: Options, previous: RadarVolume?) -> ([SweepWork], WindProfile?) {
+    /// per-sweep work (in the order of the candidate sweeps) and the reference profile; none once `isCancelled`.
+    static func works(volume: RadarVolume, options: Options, previous: RadarVolume?,
+                      isCancelled: @escaping @Sendable () -> Bool = { false }) -> ([SweepWork], WindProfile?) {
         let candidates = volume.sweeps.indices.filter {
             volume.sweeps[$0].moments[options.quantity] != nil && (volume.sweeps[$0].nyquistVelocity ?? 0) > 0
         }
         // 1. Input checks, dual-PRF, regions, self-anchoring: in parallel.
         let works = ConcurrentSlots<SweepWork>(count: candidates.count)
         parallelFor(candidates.count) { k in
+            guard !isCancelled() else { return }
             let index = candidates[k]
             let sweep = volume.sweeps[index]
             var work = SweepWork(sweep: sweep, index: index, nyquist: sweep.nyquistVelocity ?? 1,
                                  wavelength: volume.wavelength, siteHeight: volume.site.height, options: options)
+            guard !isCancelled() else { return }
             work.unfoldRegions(options: options)
+            guard !isCancelled() else { return }
             if let wind = options.environmentalWind, !wind.isEmpty, options.environmentalWindRole == .override {
                 work.anchorAll(reference: work.reference(profile: wind, beam: options.beam), options: options,
                                anchor: .environmentalWind)
@@ -504,6 +514,7 @@ public enum VelocityDealiaser {
             }
             works.set(k, work)
         }
+        guard !isCancelled() else { return ([], nil) }
         var all = works.values()
         let usable = all.map { !options.validateReferences || $0.statistics.inputQuality.usableAsReference }
 
@@ -528,11 +539,13 @@ public enum VelocityDealiaser {
                 let shared = ConcurrentSlots<SweepWork>(count: all.count)
                 let snapshot = all
                 parallelFor(snapshot.count) { k in
+                    guard !isCancelled() else { return }
                     var work = snapshot[k]
                     work.anchorAll(reference: work.reference(profile: p, beam: options.beam), options: options,
                                    anchor: anchor)
                     shared.set(k, work)
                 }
+                guard !isCancelled() else { return ([], nil) }
                 all = shared.values()
             }
         }
@@ -547,6 +560,7 @@ public enum VelocityDealiaser {
             }
             var done: [Int] = []
             for k in order {
+                guard !isCancelled() else { return ([], nil) }
                 let elevation = all[k].elevation
                 let referenceCandidates = done.filter { usable[$0] && abs(all[$0].elevation - elevation) <= options.maximumElevationGap }
                 if let ref = referenceCandidates.min(by: {
@@ -572,6 +586,7 @@ public enum VelocityDealiaser {
             }
             if options.crossCheckLargeFolds && options.largeFoldMinimumConfidence > 0 {
                 for k in done where Double(all[k].nyquist) < options.referenceNyquist {
+                    guard !isCancelled() else { return ([], nil) }
                     crossCheckLargeFolds(&all, k: k, usable: usable, profile: profileReference, options: options)
                 }
             }

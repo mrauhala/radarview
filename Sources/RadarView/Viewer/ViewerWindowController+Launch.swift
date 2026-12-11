@@ -82,9 +82,11 @@ extension ViewerWindowController {
         }
     }
 
-    /// The launch data on screen: loaded (unless there is none to wait for), no load running, a frame presented.
+    /// The launch data on screen: loaded (unless there is none to wait for), no load running, a saved event's view
+    /// applied (`--open-saved`), a frame presented.
     private func launchReady(waitsForData: Bool) -> Bool {
         (!waitsForData || model.current != nil) && !loader.isBusy && metalView.framesPresented > 0 && renderer.canEncodeFrame
+            && !SavedEventSession.pendingView
     }
 
     /// No volume analysis, cell segmentation or environment fetch in progress; the hail maps on screen computed.

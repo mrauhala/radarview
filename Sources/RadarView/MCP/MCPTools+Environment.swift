@@ -104,6 +104,16 @@ extension MCPToolbox {
                               + ". A freezing level you give (set_view_state analysis.freezing_level_km) still works.")
         }
         if session, fetch { model.environment.adopt(plan, data: data) }
+        // The nearest water temperature and ΔT(water − T850): fetched only when the call fetches.
+        var water: (json: JSONValue, text: String) = (["value_c": .null, "note": "not fetched (fetch false)"], "")
+        if fetch {
+            let profile = data.flatMap { d in
+                d.environment(at: request.focus)?.profile
+                    ?? d.hourly.min { abs($0.validTime.timeIntervalSince(request.focus)) < abs($1.validTime.timeIntervalSince(request.focus)) }
+            }
+            water = await waterTemperatureJSON(at: request.location, time: request.focus, profile: profile, context: context)
+            try checkSession(epoch)
+        }
         // The environment panel (skew-T, hodograph with the VAD and model winds, storm motions) of the viewer's case.
         var panel: (path: String, content: [ContentBlock])?
         if args.bool("image") ?? false, session, data != nil {
@@ -112,7 +122,7 @@ extension MCPToolbox {
                 try RenderPNGCommand.writeEnvironmentPanel(model, key: key, to: url)
             }
         }
-        var result = environmentResult(plan: plan, data: data, session: session, fetched: fetch, image: panel?.path,
+        var result = environmentResult(plan: plan, data: data, session: session, fetched: fetch, water: water, image: panel?.path,
                                        imageNote: (args.bool("image") ?? false) && panel == nil
                                            ? "No image: the panel shows the loaded radar's case (call without lat/lon, fetch true)." : nil)
         result.content += panel?.content ?? []
@@ -154,8 +164,8 @@ extension MCPToolbox {
 
     // MARK: Result
 
-    private func environmentResult(plan: EnvironmentPlan, data: EnvironmentData?, session: Bool, fetched: Bool, image: String? = nil,
-                                   imageNote: String? = nil) -> ToolResult {
+    private func environmentResult(plan: EnvironmentPlan, data: EnvironmentData?, session: Bool, fetched: Bool,
+                                   water: (json: JSONValue, text: String)? = nil, image: String? = nil, imageNote: String? = nil) -> ToolResult {
         let request = plan.request
         var result: [String: JSONValue] = [
             "source": ["id": plan.sourceID.map { .string($0) } ?? .null, "name": .string(plan.sourceName), "reason": .string(plan.reason),
@@ -226,6 +236,10 @@ extension MCPToolbox {
         }
         if !session, data != nil {
             text += " Not applied to the viewer (isotherms, POH, storm motions): environment without lat/lon applies the loaded radar's case."
+        }
+        if let water {
+            result["water_temperature"] = water.json
+            if !water.text.isEmpty { text += " " + water.text }
         }
         if let image { result["image"] = .string(image) }
         if let imageNote { result["image_note"] = .string(imageNote) }

@@ -193,7 +193,7 @@ extension MCPToolbox {
             if let sites = await Self.sites(of: source) { catalogue.append((source, sites)) } else { unavailable.append(source.id) }
         }
         let place = try resolvePlace(args, catalogue: catalogue)
-        var rows: [(distance: Double, json: JSONValue, available: Bool)] = []
+        var rows: [(distance: Double, json: [String: JSONValue], archive: Bool, source: any RadarSource, site: RadarSite)] = []
         var seen: [String: String] = [:]
         for (source, sites) in catalogue {
             for site in sites {
@@ -211,10 +211,10 @@ extension MCPToolbox {
                         let check = catalogueEntry.check(DateInterval(start: time.addingTimeInterval(-1800), duration: 3600), now: Date(),
                                                          sourceName: SourceCatalog.shortName(source.id))
                         switch check {
-                        case .available: retention = ["status": "available"]
-                        case .partly(let m): retention = ["status": "partly", "note": .string(m)]
+                        case .available: retention = ["status": "available", "archive_window": "available"]
+                        case .partly(let m): retention = ["status": "partly", "archive_window": "partly", "note": .string(m)]
                         case .unavailable(let m):
-                            retention = ["status": "unavailable", "note": .string(m)]
+                            retention = ["status": "unavailable", "archive_window": "unavailable", "note": .string(m)]
                             available = false
                         }
                     } else {
@@ -236,33 +236,86 @@ extension MCPToolbox {
                     "retention": retention,
                 ]
                 if let duplicate { row["same_radar_as"] = .string("\(duplicate):\(site.id) (prefer the national source)") }
-                rows.append((r.distance, .object(row), available))
+                rows.append((r.distance, row, available, source, site))
             }
         }
         rows.sort { $0.distance < $1.distance }
-        let best = rows.first { $0.available }?.json
+        // With a time: whether the nearest radars hold volumes then (their archive listings, ±30 min), 4 at a time in
+        // parallel until one has (Moore: the TDWRs, FAA and research radars nearer than KTLX hold none), up to 12.
+        var verified: [Int: VolumePresence] = [:]
+        if let time {
+            let candidates = rows.indices.filter { rows[$0].archive }.prefix(3 * Self.presenceCandidates)
+            var next = candidates.startIndex
+            repeat {
+                let round = candidates[next..<min(next + Self.presenceCandidates, candidates.endIndex)]
+                let answers = await presence.check(round.map { (rows[$0].source, rows[$0].site) }, in: VolumePresenceChecker.window(around: time))
+                for (i, answer) in zip(round, answers) { verified[i] = answer }
+                next = round.endIndex
+            } while next < candidates.endIndex && !verified.values.contains { if case .volumes = $0 { true } else { false } }
+            for i in rows.indices where rows[i].archive {
+                guard case .object(var r) = rows[i].json["retention"] ?? .null else { continue }
+                switch verified[i] {
+                case .volumes(let n)?:
+                    r["volumes_within_30_min"] = .int(n)
+                case .noVolumes?:
+                    r["status"] = "no volumes at this time"
+                    r["note"] = "the archive lists no volume of this radar within 30 min of the time"
+                case .notChecked(let why)?:
+                    r["status"] = "not checked"
+                    r["note"] = .string(why)
+                case nil:
+                    r["status"] = "not checked"
+                    r["note"] = "listed only up to the nearest radar with volumes"
+                }
+                rows[i].json["retention"] = .object(r)
+            }
+        }
+        let withVolumes = { (i: Int) -> Bool in
+            if case .volumes? = verified[i] { return true }
+            return time == nil && rows[i].archive
+        }
+        // The nearest with volumes; else (none verified: listings failed) the nearest not known to lack them, said so.
+        let bestIndex = rows.indices.first(where: withVolumes)
+        let fallbackIndex = bestIndex == nil && time != nil ? rows.indices.first { rows[$0].archive && verified[$0] != .noVolumes } : nil
+        let skippedNearer = (bestIndex ?? fallbackIndex).map { b in rows.indices.filter { $0 < b && verified[$0] == .noVolumes } } ?? []
         var result: [String: JSONValue] = [
             "place": ["name": .string(place.name), "lat": .rounded(place.point.latitude, 4), "lon": .rounded(place.point.longitude, 4),
                       "matched_as": .string(place.match), "other_places_with_this_name": place.namesakesJSON,
                       "note": place.note.map { .string($0) } ?? .null],
             "time": Self.iso(time),
-            "radars": .array(rows.prefix(25).map(\.json)),
-            "recommended": best ?? .null,
+            "radars": .array(rows.prefix(25).map { .object($0.json) }),
+            "recommended": (bestIndex ?? fallbackIndex).map { .object(rows[$0].json) } ?? .null,
             "note": "Beam heights use the 4/3-earth model and each source's nominal lowest elevation (actual scans vary); beam width assumes 1°.",
         ]
+        if fallbackIndex != nil {
+            result["recommended_note"] = "volumes not verified: no archive listing answered; open_event lists them before loading"
+        }
         if !unavailable.isEmpty { result["sources_not_listed"] = .array(unavailable.map { .string($0) }) }
-        let summary: String
-        if let best = rows.first(where: \.available) {
-            summary = "\(rows.count) radar(s) within \(Int(radius / 1000)) km of \(place.name). Nearest with data: "
-                + "\(best.json["site"]?.stringValue ?? "?") (\(best.json["source"]?.stringValue ?? "?")) at \(Int(best.distance / 1000)) km, "
-                + "lowest beam centre ~\(best.json["lowest_beam_centre_km_msl"]?.doubleValue.map { String(format: "%.1f", $0) } ?? "?") km."
+        func name(_ i: Int) -> String {
+            "\(rows[i].json["site"]?.stringValue ?? "?") (\(rows[i].json["source"]?.stringValue ?? "?")) at \(Int(rows[i].distance / 1000)) km"
+        }
+        var summary: String
+        if let b = bestIndex ?? fallbackIndex {
+            summary = "\(rows.count) radar(s) within \(Int(radius / 1000)) km of \(place.name). "
+                + (bestIndex != nil ? (time == nil ? "Nearest with data: " : "Nearest with volumes at that time: ")
+                                    : "Nearest within its archive window (volumes not verified): ")
+                + name(b) + ", lowest beam centre ~"
+                + (rows[b].json["lowest_beam_centre_km_msl"]?.doubleValue.map { String(format: "%.1f", $0) } ?? "?") + " km."
+            if !skippedNearer.isEmpty {
+                summary += " No volumes at that time: " + skippedNearer.map(name).joined(separator: ", ") + "."
+            }
         } else {
             summary = rows.isEmpty ? "No radar within \(Int(radius / 1000)) km of \(place.name)."
+                : rows.contains(where: \.archive) ? "\(rows.count) radar(s) near \(place.name), but none of the nearest has volumes at that time."
                 : "\(rows.count) radar(s) near \(place.name), but none of their sources holds data for that time."
         }
         let also = place.namesakes.prefix(3).map(\.title)
         return .data(summary + (also.isEmpty ? "" : " (Taken as \(place.name); also: \(also.joined(separator: "; ")).)"), .object(result))
     }
+
+    /// Radars whose archives `find_radars` lists at once for volumes at the time asked (the nearest first, in
+    /// parallel; three rounds at most).
+    static let presenceCandidates = 4
 
     // MARK: list_volumes
 

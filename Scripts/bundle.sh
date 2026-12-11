@@ -44,8 +44,10 @@ for file in basemap.bin basemap-places.bin basemap-detail.bin; do
     fi
 done
 
-version="$(git -C "$root" describe --tags --always 2>/dev/null || echo 0.1)"
-short="${RADARVIEW_VERSION:-0.1}"
+# The one version constant (also --version and the User-Agent).
+default_version="$(sed -n 's/.*static let current = "\([^"]*\)".*/\1/p' "$root/Sources/RadarData/Version.swift")"
+version="$(git -C "$root" describe --tags --always 2>/dev/null || echo "$default_version")"
+short="${RADARVIEW_VERSION:-$default_version}"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

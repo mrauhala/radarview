@@ -64,7 +64,9 @@ extension MCPToolbox {
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "bearing_deg": Schema.number("Direction of the line", minimum: 0, maximum: 360),
                     "length_km": Schema.number("Length", minimum: 5, maximum: 600),
-                ], required: ["lat", "lon"], description: "Alternative to start/end: a line through a point."),
+                    "cell": Schema.integer("Track id (list_cells)", minimum: 0),
+                    "radius_km": Schema.number("Cell core nearest lat/lon, within", minimum: 1, maximum: 100),
+                ], description: "Instead of start/end: through lat/lon, or a cell's core (from start, else the radar)."),
                 "top_km": km("Top of the section (km MSL)"), "bottom_km": km("Bottom (km MSL)"),
                 "mode": Schema.string("Sampling between sweeps", enum: ["beam", "nearest", "interpolated"]),
                 "slab_km": Schema.number("Half-width of a slab across the line (0 = a plane)", minimum: 0, maximum: 20),
@@ -93,9 +95,10 @@ extension MCPToolbox {
                     "distance_km": Schema.number("Camera distance (default: frames the box)", minimum: 1, maximum: 2000),
                 ], description: "Orbit camera around the box."),
                 "exaggeration": Schema.number("Vertical exaggeration", minimum: 1, maximum: 20),
-                "floor_dbz": Schema.number("Hide values below this", minimum: -30, maximum: 80),
+                "floor_dbz": Schema.number("Lowest value shown", minimum: -30, maximum: 80),
                 "quality": Schema.string("Brick resolution", enum: ["standard", "high"]),
             ], description: "3D view parameters."),
+            "settings": viewportSettingsSchema,
         ], description: "One viewport.")
         return Schema.object([
             "protocol": Schema.integer("Hanging protocol: 1 single PPI, 2 dual-pol 2×2, 3 quality control, 4 interrogation (PPI, CAPPI, "
@@ -118,6 +121,10 @@ extension MCPToolbox {
                     "window_minutes": Schema.number("± minutes; 0 = half the volume interval", minimum: 0, maximum: 60),
                     "age_colours": Schema.boolean("Colour by age"),
                 ], description: "Lightning overlay (× ground, + cloud)"),
+                "stations": Schema.object([
+                    "on": Schema.boolean("Show (FMI; Finland)"),
+                    "tolerance_minutes": Schema.number("± minutes", minimum: 1, maximum: 30),
+                ], description: "Station plots: barb m/s (full 5), G gust m/s, T Td °C"),
                 "isotherms": Schema.boolean("0/−10/−20 °C lines from the environment (environment tool) in sections, 3D, time–height"),
             ], description: "Overlays and display options."),
             "links": Schema.object([
@@ -141,6 +148,8 @@ extension MCPToolbox {
                 "dim_low_confidence": Schema.boolean("Dim dealiased gates with confidence below 50 %"),
                 "adaptive_range": Schema.boolean("Velocity colour range adapted to the dealiased field (else ±max(NI, 32) m/s)"),
                 "shear_mask": Schema.string("LLSD confidence mask for ASHR/RSHR", enum: ShearConfidenceMask.allCases.map(\.rawValue)),
+                "shear_kernel": Schema.string("LLSD kernel; fine: 1×0.5 km, no median, noisier",
+                                              enum: ShearKernel.allCases.map(\.rawValue)),
             ], description: "Velocity mode and dealiasing options."),
             "analysis": Schema.object([
                 "freezing_level_km": Schema.number("Freezing level (km MSL) for POH in the viewer's cells", minimum: 0, maximum: 6),
@@ -151,7 +160,8 @@ extension MCPToolbox {
                 "speed_ms": Schema.number("Speed", minimum: 0, maximum: 80),
                 "vad": Schema.boolean("Use each volume's VAD mean wind instead (only if its levels reach 4 km AGL)"),
                 "model": Schema.string("From the environment (environment tool)", enum: ["bunkers_right", "bunkers_left", "mean_wind_0_6km"]),
-            ], description: "Storm motion for storm-relative velocity (SRV)."),
+            ], description: "Storm motion for SRV and the couplet checks; from_deg/speed_ms holds for this event only (open_event of another clears it)."),
+            "settings": settingsSchema,
         ], description: "The view document (partial: only what is named changes).")
     }
 
@@ -176,13 +186,18 @@ extension MCPToolbox {
                  for different viewports in one call turn the elevation link off; a viewport index beyond the layout \
                  picks a larger layout. Returns the resulting document and notes on anything not applied as asked.
                  """,
-                 input: Self.viewSchema, annotations: .viewing) { box, args, ctx in
+                 input: Self.setViewSchema, annotations: .viewing) { box, args, ctx in
+                try box.checkSaveAs(args)  // a refused save_as changes nothing
                 try await box.waitForLoad(.time(try box.parseTime(args["time"]?.stringValue, name: "time")), context: ctx)
                 try await box.waitForViewAnalysis(args.raw, context: ctx)
-                var notes = try box.applyView(args.raw)
+                let (view, throughNotes) = try await box.resolveSectionThrough(args.raw, context: ctx)
+                var notes = try throughNotes + box.applyView(view)
                 if args.raw["overlays"]?["lightning"] != nil { notes += await box.settleLightning(ctx) }
-                return .data(notes.isEmpty ? "View updated." : "View updated with notes: " + notes.joined(separator: " "),
-                             ["notes": .array(notes.map { .string($0) }), "view": box.viewState()])
+                if args.raw["overlays"]?["stations"] != nil { notes += await box.settleStations(ctx) }
+                var result: [String: JSONValue] = ["notes": .array(notes.map { .string($0) }), "view": box.viewState()]
+                result["saved_event"] = try box.saveAsIfAsked(args)
+                return .data((notes.isEmpty ? "View updated." : "View updated with notes: " + notes.joined(separator: " "))
+                             + (result["saved_event"]?["name"]?.stringValue.map { " Saved as event \"\($0)\"." } ?? ""), .object(result))
             },
             tool("go_to", "Centre the view on a point",
                  """
@@ -278,12 +293,13 @@ extension MCPToolbox {
                     v["exaggeration"] = .rounded(g.exaggeration, 1)
                 }
                 v["full_coverage"] = .bool(p.region == nil)
-                if let f = p.floor { v["floor"] = .rounded(f, 1) }
+                v["floor_dbz"] = .rounded(Self.visibleFloor(p, quantity: state.quantity), 1)
                 o["volume3d"] = .object(v)
             case .ppi, .hail:
                 break
             }
             if let range = colourRangeJSON(i) { o["colour_range"] = range }
+            o["settings"] = viewportSettings(i)
             if let d = model.derived[safe: i] {
                 o["title"] = .string([d.title, d.detail].filter { !$0.isEmpty }.joined(separator: " — "))
                 if model.lowConfidenceCandidates().contains(i) { o["low_confidence_dimmed"] = .bool(d.lowConfidenceDimmed) }
@@ -324,6 +340,7 @@ extension MCPToolbox {
                 "reflectivity_range": .string(["standard", "snow", "clear_air"][safe: (model.activeRangePreset ?? 0) - 1] ?? "custom"),
                 "labels": .string(model.placeLabels.rawValue),
                 "lightning": lightningState(),
+                "stations": stationsState(),
                 "isotherms": .bool(model.environment.preferences.isotherms),
             ],
             "velocity": [
@@ -331,10 +348,12 @@ extension MCPToolbox {
                 "dim_low_confidence": .bool(model.analysis.settings.dimLowConfidence),
                 "adaptive_range": .bool(model.analysis.settings.adaptiveVelocityRange),
                 "shear_mask": .string(model.analysis.settings.shearMask.rawValue),
+                "shear_kernel": .string(model.analysis.settings.shearKernel.rawValue),
             ],
             "analysis": ["freezing_level_km": model.userFreezingLevel.map { .rounded($0 / 1000, 2) } ?? .null,
                          "freezing_level": .string(model.freezingLevelTitle())],
             "storm_motion": motion,
+            "settings": viewSettings(),
         ]
     }
 
@@ -386,11 +405,16 @@ extension MCPToolbox {
                 }
             }
         }
+        notes += try applyViewportTimes(doc)
         var requested: [(index: Int, sweep: Int)] = []
         for item in doc["viewports"]?.arrayValue ?? [] {
             notes += try applyViewport(item)
             let i = item["index"]?.intValue ?? model.focused
             if item["sweep"] != nil || item["elevation"] != nil, let s = model.viewports[safe: i]?.sweepIndex { requested.append((i, s)) }
+        }
+        // Exact settings after every viewport's named parts (a linked camera of a later viewport would round them).
+        for item in doc["viewports"]?.arrayValue ?? [] {
+            if let s = item["settings"] { notes += try applyViewportSettings(s, viewport: item["index"]?.intValue ?? model.focused) }
         }
         // A sweep asked for and then changed by a later viewport through the elevation link: say so.
         for r in requested {
@@ -427,6 +451,7 @@ extension MCPToolbox {
                 model.notify(.scene)
             }
             if let l = o["lightning"] { applyLightning(l) }
+            if let st = o["stations"] { applyStations(st) }
             if let v = o["isotherms"]?.boolValue, v != model.environment.preferences.isotherms {
                 model.toggleIsotherms()
                 if v, model.environmentCase?.data == nil { notes.append("isotherms are on but no environment is loaded: call environment first.") }
@@ -453,6 +478,7 @@ extension MCPToolbox {
                 // Cycle to it (each step recomputes once; at most two steps).
                 while model.analysis.settings.shearMask != m { model.cycleShearMask() }
             }
+            if let k = v["shear_kernel"]?.stringValue.flatMap(ShearKernel.init(rawValue:)), k != settings.shearKernel { model.cycleShearKernel() }
         }
         if let a = doc["analysis"] {
             if a["freezing_level_estimate"]?.boolValue == true {
@@ -480,6 +506,7 @@ extension MCPToolbox {
                 notes.append("storm_motion needs from_deg and speed_ms (or vad: true).")
             }
         }
+        if let s = doc["settings"] { notes += try applyViewSettings(s) }
         model.interacting = false
         return notes
     }
@@ -514,6 +541,36 @@ extension MCPToolbox {
             "age_colours": .bool(model.lightning.ageColours), "status": .string(model.lightning.shown ? status : "off"),
             "in_view": model.lightning.shown ? .string(model.lightningStatusText) : .null,
             "credit": model.lightningCredits.first.map { .string($0) } ?? .null,
+        ]
+    }
+
+    // MARK: Station plots
+
+    /// `overlays.stations`: the tolerance first, then on/off (the same model calls as the key). The fetch runs in
+    /// the background; the tools that render or report wait for it (`settleStations`).
+    func applyStations(_ st: JSONValue) {
+        if let m = st["tolerance_minutes"]?.doubleValue, m != model.stations.toleranceMinutes { model.setStationTolerance(m) }
+        if let on = st["on"]?.boolValue, on != model.stations.shown { model.toggleStations() }
+    }
+
+    /// The station overlay as get_view_state reports it.
+    func stationsState() -> JSONValue {
+        let status: String
+        switch model.stations.status {
+        case .off: status = "off"
+        case .loading: status = "loading"
+        case .ready: status = "ready"
+        case .noCoverage(let why): status = "no coverage: " + why
+        case .failed(let why): status = "failed: " + why
+        }
+        let layer = model.stations.shown ? model.stationLayer(model.focused) : nil
+        return [
+            "on": .bool(model.stations.shown), "tolerance_minutes": .rounded(model.stations.toleranceMinutes, 1),
+            "status": .string(model.stations.shown ? status : "off"),
+            "in_view": layer.map { .string($0.legend.joined(separator: " · ")) } ?? .null,
+            // Left after thinning; a plot that would cover the colour bar, a legend or the title is not drawn.
+            "after_thinning": layer.map { .int($0.plots.count) } ?? .null,
+            "credit": model.stationCredits.first.map { .string($0) } ?? .null,
         ]
     }
 
@@ -765,7 +822,13 @@ extension MCPToolbox {
         }
         if let mode = v["mode"]?.stringValue, let m = Volume3DMode(rawValue: mode) { p.mode = m }
         if let e = v["exaggeration"]?.doubleValue { p.exaggeration = e }
-        if let f = v["floor_dbz"]?.doubleValue { p.floor = f }
+        if let f = v["floor_dbz"]?.doubleValue {
+            if let shift = Self.opacityShift(showingFrom: f, p, quantity: model.viewports[i].quantity) {
+                p.opacityShift = shift
+            } else {
+                notes.append("floor_dbz has no effect in MIP rendering.")
+            }
+        }
         if let q = v["quality"]?.stringValue, let quality = BrickQuality(rawValue: q) { p.quality = quality }
         model.updateContent(.volume3D(p), viewport: i)
         if let view = v["view"]?.stringValue, let canonical = OrbitCamera.Canonical(rawValue: view) {
@@ -921,7 +984,8 @@ enum MCPCommandTable {
         word("derived", Dictionary(uniqueKeysWithValues: MCPToolbox.derivedNames.map { ($0.lowercased(), ViewerCommand.derived($0)) })),
         simple("toggle_dealiased", .toggleDealiased), simple("toggle_dealias_chain", .toggleDealiasChain),
         simple("dim_low_confidence", .dimLowConfidence), simple("dealias_panel", .dealiasPanel),
-        simple("cycle_shear_mask", .cycleShearMask), simple("adaptive_velocity_range", .adaptiveVelocityRange),
+        simple("cycle_shear_mask", .cycleShearMask), simple("cycle_shear_kernel", .cycleShearKernel),
+        simple("adaptive_velocity_range", .adaptiveVelocityRange),
         simple("storm_motion_from_cell", .stormMotionFromCell), simple("storm_motion_from_vad", .stormMotionFromVAD),
         simple("toggle_cells", .toggleCells), simple("cycle_cell_threshold", .cycleCellThreshold),
         simple("toggle_cell_panel", .toggleCellPanel), simple("like_with_like", .likeWithLike), simple("follow_cell", .followCell),
@@ -936,7 +1000,7 @@ enum MCPCommandTable {
         number("composite_tolerance", 1...30) { .compositeTolerance($0) },
         simple("dual_doppler_lobes", .dualDopplerLobes), simple("toggle_radar_in_composite", .toggleRadarInComposite),
         simple("fetch_environment", .fetchEnvironment), simple("environment_panel", .environmentPanel),
-        simple("toggle_isotherms", .toggleIsotherms),
+        simple("toggle_isotherms", .toggleIsotherms), simple("toggle_stations", .toggleStations),
         word("storm_motion_model", ["bunkers_right": .stormMotionModel("bunkersRight"), "bunkers_left": .stormMotionModel("bunkersLeft"),
                                     "mean_wind_0_6km": .stormMotionModel("meanWind06")]),
         word("dealias_first_guess", ["off": .dealiasFirstGuess("off"), "fallback": .dealiasFirstGuess("fallback"),
@@ -1006,6 +1070,7 @@ enum MCPCommandTable {
         case .dimLowConfidence: model.toggleDimLowConfidence()
         case .dealiasPanel: model.toggleDealiasPanel()
         case .cycleShearMask: model.cycleShearMask()
+        case .cycleShearKernel: model.cycleShearKernel()
         case .adaptiveVelocityRange: model.toggleAdaptiveVelocityRange()
         case .stormMotionFromCell: model.stormMotionFromCell()
         case .stormMotionFromVAD: model.stormMotionFromVAD()
@@ -1014,6 +1079,7 @@ enum MCPCommandTable {
         case .toggleCellPanel: model.toggleCellPanel()
         case .likeWithLike: model.toggleLikeWithLike()
         case .followCell: model.toggleFollowCell()
+        case .sectionThroughCell: model.sectionThroughSelectedCell()
         case .clearCalipers: model.clearCalipers()
         case .vadPanel:
             model.analysis.settings.vadPanel.toggle()
@@ -1032,6 +1098,7 @@ enum MCPCommandTable {
         case .compositeDiagnostic(let n): model.setCompositeDiagnostic(n)
         case .compositeTolerance(let minutes): model.setCompositeTolerance(minutes: minutes)
         case .dualDopplerLobes: model.toggleDualDoppler()
+        case .toggleStations: model.toggleStations()
         case .toggleRadarInComposite: model.toggleRadarInComposite()
         case .fetchEnvironment, .environmentPanel, .toggleIsotherms, .stormMotionModel, .dealiasFirstGuess:
             model.performEnvironmentCommand(command)

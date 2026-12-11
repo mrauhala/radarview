@@ -26,6 +26,7 @@ extension MCPToolbox {
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "start": Schema.time("Start of the event."),
                     "end": Schema.time("End of the event (at most 12 h after start)."),
+                    "saved": Schema.string("A saved event to open (radars, span, view)", maxLength: 120),
                     "max_radars": Schema.integer("Radars to load when picking by place", minimum: 1, maximum: 4, default: 1),
                     "max_volumes_per_radar": Schema.integer("Volume cap per radar (thinned evenly)", minimum: 1, maximum: 36,
                                                             default: EventPlanner.maximumVolumes),
@@ -33,14 +34,14 @@ extension MCPToolbox {
                     "wait": Schema.string("all: return when every volume is loaded (full report). first: return after the first "
                                           + "volume with a job_id; follow the rest with session_status", enum: ["all", "first"],
                                           default: "all"),
-                 ], required: ["start", "end"]),
+                 ]),
                  annotations: ToolAnnotations(readOnly: false, destructive: false, idempotent: true, openWorld: true)) { box, args, ctx in
                 try await box.openEvent(args, ctx)
             },
             tool("session_status", "What is loaded",
                  """
                  Reports the mode (headless or app window), the loaded radars and times, the time shown, the layout, \
-                 analysis still running, memory, live mode and the output folder, and the open_event load: volumes \
+                 analysis still running, memory, live mode, the output folder, saved events, and the open_event load: volumes \
                  loaded of the total, megabytes, the volume being fetched and an ETA while it runs, its full report \
                  when done. Answers at once, also while another call (a long open_event) is running.
                  """,
@@ -69,19 +70,23 @@ extension MCPToolbox {
         var distance: Double?
         /// The place the radars were picked for (nil for named radars).
         var place: MCPPlace?
+        /// Event options (a saved event's `dwd:precip`, `dmi:fullrange`).
+        var options: [String] = []
     }
 
     func openEvent(_ args: MCPArguments, _ context: ToolContext) async throws -> ToolResult {
-        guard let start = try parseTime(args.string("start"), name: "start"),
-              let end = try parseTime(args.string("end"), name: "end", relativeTo: start, isEnd: true) else {
-            throw ToolFailure("start and end are required.")
+        // A saved event gives the radars, the span and (once loaded) the view.
+        let saved = try args.string("saved").map(savedEventForOpening)
+        guard let start = try saved?.start ?? parseTime(args.string("start"), name: "start"),
+              let end = try saved?.end ?? parseTime(args.string("end"), name: "end", relativeTo: start, isEnd: true) else {
+            throw ToolFailure("start and end are required (or saved: the name of a saved event).")
         }
-        guard end > start else { throw ToolFailure("end must be after start.") }
+        guard end > start || (saved != nil && end == start) else { throw ToolFailure("end must be after start.") }
         guard end.timeIntervalSince(start) <= 12 * 3600 else { throw ToolFailure("The range may be at most 12 hours; split longer events.") }
         let perRadar = args.int("max_volumes_per_radar") ?? EventPlanner.maximumVolumes
         let interval = DateInterval(start: start, end: end)
         let waitForAll = (args.string("wait") ?? "all") != "first"
-        let targets = try await eventTargets(args, interval: interval)
+        let targets = if let saved { try await savedEventTargets(saved) } else { try await eventTargets(args, interval: interval) }
         await context.progress(0, of: nil, "Listing volumes of " + targets.prefix(args.strings("sites")?.count ?? (args.int("max_radars") ?? 1))
             .map(\.site.id).joined(separator: ", ") + (args.strings("sites") == nil ? " (or the next nearest radars)" : ""))
 
@@ -96,29 +101,69 @@ extension MCPToolbox {
         }
         // Plan every radar first so progress knows the total. Picking by place, a radar without volumes in the range
         // (not yet built, or down) is skipped for the next nearest one.
-        let byPlace = args.strings("sites") == nil
+        let byPlace = saved == nil && args.strings("sites") == nil
         let wanted = byPlace ? (args.int("max_radars") ?? 1) : targets.count
         var plans: [EventLoadPlan] = []
         var skipped: [JSONValue] = []
-        for target in targets where plans.count < wanted {
+        let place = targets.first?.place
+        var candidates = targets
+        var passedOver: [(distance: Double, entry: JSONValue)] = []
+        if byPlace {
+            // find_radars' rule: the archives of the nearest radars are listed 4 at a time in parallel, and those with no
+            // volume in the range are passed over (Moore, 20 May 2013: the TDWRs, FAA and research radars nearer than
+            // KTLX). A radar whose listing failed or timed out is tried below like any other.
+            var kept: [EventTarget] = []
+            var next = 0
+            while next < candidates.count && kept.count < wanted {
+                try context.checkCancellation()
+                let round = Array(candidates[next..<min(next + MCPToolbox.presenceCandidates, candidates.count)])
+                for (target, answer) in zip(round, await presence.check(round.map { ($0.source, $0.site) }, in: interval)) {
+                    if case .noVolumes = answer {
+                        let entry: JSONValue = ["site": .string(target.site.id), "reason": "no volumes in the range",
+                                                "distance_km": target.distance.map { JSONValue.rounded($0 / 1000, 1) } ?? .null]
+                        passedOver.append((target.distance ?? 0, entry))
+                    } else {
+                        kept.append(target)
+                    }
+                }
+                next += round.count
+            }
+            candidates = kept + candidates[next...]
+        }
+        for target in candidates where plans.count < wanted {
             try context.checkCancellation()
             do {
-                let request = EventRequest(source: target.source.id, place: target.site.id, start: start, end: end)
+                let request = EventRequest(source: target.source.id, place: target.site.id, start: start, end: end, options: target.options)
                 let plan = try await EventPlanner.plan(request, sources: [target.source])
                 let listing = try await EventPlanner.references(for: plan, maximum: perRadar)
                 if byPlace, listing.references.isEmpty {
-                    skipped.append(["site": .string(target.site.id), "reason": "no volumes in the range"])
+                    skipped.append(["site": .string(target.site.id), "reason": "no volumes in the range",
+                                    "distance_km": target.distance.map { .rounded($0 / 1000, 1) } ?? .null])
                     continue
                 }
                 plans.append(EventLoadPlan(target: target, plan: plan, listing: listing, error: nil))
             } catch {
                 if byPlace {
-                    skipped.append(["site": .string(target.site.id), "reason": .string(RadarErrorText.describe(error))])
+                    skipped.append(["site": .string(target.site.id), "reason": .string(RadarErrorText.describe(error)),
+                                    "distance_km": target.distance.map { .rounded($0 / 1000, 1) } ?? .null])
                 } else {
                     plans.append(EventLoadPlan(target: target, plan: nil, listing: nil, error: RadarErrorText.describe(error)))
                 }
             }
         }
+        // A storm motion set by hand for another event (no radar in common, or a span not overlapping its own) does not
+        // carry over: cleared to automatic before anything loads, and said so (`ViewerModel.stormMotionForEvent`).
+        let loadable = plans.filter { $0.listing != nil }.map(\.target.site.id)
+        let motionCleared = loadable.isEmpty ? nil : model.stormMotionForEvent(EventScope(sites: loadable, start: start, end: end))
+        let motionText = motionCleared.map { text in
+            " " + text.prefix(1).uppercased() + text.dropFirst() + ": back to automatic (each volume's VAD mean wind, where deep enough)"
+                + (saved?.view.map { $0["storm_motion"]?["from_deg"] != nil || $0["settings"]?["storm_motion"] != nil } == true
+                    ? " until the saved event's own motion is restored with its view." : ".")
+        } ?? ""
+        // Only the radars passed over that are nearer than the farthest one picked (all of them when none was).
+        let farthest = plans.compactMap(\.target.distance).max() ?? .infinity
+        skipped = (passedOver.filter { $0.distance < farthest }.map(\.entry) + skipped)
+            .sorted { ($0["distance_km"]?.doubleValue ?? 0) < ($1["distance_km"]?.doubleValue ?? 0) }
         let thinning = Self.thinningNote(plans.compactMap { p in
             p.listing.map { (site: p.target.site.id, kept: $0.references.count, total: $0.total, stride: $0.stride) }
         })
@@ -128,9 +173,11 @@ extension MCPToolbox {
         job.planned = plans.flatMap { p in (p.listing?.references ?? []).map { (site: $0.siteID, time: $0.nominalTime) } }
         job.bytesBefore = model.volumes.reduce(0) { $0 + $1.gpu.byteCount }
         loadJob = job
-        let place = targets.first?.place
+        let viewNotes = SavedViewNotes()
         job.task = Task { [weak self] in
             await self?.runLoad(job, plans: plans, skipped: skipped, place: place)
+            // wait=first: a saved event's view once its data is in (wait=all applies it below, after the analysis).
+            if let self, !waitForAll, let view = saved?.view, job.state == .done { viewNotes.notes = self.applySavedView(view) }
         }
 
         // Follow the load: progress while it runs; return when it is over (all) or after its first volume (first).
@@ -155,6 +202,7 @@ extension MCPToolbox {
             let first = model.volumes.first
             let result: JSONValue = [
                 "job_id": .string(job.id), "state": "loading", "load": job.json,
+                "storm_motion_cleared": motionCleared.map { .string($0) } ?? .null,
                 "loaded_volumes": .int(model.volumes.count), "first_loaded": Self.iso(first?.time),
                 "shown_time": Self.iso(model.current?.time),
                 "note": .string("Loading continues in the background. session_status shows the progress and, when it is done, "
@@ -162,14 +210,26 @@ extension MCPToolbox {
                     + "find_couplets, column_history, render_animation) wait for it; single-volume tools use what is loaded."),
             ]
             let memory = job.memoryEstimate.map {
-                String(format: " Plane memory for the whole load: about %.0f MB of the %d MB cap.", Double($0) / 1_048_576,
-                       Self.maximumSessionBytes >> 20)
+                String(format: " Memory for the whole load: about %.0f MB (planes about %.0f MB of the %d MB cap).",
+                       Double($0) / 1_048_576, Double(job.planeEstimate ?? 0) / 1_048_576, Self.maximumSessionBytes >> 20)
             } ?? ""
             return .data("Loading \(job.total) volume(s) of \(job.sites.joined(separator: ", ")) in the background (\(job.id)); "
-                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + memory + thinning, result)
+                         + "the first (\(first.map { ISOTime.string($0.time) } ?? "?")) is shown. \(job.progressText)." + memory + thinning
+                         + Self.skippedText(skipped) + motionText
+                         + (saved?.view != nil ? " The saved view is applied when loading is done." : ""), result)
         }
-        guard let report = job.report, job.state == .done else {
+        guard var report = job.report, job.state == .done else {
             throw ToolFailure(job.error ?? "Loading was cancelled.")
+        }
+        if let view = saved?.view {
+            // The view's derived quantities (VRADDH) first, as set_view_state does; a slow analysis does not stop it.
+            var waited: [String] = []
+            do {
+                try await waitForViewAnalysis(view, context: context)
+            } catch let failure as ToolFailure {
+                waited = [failure.message]
+            }
+            viewNotes.notes = waited + applySavedView(view)
         }
         await context.progress(Double(job.total), of: Double(max(job.total, 1)), "Loaded \(job.loaded) volumes")
         let lines: [String] = report["radars"]?.arrayValue?.compactMap { r in
@@ -177,8 +237,14 @@ extension MCPToolbox {
             if let error = r["error"]?.stringValue { return "\(site) failed (\(error))" }
             return "\(site) \(r["loaded"]?.intValue ?? 0) of \(r["listed"]?.intValue ?? 0)"
         } ?? []
-        var summary = "Loaded \(job.loaded) volume(s): " + lines.joined(separator: "; ") + "." + thinning
+        var summary = "Loaded \(job.loaded) volume(s): " + lines.joined(separator: "; ") + "." + thinning + motionText
+        if let motionCleared, case .object(var o) = report {
+            o["storm_motion_cleared"] = .string(motionCleared)
+            report = .object(o)
+        }
         summary += " Analysis (dealiasing etc.) runs in the background for \(model.analysis.pendingCount) volume(s)."
+        if let warning = report["warning"]?.stringValue { summary += " " + warning }
+        if let warning = report["memory_warning"]?.stringValue { summary += " Memory: " + warning + "." }
         let highNI = report["radars"]?.arrayValue?.flatMap { $0["high_nyquist_low_sweep_volumes"]?.arrayValue ?? [] }.compactMap(\.stringValue) ?? []
         if !highNI.isEmpty {
             summary += " High-Nyquist low sweep (best low-level velocity) in: " + highNI.prefix(8).map { String($0.dropFirst(11)) }
@@ -187,8 +253,27 @@ extension MCPToolbox {
         if let place {
             let also: [String] = place.namesakes.prefix(3).map(\.title)
             summary += "\nRadars picked for \(place.name)" + (also.isEmpty ? "." : "; other places with this name: " + also.joined(separator: "; ") + ".")
+                + Self.skippedText(skipped)
+        }
+        if let saved, case .object(var o) = report {
+            o["saved_event"] = ["name": .string(saved.name), "view_applied": .bool(saved.view != nil),
+                                "view_notes": .array(viewNotes.notes.map { .string($0) })]
+            summary += "\nSaved event \"\(saved.name)\" opened" + (saved.view == nil ? " (it has no saved view)." : " with its view")
+                + (viewNotes.notes.isEmpty ? (saved.view == nil ? "" : ".") : "; notes: " + viewNotes.notes.prefix(4).joined(separator: " "))
+            return .data(summary, .object(o))
         }
         return .data(summary, report)
+    }
+
+    /// " Skipped nearer: tokc (7.4 km, no volumes in the range)." for the radars open_event passed over when picking by
+    /// place; empty when none was.
+    nonisolated static func skippedText(_ skipped: [JSONValue]) -> String {
+        let items = skipped.compactMap { s -> String? in
+            guard let site = s["site"]?.stringValue else { return nil }
+            let km = s["distance_km"]?.doubleValue.map { String(format: "%.1f km, ", $0) } ?? ""
+            return "\(site) (\(km)\(s["reason"]?.stringValue ?? "skipped"))"
+        }
+        return items.isEmpty ? "" : " Skipped nearer: " + items.joined(separator: "; ") + "."
     }
 
     /// A thinned load is never silent (the trombi case loaded 17 of 34 volumes): which radars, how many of how many,
@@ -281,9 +366,7 @@ extension MCPToolbox {
                     job.baseBytes[volume.key] = gpu.byteCount
                     job.loaded += 1
                     // What the analysis has added to this load's volumes so far (it runs behind the load).
-                    let analysed = model.volumes.filter { job.baseBytes[$0.key] != nil && model.analysis.analysis($0.key) != nil }
-                    let base = analysed.reduce(0) { $0 + (job.baseBytes[$1.key] ?? 0) }
-                    if base > 0 { job.analysisGrowth = max(1, Double(analysed.reduce(0) { $0 + $1.gpu.byteCount }) / Double(base)) }
+                    job.measureGrowth(model.volumes) { model.analysis.analysis($0) != nil }
                     job.finish(site: reference.siteID, time: reference.nominalTime)
                     if firstKey == nil {
                         firstKey = volume.key
@@ -366,8 +449,10 @@ extension MCPToolbox {
                                "other_places_with_this_name": place.namesakesJSON]
         }
         if stoppedForMemory {
-            result["warning"] = .string("Stopped loading at the session memory cap (\(Self.maximumSessionBytes >> 30) GiB of planes); narrow the range.")
+            result["warning"] = .string("Stopped loading at the session memory cap (\(Self.maximumSessionBytes >> 30) GiB of planes) after "
+                                        + "\(job.loaded) of \(job.total) volumes: the later ones are not loaded; narrow the range or set max_volumes_per_radar.")
         }
+        if let warning = job.memoryWarning { result["memory_warning"] = .string(warning) }
         job.report = .object(result)
         job.state = .done
         lastEvent = .object(result)
@@ -446,8 +531,8 @@ extension MCPToolbox {
             throw ToolFailure("No radar within \(Int(EventPlanner.maximumDistance / 1000)) km of \(place.name) has data for "
                               + "\(ISOTime.string(interval.start)) – \(ISOTime.string(interval.end)).")
         }
-        // A few more than asked for: open_event skips radars without volumes in the range.
-        return Array(candidates.prefix((args.int("max_radars") ?? 1) + 4))
+        // More than asked for: open_event skips radars without volumes in the range (KTLX is the 6th nearest to Moore).
+        return Array(candidates.prefix(max(3 * MCPToolbox.presenceCandidates, (args.int("max_radars") ?? 1) + 4)))
     }
 
     /// Volumes grouped by scan strategy (elevation set), and the order the strategies came in.
@@ -493,6 +578,7 @@ extension MCPToolbox {
             ])
         }
         let bytes = model.volumes.reduce(0) { $0 + $1.gpu.byteCount }
+        loadJob?.measureGrowth(model.volumes) { model.analysis.analysis($0) != nil }
         var live: JSONValue = .null
         if let session = host.liveSession {
             live = ["site": .string(session.site.id), "source": .string(session.sourceID), "connection": .string(session.connectionSummary)]
@@ -511,6 +597,7 @@ extension MCPToolbox {
             "live": live,
             "last_event": lastEvent ?? .null,
             "load": loadJob?.json ?? .null,
+            "saved_events": savedEventsSummary(),
             "environment": environmentStatus(),
         ]
         var summary = model.volumes.isEmpty ? "Nothing loaded (\(host.modeName))."

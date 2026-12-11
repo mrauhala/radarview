@@ -7,16 +7,18 @@ extension CommandLineOptions {
     /// Options the window (no `--render-png`) acts on; everything else on the command line sets up `--render-png`.
     static let windowOptions: Set<String> = [
         "--latest", "--open-event", "--snapshot", "--snapshot-after", "--exit-after-snapshot", "--keys", "--layout",
-        "--help", "-h", "--version",
+        "--help", "-h", "--version", "--open-saved", "--list-saved",
     ]
     /// Options only the window acts on (`--render-png` ignores them).
-    static let windowOnlyOptions: Set<String> = ["--latest", "--snapshot", "--snapshot-after", "--exit-after-snapshot", "--keys"]
+    static let windowOnlyOptions: Set<String> = ["--latest", "--snapshot", "--snapshot-after", "--exit-after-snapshot", "--keys",
+                                                 "--open-saved"]
 
     /// Commands that open a modal dialog (an alert with a text field, or the Open panel): a launch script would stop at
     /// them, so `--keys` refuses them.
     static func opensDialog(_ command: ViewerCommand) -> Bool {
         switch command {
-        case .open, .openEvent, .stormMotionEntry, .freezingLevelEntry, .floorCeiling, .observerAtCursor, .lightningWindow: true
+        case .open, .openEvent, .stormMotionEntry, .freezingLevelEntry, .floorCeiling, .observerAtCursor, .lightningWindow,
+             .saveEvent: true
         default: false
         }
     }

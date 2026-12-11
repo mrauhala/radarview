@@ -2,6 +2,7 @@ import Foundation
 import RadarCore
 import RadarModel
 import RadarRender
+import Synchronization
 
 /// Serialisable analysis state (part of the viewer's view and tool state).
 nonisolated struct AnalysisSettings: Codable, Hashable, Sendable {
@@ -26,6 +27,8 @@ nonisolated struct AnalysisSettings: Codable, Hashable, Sendable {
     var dimLowConfidence = false
     var dealiasPanel = false
     var shearMask: ShearConfidenceMask = .automatic
+    /// LLSD kernel: standard (2.5 × 0.75 km after a 3×3 median) or fine (1.0 × 0.5 km, no median).
+    var shearKernel: ShearKernel = .standard
     /// Velocity colour range: nil = adaptive (`VelocityRange`: 99th percentile of the echo's |V|, ±8…±100 m/s).
     /// The user's window/level range of the velocity group overrides both.
     var adaptiveVelocityRange = true
@@ -53,6 +56,7 @@ nonisolated struct AnalysisSettings: Codable, Hashable, Sendable {
         dimLowConfidence = try c.decodeIfPresent(Bool.self, forKey: .dimLowConfidence) ?? d.dimLowConfidence
         dealiasPanel = try c.decodeIfPresent(Bool.self, forKey: .dealiasPanel) ?? d.dealiasPanel
         shearMask = try c.decodeIfPresent(ShearConfidenceMask.self, forKey: .shearMask) ?? d.shearMask
+        shearKernel = try c.decodeIfPresent(ShearKernel.self, forKey: .shearKernel) ?? d.shearKernel
         adaptiveVelocityRange = try c.decodeIfPresent(Bool.self, forKey: .adaptiveVelocityRange) ?? d.adaptiveVelocityRange
         dealiasFirstGuess = try c.decodeIfPresent(EnvironmentFirstGuess.self, forKey: .dealiasFirstGuess) ?? d.dealiasFirstGuess
     }
@@ -116,6 +120,12 @@ nonisolated struct CaliperResult: Sendable {
 ///   they are recomputed; dropping older volumes does not (a result chained from a volume no longer loaded
 ///   stays final: live mode drops the oldest volumes while it adds new ones at the end, which simply chain from
 ///   the previous newest).
+///
+/// **Cancellation.** Work nobody will read stops: the running analysis when its volume is removed or replaced
+/// (`sync`, also `ViewerModel.removeAll` when the session is cleared), the running cell analysis when one of its
+/// volumes is removed, and both when the store is released with its model (`deinit`; the background tasks hold
+/// the store weakly). The long loops check at a coarse grain (per sweep and pass, `VelocityDealiaser`), so the
+/// checks cost nothing and a cancelled computation ends within about one sweep's work.
 final class AnalysisStore {
     struct Entry {
         /// The volume as loaded, and its analysis made from it.
@@ -148,6 +158,13 @@ final class AnalysisStore {
     private var order: [String] = []
     private var priority: String?
     private var busy: String?
+    /// The volume being analysed in the background, the flag that stops it and its task.
+    private var running: (base: GPUVolume, flag: CancellationFlag, task: Task<Void, Never>)?
+    /// Calls waiting for the analysis (`MCPToolbox.waitForAnalysis`): while any waits, the work runs at user-initiated
+    /// priority — a caller is blocked on it, and at utility priority a busy machine starves it for minutes.
+    private var waiting = 0
+    /// The computations in flight, set when the store is released (`deinit`).
+    nonisolated let work = AnalysisWork()
     /// Volumes whose GPU upload of the derived planes failed (not retried until the volume is replaced).
     private var failed: Set<String> = []
     private var generations = 0
@@ -167,6 +184,8 @@ final class AnalysisStore {
     var cellAnnotations: [CellAnnotationKey: [MapAnnotation]] = [:]
     private var cellCache: [String: CellFrame] = [:]
     private var cellsBusy = false
+    /// The volumes of the cell analysis running in the background and the flag that stops it.
+    private var cellsRunning: (keys: Set<String>, flag: CancellationFlag)?
     private var cellInputs: (signature: String, volumes: [(key: String, volume: RadarVolume)])?
     private var cellSignature = ""
 
@@ -220,6 +239,10 @@ final class AnalysisStore {
         self.context = context
     }
 
+    deinit {
+        work.cancelAll()
+    }
+
     // MARK: Volumes
 
     /// The loaded volumes changed: analyse new ones (`priority` first), forget removed ones.
@@ -234,10 +257,19 @@ final class AnalysisStore {
         }
         order = volumes.map(\.key)
         self.priority = priority
+        // The volume being analysed was removed or replaced: its result would be discarded, so stop it now.
+        if let busy, let running, entries[busy]?.base !== running.base { running.flag.set() }
+        if let cellsRunning, !cellsRunning.keys.isSubset(of: keys) { cellsRunning.flag.set() }
         pump()
     }
 
     func analysis(_ key: String?) -> VolumeAnalysis? { key.flatMap { entries[$0]?.analysis } }
+
+    /// Whether `key`'s shear products were made with the current LLSD settings (mask and kernel): after a change
+    /// the old products stay shown until the recomputation replaces them.
+    func shearCurrent(_ key: String) -> Bool {
+        analysis(key).map { $0.shearMask == settings.shearMask && $0.shearKernel == settings.shearKernel } ?? false
+    }
 
     /// Volumes still waiting for their derived moments, or for the final (chained) dealiasing.
     var pendingCount: Int {
@@ -246,11 +278,35 @@ final class AnalysisStore {
         return entries.keys.count { $0 != busy && !failed.contains($0) && planner.job(for: $0, finals: finals) != nil } + (busy != nil ? 1 : 0)
     }
 
-    /// A new storm motion: SRV is recomputed for every analysed volume (cheap), the shown one first.
+    /// A new storm motion: SRV is recomputed for every analysed volume (cheap), the shown one first. One set by hand
+    /// (`fixed`) belongs to the event loaded now (`motionScope`).
     func setMotion(_ motion: StormMotion, priority: String?, volumes: [LoadedVolume]) {
         settings.motion = motion
+        if case .fixed = motion { motionScope = loadedScope } else { motionScope = nil }
         self.priority = priority ?? self.priority
         pump()
+    }
+
+    /// The event a storm motion set by hand belongs to: the radars and span loaded when it was set, joined by the same
+    /// event opened again (`keepsManualMotion`). Nil when nothing was loaded then, or when the motion came back with the
+    /// settings of an earlier session: no event is known to be its own.
+    private(set) var motionScope: EventScope?
+
+    /// The radars and time span of the loaded volumes; nil when none is loaded.
+    var loadedScope: EventScope? {
+        guard let first = entries.values.first else { return nil }
+        let times = entries.values.map(\.time)
+        return EventScope(sites: entries.values.map(\.site), start: times.min() ?? first.time, end: times.max() ?? first.time)
+    }
+
+    /// An event is being opened (`ViewerModel.stormMotionForEvent`): whether a storm motion set by hand may stay. It
+    /// stays only for the same event (`EventScope.sameEvent`), which then joins its scope; true when no motion was set
+    /// by hand.
+    func keepsManualMotion(for event: EventScope) -> Bool {
+        guard case .fixed = settings.motion else { return true }
+        guard let scope = motionScope, scope.sameEvent(as: event) else { return false }
+        motionScope = scope.union(event)
+        return true
     }
 
     /// New environment inputs (or the first-guess setting changed): SRV made from the environment and dealiasing
@@ -289,7 +345,9 @@ final class AnalysisStore {
         DealiasChainPlanner(nodes: entries.mapValues { e in
             let current = environmentCurrent(e)
             return DealiasChainPlanner.Node(key: e.key, site: e.site, time: e.time, generation: e.generation, chain: e.analysis?.chain,
-                                            productsCurrent: e.analysis.map { e.motion == settings.motion && $0.shearMask == settings.shearMask } ?? false
+                                            productsCurrent: e.analysis.map {
+                                                e.motion == settings.motion && $0.shearMask == settings.shearMask && $0.shearKernel == settings.shearKernel
+                                            } ?? false
                                                 && current.products,
                                             dealiasCurrent: e.analysis == nil || current.dealias)
         }, chaining: settings.chainVolumes)
@@ -350,22 +408,45 @@ final class AnalysisStore {
         guard busy == nil, !synchronous, let (key, job) = nextJob(), let (entry, previous) = inputs(key, job) else { return }
         busy = key
         let base = entry.base, prior = job == .products ? entry.analysis : nil
-        let motion = settings.motion, mask = settings.shearMask, context = context, provisional = job == .provisional
-        let inputs = environment[key], guess = settings.dealiasFirstGuess
-        Task.detached(priority: .utility) {
-            let result = Self.compute(base: base, products: prior, motion: motion, shearMask: mask,
+        let motion = settings.motion, mask = settings.shearMask, kernel = settings.shearKernel, context = context
+        let provisional = job == .provisional, inputs = environment[key], guess = settings.dealiasFirstGuess
+        let flag = CancellationFlag(), work = work
+        work.begin(flag)
+        // The store weakly: released with its model, it cancels the work (`deinit`) and nothing more is queued.
+        let task = Task.detached(priority: waiting > 0 ? .userInitiated : .utility) { [weak self] in
+            let result = Self.compute(base: base, products: prior, motion: motion, shearMask: mask, shearKernel: kernel,
                                       previous: previous.map { ($0.volume, $0.key, $0.time, $0.generation) },
-                                      provisional: provisional, context: context, environment: inputs, firstGuess: guess)
-            await MainActor.run { self.finish(key, base: base, job: job, motion: motion, result: result) }
+                                      provisional: provisional, context: context, environment: inputs, firstGuess: guess,
+                                      isCancelled: { flag.isSet })
+            let cancelled = flag.isSet
+            work.returned(flag)
+            await self?.finish(key, base: base, job: job, motion: motion, result: cancelled ? nil : result, cancelled: cancelled)
+            // After `finish` (which starts the next job): `work` is idle only when nothing runs or is about to.
+            work.end(flag)
         }
+        running = (base, flag, task)
     }
 
-    private func finish(_ key: String, base: GPUVolume, job: Job, motion: StormMotion, result: (VolumeAnalysis, GPUVolume)?) {
+    /// A call waits for the analysis (`MCPToolbox.waitForAnalysis`; balanced by `endWaiting`): the running work is
+    /// raised to user-initiated priority, and so is the next until no call waits.
+    func beginWaiting() {
+        waiting += 1
+        running?.task.escalatePriority(to: .userInitiated)
+    }
+
+    func endWaiting() {
+        waiting = max(0, waiting - 1)
+    }
+
+    private func finish(_ key: String, base: GPUVolume, job: Job, motion: StormMotion, result: (VolumeAnalysis, GPUVolume)?,
+                        cancelled: Bool = false) {
         busy = nil
+        running = nil
         defer { pump() }
         guard var entry = entries[key], entry.base === base else { return }
         guard let (analysis, augmented) = result else {
-            failed.insert(key)
+            // A cancelled computation's volume is gone (replaced or removed): nothing failed.
+            if !cancelled { failed.insert(key) }
             return
         }
         entry.analysis = analysis
@@ -382,10 +463,11 @@ final class AnalysisStore {
     /// Full analysis (dealiased with `previous` when given), or SRV and LLSD only (`products`: the earlier
     /// analysis, when the storm motion or the shear mask changed), and the augmented volume.
     nonisolated static func compute(base: GPUVolume, products: VolumeAnalysis?, motion: StormMotion,
-                                    shearMask: ShearConfidenceMask,
+                                    shearMask: ShearConfidenceMask, shearKernel: ShearKernel = .standard,
                                     previous: (volume: RadarVolume, key: String, time: Date, generation: Int)?,
                                     provisional: Bool, context: RenderContext, environment: VolumeEnvironmentInputs? = nil,
-                                    firstGuess: EnvironmentFirstGuess = .off) -> (VolumeAnalysis, GPUVolume)? {
+                                    firstGuess: EnvironmentFirstGuess = .off,
+                                    isCancelled: @escaping @Sendable () -> Bool = { false }) -> (VolumeAnalysis, GPUVolume)? {
         var analysis: VolumeAnalysis
         if var a = products {
             let applied = a.applied(to: base.volume)
@@ -395,25 +477,28 @@ final class AnalysisStore {
             a.motion = vector
             a.motionTitle = title
             a.motionFromEnvironment = fromEnvironment
-            a.environmentStamp = fromEnvironment ? environment?.stamp : nil
+            a.environmentStamp = environment?.motions == nil ? nil : environment?.stamp
             a.timings.stormRelative = srv.milliseconds
-            if a.shearMask != shearMask {
-                let shear = VolumeAnalyzer.shear(applied, shearMask: shearMask)
+            if a.shearMask != shearMask || a.shearKernel != shearKernel {
+                let shear = VolumeAnalyzer.shear(applied, shearMask: shearMask, kernel: shearKernel, isCancelled: isCancelled)
                 for i in a.derived.indices {
                     a.derived[i][.azimuthalShear] = shear.moments[i]?[.azimuthalShear]
                     a.derived[i][.radialShear] = shear.moments[i]?[.radialShear]
                 }
                 a.shear = shear.info
                 a.shearMask = shearMask
+                a.shearKernel = shearKernel
                 a.timings.shear = shear.milliseconds
             }
             analysis = a
         } else {
             analysis = VolumeAnalyzer.analyze(base.volume, motion: motion, previous: previous?.volume, shearMask: shearMask,
-                                              environment: environment, dealiasFirstGuess: firstGuess)
+                                              shearKernel: shearKernel, environment: environment, dealiasFirstGuess: firstGuess,
+                                              isCancelled: isCancelled)
             analysis.chain = DealiasChainLink(previousKey: previous?.key, previousTime: previous?.time,
                                               previousGeneration: previous?.generation ?? 0, provisional: provisional)
         }
+        guard !isCancelled() else { return nil }
         let t = ContinuousClock.now
         guard let gpu = try? GPUVolume.augmenting(base, with: analysis.applied(to: base.volume), context: context) else { return nil }
         analysis.timings.augment = t.duration(to: .now).milliseconds
@@ -426,7 +511,7 @@ final class AnalysisStore {
         while let (key, job) = nextJob(), let (entry, previous) = inputs(key, job) {
             let motion = settings.motion
             let result = Self.compute(base: entry.base, products: job == .products ? entry.analysis : nil, motion: motion,
-                                      shearMask: settings.shearMask,
+                                      shearMask: settings.shearMask, shearKernel: settings.shearKernel,
                                       previous: previous.map { ($0.volume, $0.key, $0.time, $0.generation) },
                                       provisional: job == .provisional, context: context, environment: environment[key],
                                       firstGuess: settings.dealiasFirstGuess)
@@ -463,16 +548,28 @@ final class AnalysisStore {
         let volumes = inputs.volumes
         let levels = freezingLevels(volumes.map(\.key)), fields = freezingFields(volumes.map(\.key))
         let minus20 = minus20Levels(volumes.map(\.key))
-        Task.detached(priority: .utility) {
+        let flag = CancellationFlag(), work = work
+        cellsRunning = (Set(volumes.map(\.key)), flag)
+        work.begin(flag)
+        Task.detached(priority: .utility) { [weak self] in
             let result = CellAnalyzer.run(volumes: volumes, threshold: threshold, likeWithLike: like, freezingLevels: levels,
-                                          freezingFields: fields, minus20: minus20, cache: cache)
-            await MainActor.run { self.finishCells(result, signature: inputs.signature) }
+                                          freezingFields: fields, minus20: minus20, cache: cache, isCancelled: { flag.isSet })
+            let cancelled = flag.isSet
+            work.returned(flag)
+            await self?.finishCells(result, signature: inputs.signature, cancelled: cancelled)
+            work.end(flag)
         }
     }
 
-    private func finishCells(_ result: (analysis: CellAnalysis, computed: [String: CellFrame]), signature: String) {
+    private func finishCells(_ result: (analysis: CellAnalysis, computed: [String: CellFrame]), signature: String, cancelled: Bool = false) {
         cellsBusy = false
+        cellsRunning = nil
+        // The frames finished before a cancellation are valid: they stay cached; the rest is discarded.
         cellCache.merge(result.computed) { _, new in new }
+        guard !cancelled else {
+            pumpCells()
+            return
+        }
         // Keep the cache to the frames of loaded volumes.
         let keys = Set(result.analysis.frames.map(\.key))
         if cellCache.count > 400 { cellCache = cellCache.filter { keys.contains(String($0.key.split(separator: "|").first ?? "")) } }
@@ -605,7 +702,119 @@ final class AnalysisStore {
             if !result.isRotational {
                 result.warnings.insert("\(m.sense.rawValue) (extremes along the beam): not rotation, Vrot does not apply", at: 0)
             }
+            // The search picks its extremes among gates with echo (`CoupletCaliper.find`): a stronger gate it left out.
+            for (name, n) in [("outbound", m.outboundNoise), ("inbound", m.inboundNoise)] {
+                guard let n else { continue }
+                result.warnings.append(String(format: "noise gate of %+.1f m/s left out (%@): the %@ extreme is the strongest gate in echo",
+                                              n.gate.velocity, n.reason, name))
+            }
         }
         return result
+    }
+}
+
+/// The background computations of one `AnalysisStore` in flight, each with its cancellation flag. Sendable and apart
+/// from the store, so that the store's release can stop them (`cancelAll` from `deinit`) and a test can wait, event
+/// by event, for them to start and to end.
+nonisolated final class AnalysisWork: Sendable {
+    private struct State {
+        var flags: [ObjectIdentifier: CancellationFlag] = [:]
+        var started = 0
+        var cancelled = 0
+        var startWaiters: [CheckedContinuation<Void, Never>] = []
+        var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let state = Mutex(State())
+
+    init() {}
+
+    /// Computations running now.
+    var running: Int { state.withLock { $0.flags.count } }
+    /// Computations started so far.
+    var started: Int { state.withLock { $0.started } }
+    /// Computations that ended cancelled (their result discarded) so far.
+    var cancelled: Int { state.withLock { $0.cancelled } }
+
+    func begin(_ flag: CancellationFlag) {
+        let waiters = state.withLock { s in
+            s.flags[ObjectIdentifier(flag)] = flag
+            s.started += 1
+            defer { s.startWaiters = [] }
+            return s.startWaiters
+        }
+        for w in waiters { w.resume() }
+    }
+
+    /// The computation returned (its result is about to be installed or discarded).
+    func returned(_ flag: CancellationFlag) {
+        if flag.isSet { state.withLock { $0.cancelled += 1 } }
+    }
+
+    /// The computation and its bookkeeping are over (after the store has started the next one, if any).
+    func end(_ flag: CancellationFlag) {
+        let waiters = state.withLock { s -> [CheckedContinuation<Void, Never>] in
+            s.flags[ObjectIdentifier(flag)] = nil
+            guard s.flags.isEmpty else { return [] }
+            defer { s.idleWaiters = [] }
+            return s.idleWaiters
+        }
+        for w in waiters { w.resume() }
+    }
+
+    func cancelAll() {
+        state.withLock { s in for f in s.flags.values { f.set() } }
+    }
+
+    /// Returns once `count` computations have started (at once if they have).
+    func started(atLeast count: Int) async {
+        while started < count {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let ready = state.withLock { s in
+                    if s.started >= count { return true }
+                    s.startWaiters.append(c)
+                    return false
+                }
+                if ready { c.resume() }
+            }
+        }
+    }
+
+    /// Returns once nothing runs (at once if nothing does).
+    func idle() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let ready = state.withLock { s in
+                if s.flags.isEmpty { return true }
+                s.idleWaiters.append(c)
+                return false
+            }
+            if ready { c.resume() }
+        }
+    }
+}
+
+/// The radars and time span of an event (or of the loaded volumes), for the storm motion set by hand
+/// (`AnalysisStore.motionScope`).
+nonisolated struct EventScope: Hashable, Sendable {
+    /// Radar ids, lower case; empty: not known (local files).
+    var sites: Set<String>
+    var start: Date
+    var end: Date
+
+    init(sites: some Sequence<String>, start: Date, end: Date) {
+        self.sites = Set(sites.map { $0.lowercased() })
+        self.start = min(start, end)
+        self.end = max(start, end)
+    }
+
+    /// The same event: at least one radar in common (radars unknown on either side do not count against it) and spans
+    /// that overlap (touching counts). A different radar set with no radar in common, or the same radar at another time,
+    /// is another event: a storm motion is a property of one storm.
+    func sameEvent(as other: EventScope) -> Bool {
+        (sites.isEmpty || other.sites.isEmpty || !sites.isDisjoint(with: other.sites)) && start <= other.end && other.start <= end
+    }
+
+    func union(_ other: EventScope) -> EventScope {
+        EventScope(sites: sites.union(other.sites), start: min(start, other.start), end: max(end, other.end))
     }
 }
