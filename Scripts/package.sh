@@ -58,6 +58,7 @@ codesign --force --deep -s - "$app"
 
 zip="$root/build/RadarView-$version-macos-arm64.zip"
 rm -f "$zip" "$zip.sha256"
-ditto -c -k --keepParent "$app" "$zip"
+# No resource forks or extended attributes: `unzip` would write them out as `._` files, which break the signature.
+ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$zip"
 (cd "$root/build" && shasum -a 256 "$(basename "$zip")" > "$zip.sha256")
 echo "$zip"
