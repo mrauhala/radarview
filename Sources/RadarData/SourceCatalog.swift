@@ -83,10 +83,26 @@ public enum RetentionCheck: Sendable, Hashable {
     }
 }
 
-/// Static facts about the built-in sources.
+/// Static facts about the built-in sources, and what the configuration says about custom ones.
 public enum SourceCatalog {
-    /// Preferred order when a place could be served by several sources: national services first.
-    public static let preferenceOrder = ["fmi", "dwd", "smhi", "dmi", "meteogate", NEXRADSource.sourceID]
+    /// Preferred order of the built-in sources when a place could be served by several: national services first.
+    public static let builtInPreferenceOrder = ["fmi", "dwd", "smhi", "dmi", "meteogate", NEXRADSource.sourceID]
+
+    /// The built-in order, then the custom sources in the order of the configuration.
+    public static var preferenceOrder: [String] { builtInPreferenceOrder + CustomSourceRegistry.shared.sources.map(\.id) }
+
+    /// The sources searched when none is named (a radar id of any source, the nearest radar to a place): the public
+    /// ones, then the custom sources with a site table. One without a table would have to list its archive (a sign-in,
+    /// days of listings) for every such search, and its radars have no position, so it is searched only when named.
+    public static var implicitOrder: [String] {
+        builtInPreferenceOrder + CustomSourceRegistry.shared.sources.filter(\.hasSiteTable).map(\.id)
+    }
+
+    /// `implicitOrder`, or only the named source.
+    public static func searchOrder(named sourceID: String?) -> [String] {
+        guard let sourceID else { return implicitOrder }
+        return preferenceOrder.filter { $0 == sourceID }
+    }
 
     /// "FMI", "DWD", …
     public static func shortName(_ sourceID: String) -> String {
@@ -98,7 +114,7 @@ public enum SourceCatalog {
         case MeteoGateSource.sourceID: "MeteoGate"
         case NEXRADSource.sourceID: "NEXRAD"
         case "local": "file"
-        default: sourceID
+        default: CustomSourceRegistry.shared.source(id: sourceID)?.shortName ?? sourceID
         }
     }
 
@@ -127,7 +143,7 @@ public enum SourceCatalog {
                             publicationDelay: "a volume every 4–10 min, listed when it ends (5–10 min after its time); "
                                 + "live sweeps from real-time chunks as they complete")
         default:
-            nil
+            CustomSourceRegistry.shared.source(id: sourceID)?.retention
         }
     }
 

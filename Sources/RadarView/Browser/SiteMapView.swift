@@ -48,8 +48,12 @@ struct SiteMapView: View {
     let onSelect: (String) -> Void
     @State private var coastlines = OverviewCoastlines.shared
 
+    /// Sites with a known position (a custom source's discovered sites have none until a file is opened).
+    private var placed: [RadarSite] { sites.filter { $0.latitude.isFinite && $0.longitude.isFinite } }
+
     var body: some View {
         GeometryReader { geometry in
+            let sites = placed
             let projection = Projection(sites: sites, size: geometry.size)
             Canvas { context, _ in
                 var land = Path()

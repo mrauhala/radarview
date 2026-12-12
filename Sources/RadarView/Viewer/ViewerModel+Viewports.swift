@@ -129,6 +129,7 @@ extension ViewerModel {
         case .verticalSection: return .verticalSection(.eastWest(through: centre, length: 200_000))
         case .volume3D: return .volume3D(Volume3DParameters())
         case .hail: return .hail(HailParameters())
+        case .rotationTrack: return .rotationTrack(RotationTrackParameters())
         case .hodograph: return .hodograph
         }
     }
@@ -285,7 +286,7 @@ extension ViewerModel {
             slideSection(delta, viewport: i)
         case .echoTop:
             stepEchoTopThreshold(delta, viewport: i)
-        case .max, .vil, .volume3D, .hail, .hodograph:
+        case .max, .vil, .volume3D, .hail, .rotationTrack, .hodograph:
             if let driver = elevationDriver(i) { stepElevation(delta, viewport: driver) }
         }
     }

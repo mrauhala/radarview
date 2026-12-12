@@ -175,7 +175,8 @@ enum HeadlessEventLoader {
                                                   milliseconds: t0.duration(to: .now).milliseconds))
                         } else {
                             let fetched = try await VolumeLoader.fetch(reference, progress: nil)
-                            let decoded = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context)
+                            let decoded = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context,
+                                                                        siteID: VolumeLoader.sourceSiteID(reference))
                             volumes.append(Volume(reference: reference, gpu: decoded.volume, parts: nil,
                                                   milliseconds: t0.duration(to: .now).milliseconds))
                         }

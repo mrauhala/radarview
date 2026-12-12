@@ -93,6 +93,10 @@ public struct VolumeReference: Sendable, Hashable, Identifiable {
     /// True when the volume is published as several files.
     public var isMultiPart: Bool { !parts.isEmpty }
 
+    /// The radar's id as its source gives it, for volumes whose files carry no network id (IRIS RAW:
+    /// `IRISReader.adoptingSiteID`); "" for files opened directly, which keep the id their file gives.
+    public var sourceSiteID: String { sourceID == "local" ? "" : siteID }
+
     /// The files to fetch: `parts`, or the single `url` as one part.
     public var allParts: [VolumePart] {
         parts.isEmpty ? [VolumePart(url: url, byteCount: byteCount)] : parts
@@ -127,14 +131,17 @@ public protocol RadarSource: Sendable {
     func latestVolumes(site: RadarSite, count: Int) async throws -> [VolumeReference]
 }
 
-/// The built-in remote sources.
+/// The remote sources: the built-in ones, then the custom sources the user configured (`CustomSourceRegistry`).
 public enum RadarSources {
-    public static let all: [any RadarSource] = [FMISource(), DMISource(), SMHISource(), DWDSource(), MeteoGateSource(),
-                                                NEXRADSource()]
+    public static let builtIn: [any RadarSource] = [FMISource(), DMISource(), SMHISource(), DWDSource(), MeteoGateSource(),
+                                                    NEXRADSource()]
 
-    /// The built-in source with the given id ("fmi", "dmi"), if any.
+    /// Built-in sources first, then the configured custom sources (read at each call: the configuration can change).
+    public static var all: [any RadarSource] { builtIn + CustomSourceRegistry.shared.sources }
+
+    /// The source with the given id ("fmi", "dmi", or a custom source's id), if any.
     public static func source(id: String) -> (any RadarSource)? {
-        all.first { $0.id == id }
+        builtIn.first { $0.id == id } ?? CustomSourceRegistry.shared.source(id: id)
     }
 }
 

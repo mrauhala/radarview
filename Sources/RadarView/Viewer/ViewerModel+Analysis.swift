@@ -71,7 +71,8 @@ extension ViewerModel {
         }
         // A new freezing-level estimate changes POH.
         analysis.updateCells(volumes, site: current.map { AnalysisStore.siteID($0.volume) })
-        guard viewports.contains(where: { $0.volumeKey == key }) else {
+        // A rotation track's window holds the radar's earlier volumes too: their shear completes the track.
+        guard viewports.contains(where: { $0.volumeKey == key }) || rotationWindowsContain(key) else {
             notify(.info)
             return
         }

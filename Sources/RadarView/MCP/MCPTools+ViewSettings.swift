@@ -89,6 +89,8 @@ extension MCPToolbox {
             o["vil"] = ["cap_dbz": .rounded(p.cap, 4), "sweeps": Self.sweepsJSON(p.selection)]
         case .hail(let p):
             o["hail"] = ["product": .string(p.product.rawValue)]
+        case .rotationTrack(let p):
+            o["rotation_track"] = ["layer": .string(p.layer.rawValue), "sense": .string(p.sense.rawValue)]
         case .volume3D(let p):
             var v: [String: JSONValue] = [
                 "mode": Self.word(p.mode, Self.modeWords), "preset": .string(p.preset), "quality": Self.word(p.quality, Self.qualityWords),
@@ -197,7 +199,7 @@ extension MCPToolbox {
         var content = model.viewports[i].content
         var notes: [String] = []
         let kindKey = Self.settingsKey(content.kind)
-        for key in ["section", "cappi", "max", "echo_top", "vil", "hail", "volume3d"] where key != kindKey && r.has(key) {
+        for key in ["section", "cappi", "max", "echo_top", "vil", "hail", "rotation_track", "volume3d"] where key != kindKey && r.has(key) {
             _ = r.value(key)
             notes.append("Viewport \(i) shows \(Self.contentName(content)), so settings.\(key) was not applied.")
         }
@@ -245,6 +247,7 @@ extension MCPToolbox {
         case .echoTop: "echo_top"
         case .vil: "vil"
         case .hail: "hail"
+        case .rotationTrack: "rotation_track"
         case .volume3D: "volume3d"
         case .hodograph: "hodograph"
         }
@@ -310,6 +313,10 @@ extension MCPToolbox {
         case .hail(var p):
             if let w = r.word("product", HailProduct.allCases.map { ($0.rawValue, $0) }) { p.product = w }
             return .hail(p)
+        case .rotationTrack(var p):
+            if let w = r.word("layer", RotationTrackLayer.allCases.map { ($0.rawValue, $0) }) { p.layer = w }
+            if let w = r.word("sense", RotationSense.allCases.map { ($0.rawValue, $0) }) { p.sense = w }
+            return .rotationTrack(p)
         case .volume3D(var p):
             if let m = r.word("mode", modeWords) { p.mode = m }
             if let preset = r.nullableString("preset", maxLength: 20) {

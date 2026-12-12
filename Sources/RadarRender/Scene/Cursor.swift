@@ -92,7 +92,7 @@ extension ViewportContent {
             return [.height(p.height)]
         case .max(let p):
             return [.height(p.bottom), .height(p.top)]
-        case .echoTop, .vil, .volume3D, .hail, .hodograph:
+        case .echoTop, .vil, .volume3D, .hail, .rotationTrack, .hodograph:
             return []
         }
     }

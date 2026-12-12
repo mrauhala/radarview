@@ -90,7 +90,7 @@ enum VolumeLoader {
         let t1 = ContinuousClock.now
         try Task.checkCancellation()
         let gpu = try await Task.detached(priority: .userInitiated) {
-            try GPUVolume.upload(assembled.volume, context: context)
+            try GPUVolume.upload(IRISReader.adoptingSiteID(sourceSiteID(reference), for: assembled.volume), context: context)
         }.value
         let t2 = ContinuousClock.now
         // Download and read are not separable here; the read share is in `download` unless all was cached.
@@ -100,15 +100,22 @@ enum VolumeLoader {
         return (gpu, PartsSummary(assembled), timings)
     }
 
+    /// The site id a radar source gave `reference`, for volumes whose files carry no network id (IRIS RAW,
+    /// `IRISReader.adoptingSiteID`); "" for files opened directly, which keep the id their file gives.
+    nonisolated static func sourceSiteID(_ reference: VolumeReference) -> String {
+        reference.sourceID == VolumeReference.local(URL(fileURLWithPath: "/")).sourceID ? "" : reference.siteID
+    }
+
     /// Reads `url` (all quantities, or only `quantities`) and makes every plane GPU-visible. Runs in a detached task.
+    /// `siteID`: the source's id for the radar (`sourceSiteID`), adopted by IRIS volumes.
     /// A downloaded (cached) file that cannot be read is deleted, so the next open downloads it again.
-    nonisolated static func decode(url: URL, quantities: Set<Quantity>?, context: RenderContext)
+    nonisolated static func decode(url: URL, quantities: Set<Quantity>?, context: RenderContext, siteID: String = "")
         async throws -> (volume: GPUVolume, readMilliseconds: Double, uploadMilliseconds: Double) {
         try await Task.detached(priority: .userInitiated) {
             let t0 = ContinuousClock.now
             let volume: RadarVolume
             do {
-                volume = try ODIMReader.read(url: url, quantities: quantities)
+                volume = try IRISReader.adoptingSiteID(siteID, for: ODIMReader.read(url: url, quantities: quantities))
             } catch {
                 VolumeStore.shared.discardUnreadable(url)
                 throw error

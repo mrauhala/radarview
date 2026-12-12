@@ -59,6 +59,7 @@ extension ViewerModel {
     /// Recomputes what every viewport shows (layer, scale, title, badge, message).
     func rebuildDerived(now: Date = Date()) {
         scheduleHailMaps()
+        scheduleRotationTracks()
         derived = viewports.indices.map { makeDerived($0, now: now) }
         // 3D views whose data-driven defaults changed with the data (composites need their derived layer first).
         for i in refresh3DDefaults() { derived[i] = makeDerived(i, now: now) }
@@ -68,6 +69,7 @@ extension ViewerModel {
     func rebuildDerived(_ i: Int) {
         guard derived.indices.contains(i), viewports.indices.contains(i) else { return rebuildDerived() }
         if viewports[i].content.kind == .hail { scheduleHailMaps() }
+        if viewports[i].content.kind == .rotationTrack { scheduleRotationTracks() }
         derived[i] = makeDerived(i, now: Date())
         for j in refresh3DDefaults() { derived[j] = makeDerived(j, now: Date()) }
     }
@@ -97,6 +99,12 @@ extension ViewerModel {
         }
         let volume = loaded.volume
         let site = Presentation.siteLabel(volume)
+        if case .rotationTrack(let p) = state.content {
+            // From the analysis' shear whatever the viewport's quantity (the reflectivity mask reads DBZH itself).
+            d = makeRotationTrackDerived(i, d, loaded: loaded, parameters: p, prefix: prefix)
+            d.badge = Presentation.recentAgeBadge(from: volume.nominalTime, now: now)
+            return d
+        }
         if state.content.kind == .hodograph {
             // A chart of the volume's wind profile (`hodographChart`): no quantity, no colour scale.
             d.title = prefix + [site, what].joined(separator: " · ")
@@ -414,7 +422,11 @@ extension ViewerModel {
         for i in viewports.indices where viewports[i].content.kind != .hodograph {
             let letter = viewportLetter(i)
             let d = derived[safe: i] ?? ViewportDerived()
-            if case .hail(let p) = viewports[i].content, !viewports[i].composite, let probe = hailProbe(i, cursor: cursor) {
+            if case .rotationTrack(let p) = viewports[i].content, !viewports[i].composite, let probe = rotationProbe(i, cursor: cursor) {
+                lines.append(ProbeLine(letter: several ? letter : "", quantity: "ASHR " + p.layer.title, value: probe.line.value,
+                                       context: probe.line.context, isSource: i == source && several, hasValue: probe.line.hasValue))
+                if !probe.listing.isEmpty, column == nil || i == source { column = (i, probe.listing) }
+            } else if case .hail(let p) = viewports[i].content, !viewports[i].composite, let probe = hailProbe(i, cursor: cursor) {
                 lines.append(ProbeLine(letter: several ? letter : "", quantity: p.product.title, value: probe.line.value,
                                        context: probe.line.context, isSource: i == source && several, hasValue: probe.line.hasValue))
                 // The column listing of the source view, else the first hail view.

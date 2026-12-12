@@ -84,6 +84,9 @@ public struct LiveFeedPlan: Sendable {
                       feed: NEXRADLiveFeed(source: nexrad)),
             ], dualPolExpected: false)
         default:
+            if let custom = sources.first(where: { $0.id == sourceID }) as? CustomRadarSource {
+                throw CustomSourceError.noLiveMode(source: custom.name)
+            }
             throw RadarDataError.unknownSite(source: sourceID, siteID: site.id)
         }
     }

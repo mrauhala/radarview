@@ -54,7 +54,9 @@ final class LoadCoordinator {
             let name = url.lastPathComponent
             return name.firstMatch(of: /\d{12}/).map { String($0.output) + name } ?? name
         }
-        let references = files.sorted { stamp($0) < stamp($1) }.map { VolumeReference.local($0.standardizedFileURL) }
+        // IRIS RAW files of one volume (same stamp, site and task family: `<family>_A`, `<family>_B`, …) load as one
+        // multi-part volume (`IRISFileName`); every other file on its own.
+        let references = VolumeReference.localVolumes(files.sorted { stamp($0) < stamp($1) }.map(\.standardizedFileURL))
         load(references, attribution: nil, selectLast: true)
     }
 
@@ -176,7 +178,8 @@ final class LoadCoordinator {
                     defer { Task { await limiter.release() } }
                     try Task.checkCancellation()
 
-                    let full = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context)
+                    let full = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context,
+                                                             siteID: VolumeLoader.sourceSiteID(reference))
                     timings.read = full.readMilliseconds
                     timings.upload = full.uploadMilliseconds
                     loaded = LoadedVolume(key: key, reference: reference, gpu: full.volume, timings: timings,

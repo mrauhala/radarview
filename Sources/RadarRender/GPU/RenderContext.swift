@@ -76,7 +76,7 @@ public final class RenderContext: @unchecked Sendable {
         ppiDebugPipeline = try pipeline("PPI debug", vertex: "ppiVertex", fragment: "ppiDebugFragment",
                                         format: Self.debugPixelFormat, blending: false)
         productGridPipeline = try pipeline("Product grid", vertex: "productGridVertex", fragment: "productGridFragment",
-                                           format: colorPixelFormat, blending: false)
+                                           format: colorPixelFormat, blending: true)
         linePipeline = try pipeline("Lines", vertex: "geoLineVertex", fragment: "geoLineFragment", format: colorPixelFormat, blending: true)
         rectPipeline = try pipeline("Rects", vertex: "rectVertex", fragment: "rectFragment", format: colorPixelFormat, blending: true)
         glyphPipeline = try pipeline("Glyphs", vertex: "glyphVertex", fragment: "glyphFragment", format: colorPixelFormat, blending: true)

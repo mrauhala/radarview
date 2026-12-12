@@ -16,6 +16,8 @@ public actor VolumeStore {
     public nonisolated let cacheDirectory: URL
     public nonisolated let byteLimit: Int
     nonisolated let session: URLSession
+    /// The download path of a custom source (signed S3, SFTP) by source id; nil: a plain GET.
+    nonisolated let transports: @Sendable (String) -> (any VolumeTransport)?
 
     /// Hidden temporary files older than this are leftovers from a crash and are deleted during eviction.
     static let stalePartAge: TimeInterval = 3600
@@ -43,16 +45,21 @@ public actor VolumeStore {
     private var estimatedBytes: Int?
 
     public init(cacheDirectory: URL? = nil, session: URLSession? = nil, byteLimit: Int = 20 << 30) {
+        self.init(cacheDirectory: cacheDirectory, session: session, byteLimit: byteLimit,
+                  transports: { CustomSourceRegistry.shared.transport(forSourceID: $0) })
+    }
+
+    init(cacheDirectory: URL?, session: URLSession?, byteLimit: Int,
+         transports: @escaping @Sendable (String) -> (any VolumeTransport)?) {
         self.cacheDirectory = cacheDirectory ?? Self.defaultCacheDirectory()
         self.session = session ?? RadarHTTP.session
         self.byteLimit = max(0, byteLimit)
+        self.transports = transports
     }
 
+    /// `~/Library/Caches/RadarView/volumes` (`RADARVIEW_CACHE_DIR/volumes` when that is set).
     static func defaultCacheDirectory() -> URL {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return caches.appendingPathComponent("RadarView", isDirectory: true)
-            .appendingPathComponent("volumes", isDirectory: true)
+        ListingDiskCache.cacheRoot().appendingPathComponent("volumes", isDirectory: true)
     }
 
     // MARK: - Public API
@@ -68,7 +75,7 @@ public actor VolumeStore {
             return reference.url
         }
         return try await fetch(url: reference.url, expectedBytes: reference.byteCount,
-                               destination: cacheURL(for: reference), progress: progress)
+                               destination: cacheURL(for: reference), transport: transports(reference.sourceID), progress: progress)
     }
 
     /// Local file of one part of a multi-part volume, downloading it if needed (same sharing, cancellation and
@@ -80,10 +87,11 @@ public actor VolumeStore {
             return part.url
         }
         return try await fetch(url: part.url, expectedBytes: part.byteCount,
-                               destination: cacheURL(for: part, of: reference), progress: progress)
+                               destination: cacheURL(for: part, of: reference), transport: transports(reference.sourceID),
+                               progress: progress)
     }
 
-    private func fetch(url: URL, expectedBytes: Int?, destination: URL,
+    private func fetch(url: URL, expectedBytes: Int?, destination: URL, transport: (any VolumeTransport)?,
                        progress: (@Sendable (Double) -> Void)?) async throws -> URL {
         if FileManager.default.fileExists(atPath: destination.path) {
             Self.touch(destination)
@@ -93,7 +101,8 @@ public actor VolumeStore {
         try Task.checkCancellation()
 
         let key = destination.path
-        let download = downloads[key] ?? startDownload(url: url, expectedBytes: expectedBytes, to: destination, key: key)
+        let download = downloads[key] ?? startDownload(url: url, expectedBytes: expectedBytes, to: destination, key: key,
+                                                       transport: transport)
         let generation = download.generation
         nextID += 1
         let waiterID = nextID
@@ -175,7 +184,8 @@ public actor VolumeStore {
 
     // MARK: - Download bookkeeping
 
-    private func startDownload(url: URL, expectedBytes expected: Int?, to destination: URL, key: String) -> Download {
+    private func startDownload(url: URL, expectedBytes expected: Int?, to destination: URL, key: String,
+                               transport: (any VolumeTransport)?) -> Download {
         nextID += 1
         let generation = nextID
         let fanout = ProgressFanout()
@@ -186,7 +196,7 @@ public actor VolumeStore {
             let outcome: Result<Void, any Error>
             do {
                 try await Self.download(url: url, to: destination, session: session,
-                                        expectedBytes: expected, progress: fanout)
+                                        expectedBytes: expected, progress: fanout, transport: transport)
                 outcome = .success(())
             } catch {
                 outcome = .failure(error)
@@ -232,10 +242,11 @@ public actor VolumeStore {
 
     // MARK: - Transfer
 
-    /// Streams `url` into a temporary file beside `destination` and renames it into place.
+    /// Streams `url` into a temporary file beside `destination` (through `transport` when given) and renames it into
+    /// place.
     @concurrent
     static func download(url: URL, to destination: URL, session: URLSession,
-                         expectedBytes: Int?, progress: ProgressFanout) async throws {
+                         expectedBytes: Int?, progress: ProgressFanout, transport: (any VolumeTransport)? = nil) async throws {
         let fileManager = FileManager.default
         let directory = destination.deletingLastPathComponent()
         do {
@@ -250,6 +261,23 @@ public actor VolumeStore {
         var moved = false
         defer { if !moved { try? fileManager.removeItem(at: partURL) } }
 
+        if let transport {
+            try await transport.download(url, to: partURL, expectedBytes: expectedBytes, progress: progress)
+        } else {
+            try await transfer(url: url, to: partURL, session: session, expectedBytes: expectedBytes, progress: progress)
+        }
+        try Task.checkCancellation()
+        // rename(2) is atomic within a volume and replaces any file that appeared meanwhile.
+        guard rename(partURL.path, destination.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            throw RadarDataError.fileSystem(path: destination.path, reason: "cannot move download into place: \(reason)")
+        }
+        moved = true
+    }
+
+    /// A plain GET streamed into `partURL`.
+    private static func transfer(url: URL, to partURL: URL, session: URLSession, expectedBytes: Int?,
+                                 progress: ProgressFanout) async throws {
         let handle: FileHandle
         do {
             handle = try FileHandle(forWritingTo: partURL)
@@ -266,13 +294,6 @@ public actor VolumeStore {
             try? handle.close()
             throw error
         }
-        try Task.checkCancellation()
-        // rename(2) is atomic within a volume and replaces any file that appeared meanwhile.
-        guard rename(partURL.path, destination.path) == 0 else {
-            let reason = String(cString: strerror(errno))
-            throw RadarDataError.fileSystem(path: destination.path, reason: "cannot move download into place: \(reason)")
-        }
-        moved = true
     }
 
     // MARK: - Eviction
@@ -384,11 +405,19 @@ final class StreamingTransfer: NSObject, URLSessionDataDelegate, Sendable {
     private let state: Mutex<State>
     private let url: URL
     private let progress: ProgressFanout
+    /// Signed requests: a redirect is not followed (its 3xx is reported), so credentials never reach another host.
+    private let refusesRedirects: Bool
 
-    init(handle: FileHandle, url: URL, expectedBytes: Int?, progress: ProgressFanout) {
+    init(handle: FileHandle, url: URL, expectedBytes: Int?, progress: ProgressFanout, refusesRedirects: Bool = false) {
         state = Mutex(State(handle: handle, expected: Int64(expectedBytes ?? 0)))
         self.url = url
         self.progress = progress
+        self.refusesRedirects = refusesRedirects
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(refusesRedirects ? nil : request)
     }
 
     func run(session: URLSession, request: URLRequest) async throws {

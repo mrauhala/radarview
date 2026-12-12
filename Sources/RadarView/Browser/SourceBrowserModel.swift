@@ -18,7 +18,8 @@ final class SourceBrowserModel {
         var title: String { self == .latest ? "Latest" : "UTC range" }
     }
 
-    let sources: [any RadarSource] = RadarSources.all
+    /// Built-in sources, then the user's custom sources (updated when the configuration changes).
+    private(set) var sources: [any RadarSource] = RadarSources.all
     private(set) var sourceID: String
     private(set) var sites: [RadarSite] = []
     private(set) var siteID: String
@@ -65,6 +66,24 @@ final class SourceBrowserModel {
     init() {
         sourceID = Preferences.sourceID
         siteID = Preferences.siteID
+        customSourcesObserver = NotificationCenter.default.addObserver(forName: CustomSourceRegistry.didChange, object: nil,
+                                                                       queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.customSourcesChanged() }
+        }
+    }
+
+    @ObservationIgnored private var customSourcesObserver: (any NSObjectProtocol)?
+
+    /// The configuration was reloaded: the list follows it; a custom source that is listed is listed again (its
+    /// definition may have changed), one that is gone gives way to the first source.
+    private func customSourcesChanged() {
+        sources = RadarSources.all
+        if source == nil, let first = sources.first {
+            selectSource(first.id)
+        } else if CustomSourceRegistry.shared.source(id: sourceID) != nil {
+            volumes = []
+            refresh(reloadSites: true)
+        }
     }
 
     var source: (any RadarSource)? { sources.first { $0.id == sourceID } }

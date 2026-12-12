@@ -21,7 +21,8 @@ struct MCPPlace {
 }
 
 extension MCPToolbox {
-    static let sourceIDs = RadarSources.all.map(\.id)
+    /// Source ids: the built-in ones and those of custom sources (configured by the user, so not an enum).
+    static let sourceIDPattern = "^[a-z][a-z0-9_-]{1,31}$"
 
     /// Nominal lowest PPI elevation of each source's radars (scan strategies vary by radar and era).
     static func nominalLowestElevation(_ sourceID: String) -> Double {
@@ -35,8 +36,8 @@ extension MCPToolbox {
         [
             tool("list_sources", "List radar data sources",
                  """
-                 Lists the public radar data sources RadarView can read (FMI, DMI, SMHI, DWD, EUMETNET MeteoGate/OPERA, \
-                 NOAA NEXRAD), with how far back each keeps data, publication delay, attribution and number of radars. \
+                 Lists the radar data sources RadarView can read (FMI, DMI, SMHI, DWD, EUMETNET MeteoGate/OPERA, \
+                 NOAA NEXRAD, and the user's own archives), with how far back each keeps data, publication delay, attribution and number of radars. \
                  Use it to know whether a past event can still be downloaded at all.
                  """,
                  input: Schema.object([:]), annotations: ToolAnnotations(readOnly: true, idempotent: true, openWorld: true)) { box, _, _ in
@@ -59,7 +60,7 @@ extension MCPToolbox {
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "radius_km": Schema.number("Search radius around the place", minimum: 10, maximum: 400, default: 250),
                     "time": Schema.time("Time of interest, to check data retention."),
-                    "source": Schema.string("Only this source", enum: Self.sourceIDs),
+                    "source": Schema.string("Only this source", pattern: Self.sourceIDPattern),
                  ]),
                  annotations: ToolAnnotations(readOnly: true, idempotent: true, openWorld: true)) { box, args, _ in
                 try await box.findRadars(args)
@@ -73,7 +74,7 @@ extension MCPToolbox {
                  """,
                  input: Schema.object([
                     "source": Schema.string("Source id (default: the first source, national services first, with this radar and time)",
-                                            enum: Self.sourceIDs),
+                                            pattern: Self.sourceIDPattern),
                     "site": Schema.string("Radar id, e.g. fikuo", maxLength: 40),
                     "start": Schema.time("Start of the range."),
                     "end": Schema.time("End of the range (at most 24 h after start)."),
@@ -89,14 +90,17 @@ extension MCPToolbox {
     func listSources() async throws -> ToolResult {
         var rows: [JSONValue] = []
         for source in RadarSources.all {
-            let sites = await Self.sites(of: source)
+            // A custom source without a site table would have to list its archive to count its radars.
+            let custom = source as? CustomRadarSource
+            let sites = custom?.hasSiteTable == false ? nil : await Self.sites(of: source)
             let retention = SourceCatalog.retention(source.id)
             rows.append([
                 "id": .string(source.id), "name": .string(source.name), "short_name": .string(SourceCatalog.shortName(source.id)),
-                "retention": .string(retention?.summary), "earliest_available": Self.iso(retention?.earliest(now: Date())),
+                "retention": .string(retention?.summary), "earliest_available": Self.iso(retention.flatMap { r in r.earliest(now: Date()).timeIntervalSince1970 > 0 ? r.earliest(now: Date()) : nil }),
                 "publication": .string(retention?.publicationDelay),
                 "radars": .int(sites?.count), "attribution": .string(source.attribution),
                 "nominal_lowest_elevation_deg": .number(Self.nominalLowestElevation(source.id)),
+                "custom": .bool(custom != nil),
             ])
         }
         return .data("\(rows.count) sources. Rolling sources (SMHI 24 h, DWD 48 h, MeteoGate ~2 days, DMI 180 days) cannot serve older events; "
@@ -189,7 +193,7 @@ extension MCPToolbox {
         let sources = RadarSources.all.filter { args.string("source") == nil || $0.id == args.string("source") }
         var catalogue: [(source: any RadarSource, sites: [RadarSite])] = []
         var unavailable: [String] = []
-        for source in SourceCatalog.preferenceOrder.compactMap({ id in sources.first { $0.id == id } }) {
+        for source in SourceCatalog.searchOrder(named: args.string("source")).compactMap({ id in sources.first { $0.id == id } }) {
             if let sites = await Self.sites(of: source) { catalogue.append((source, sites)) } else { unavailable.append(source.id) }
         }
         let place = try resolvePlace(args, catalogue: catalogue)

@@ -8,6 +8,8 @@ if CommandLine.arguments.count > 2, ["--fetch", "--live-demo"].contains(CommandL
     print(CommandLineOptions.usage)
     exit(0)
 }
+// The user's own archives (sources.json, Settings ▸ Sources) take part in every mode below.
+CustomSourcesFile.load(reportProblems: true)
 if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--fetch" {
     exit(FetchCommand.run(Array(CommandLine.arguments.dropFirst(2))))
 }
@@ -57,6 +59,7 @@ let delegate = AppDelegate(launchFiles: options.files, latest: options.latest, l
 delegate.openEvent = options.openEvent  // MARK: Live (M4)
 delegate.openSaved = options.openSaved
 app.delegate = delegate
+CustomSourcesFile.startWatching()
 app.setActivationPolicy(.regular)
 app.appearance = NSAppearance(named: .darkAqua)
 app.run()

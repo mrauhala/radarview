@@ -361,7 +361,8 @@ final class LiveSession {
                     timings = assembled.timings
                 } else {
                     let fetched = try await VolumeLoader.fetch(reference, progress: nil)
-                    let decoded = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context)
+                    let decoded = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: context,
+                                                                siteID: VolumeLoader.sourceSiteID(reference))
                     gpu = decoded.volume
                     timings = LoadTimings(download: fetched.milliseconds, read: decoded.readMilliseconds, upload: decoded.uploadMilliseconds)
                 }

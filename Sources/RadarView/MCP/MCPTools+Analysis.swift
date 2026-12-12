@@ -532,6 +532,7 @@ extension MCPToolbox {
             "sweeps": .array(rows), "range_flags": .array(rangeFlags.map { .string($0) }),
         ]
         if let difference, let pair { result["difference"] = Self.differenceJSON(difference, sweeps: pair) }
+        if let tracks = rotationTracksAt(p) { result["rotation_track"] = tracks }
         let low = rows.first.flatMap { $0["values"]?.objectValue }
         let z = (low?["DBZH"] ?? low?["TH"]).map { $0.doubleValue.map { String(format: "%.1f dBZ", $0) } ?? ($0.stringValue ?? "?") } ?? "n/a"
         return .data("\(loaded.siteID) \(ISOTime.string(loaded.time)) at \(String(format: "%.4f, %.4f", p.latitude, p.longitude)): "

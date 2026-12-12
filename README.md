@@ -4,9 +4,9 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 RadarView is a native macOS viewer for weather radar volumes, written for Macs with Apple silicon. It reads
-ODIM HDF5 and NEXRAD Level II data, loads public archives and live feeds, and shows a volume as plan views,
-vertical sections, CAPPI, MAX and 3D, side by side. It dealiases velocity, measures couplets, tracks cells and
-computes column products, and it states how reliable each number is.
+ODIM HDF5, NEXRAD Level II and IRIS RAW data, loads public archives and live feeds, and shows a volume as plan
+views, vertical sections, CAPPI, MAX and 3D, side by side. It dealiases velocity, measures couplets, tracks cells
+and computes column products, and it states how reliable each number is.
 
 It is written for forecasters, radar meteorologists and researchers.
 
@@ -57,7 +57,8 @@ It is written for forecasters, radar meteorologists and researchers.
 
 **Data handling**
 
-- ODIM HDF5 (`PVOL`, `SCAN`) from any provider and NEXRAD Level II (Archive II, Message 31).
+- ODIM HDF5 (`PVOL`, `SCAN`) from any provider, NEXRAD Level II (Archive II, Message 31) and Vaisala IRIS RAW
+  (PPI tasks; the files of one hybrid task open as one volume).
 - Per-sweep files (DWD, MeteoGate) are assembled into volumes as they arrive.
 - Downloads are cached on disk (20 GiB, least recently used first).
 - Saved events: the loaded radars and time span (or local files) and the whole view kept under a name, reopened
@@ -228,7 +229,7 @@ so they run only locally. Pushing a tag `v*` builds the bundle and publishes a r
 | Path | Contents |
 |---|---|
 | `Sources/RadarModel` | The shared data model and beam geometry. |
-| `Sources/RadarCore` | ODIM and NEXRAD readers, dealiasing, derived products. No UI, no GPU. |
+| `Sources/RadarCore` | ODIM, NEXRAD and IRIS readers, dealiasing, derived products. No UI, no GPU. |
 | `Sources/RadarData` | Data sources, download cache, live feeds, volume assembly, basemap data. |
 | `Sources/RadarRender` | The Metal renderer and interaction. |
 | `Sources/RadarMCP` | The MCP protocol layer. |

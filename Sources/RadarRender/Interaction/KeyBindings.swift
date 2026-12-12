@@ -34,6 +34,11 @@ public enum ViewerCommand: Hashable, Sendable {
     /// A hail map in the focused plan view: POH → MESH → back (`hailMap`), or one product (again: back).
     case hailMap
     case hailProduct(HailProduct)
+    /// A rotation track in the focused plan view: 0–2 km → 3–6 km → back (`rotationTrack`), or one layer (again: back);
+    /// cyclonic ↔ anticyclonic.
+    case rotationTrack
+    case rotationTrackLayer(RotationTrackLayer)
+    case rotationSense
     case showContent(ViewportContentKind)
     case compareSweeps
     case sectionsFollowCursor
@@ -320,6 +325,11 @@ public enum KeyBindings {
         b.append(KeyBinding(.hailMap, [.char("h", [.option, .shift])], "Hail map in a plan view: POH → MESH → back", .volume))
         b.append(KeyBinding(.hailProduct(.poh), [], "POH map in a plan view (again: back)", .volume))
         b.append(KeyBinding(.hailProduct(.mesh), [], "MESH map in a plan view (again: back)", .volume))
+        b.append(KeyBinding(.rotationTrack, [.char("r", [.option, .shift])],
+                            "Rotation track in a plan view: 0–2 km → 3–6 km → back", .volume))
+        b.append(KeyBinding(.rotationTrackLayer(.low), [], "Rotation track 0–2 km in a plan view (again: back)", .volume))
+        b.append(KeyBinding(.rotationTrackLayer(.mid), [], "Rotation track 3–6 km in a plan view (again: back)", .volume))
+        b.append(KeyBinding(.rotationSense, [], "Rotation track: cyclonic ↔ anticyclonic", .volume))
         b.append(KeyBinding(.sectionsFollowCursor, [.char("m")], "Sections follow the cursor (MPR)", .volume))
         b.append(KeyBinding(.toggleSidePanels, [], "MAX side panels", .volume))
         for (i, layer) in MAXParameters.layerPresets.enumerated() {

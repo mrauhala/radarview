@@ -147,7 +147,7 @@ extension ViewerModel {
 
     /// The credits of what the map overlays show (exported images add them to their credit line).
     var overlayCredits: [String] {
-        lightningCredits + stationCredits + environmentCredits + hailCredits
+        lightningCredits + stationCredits + environmentCredits + hailCredits + rotationCredits
     }
 
     /// The lightning overlay's credit while it is shown with data.

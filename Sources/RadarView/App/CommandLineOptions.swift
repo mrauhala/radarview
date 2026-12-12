@@ -10,7 +10,7 @@ import RadarRender
 struct CommandLineOptions {
     /// What `RadarView --help` prints: every mode and option.
     static let usage = """
-        usage: RadarView [options] [files…]            the window; ODIM HDF5 (.h5) and NEXRAD Level II files open at launch
+        usage: RadarView [options] [files…]            the window; ODIM HDF5 (.h5), NEXRAD Level II and IRIS RAW files open at launch
                RadarView --render-png out.png [options] files…   one frame offscreen, then exit
                RadarView --mcp [--headless | --attach] [--output-dir DIR] [--socket PATH]   MCP server on stdin/stdout
                RadarView --fetch SOURCE SITE FROM TO DIRECTORY   download volumes (times yyyyMMddHHmm UTC)
@@ -41,9 +41,11 @@ struct CommandLineOptions {
           --section lat,lon:lat,lon | --section-azimuth deg[,km]   --section-top km   --auto-height   --no-beam-lines
           --slab km[,max|mean|min]   --cappi km   --max-layer bottom-top (km)   --max-operator max|mean|min   --no-panels
           --volume-quantity TH   --mode beam|interpolated|nearest   --sweeps all|coarse|fine
-          --plan ppi|cappi|max|echotop|vil|3d|poh|mesh|hodograph (the focused viewport; poh and mesh: the hail maps, which
-          need a freezing level, from --environment, --analysis freezing-level=… or the bright band; MESH also the −20 °C
-          level; hodograph: the VAD of the volume, and the model's beside it with --environment)
+          --plan ppi|cappi|max|echotop|vil|3d|poh|mesh|rotation-low|rotation-mid|hodograph (the focused viewport; poh and
+          mesh: the hail maps, which need a freezing level, from --environment, --analysis freezing-level=… or the bright
+          band; MESH also the −20 °C level; rotation-low|mid: the largest LLSD shear 0–2 or 3–6 km above the radar over
+          the files' volumes up to the one shown; hodograph: the VAD of the volume, and the model's beside it with
+          --environment)
 
         3D views (every 3D viewport):
           --3d-camera az,el[,km] | top|south|east|north|west|oblique   --3d-mode dvr|mip|iso   --3d-preset ID
@@ -141,6 +143,8 @@ struct CommandLineOptions {
     var plan: ViewportContentKind?
     /// `--plan poh|mesh`: the hail map's product.
     var planHail: HailProduct?
+    /// `--plan rotation-low|rotation-mid`: a rotation track of that layer.
+    var planRotation: RotationTrackLayer?
     // Analysis
     var rawVelocity = false
     /// `--analysis` settings: no-chain, dim, fixed-velocity, shear-mask=…, shear-kernel=…, freezing-level=…
@@ -376,7 +380,9 @@ struct CommandLineOptions {
                 case let w? where HailProduct(rawValue: w) != nil:
                     options.plan = .hail
                     options.planHail = HailProduct(rawValue: w)
-                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d|poh|mesh|hodograph")
+                case "rotation", "rotation-low": options.plan = .rotationTrack; options.planRotation = .low
+                case "rotation-mid": options.plan = .rotationTrack; options.planRotation = .mid
+                default: options.errors.append("--plan expects ppi|cappi|max|echotop|vil|3d|poh|mesh|rotation-low|rotation-mid|hodograph")
                 }
             case "--centre", "--center":
                 let parts = value()?.split(separator: ",").compactMap { Double($0) } ?? []

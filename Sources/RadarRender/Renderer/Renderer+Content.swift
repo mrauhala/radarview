@@ -69,6 +69,8 @@ extension Renderer {
             line1 = "VIL"
         case .hail(let p):
             line1 = p.product.title
+        case .rotationTrack(let p):
+            line1 = "Rotation track · " + p.layer.title
         case .volume3D:
             line1 = "3D volume"
         case .hodograph:

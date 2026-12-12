@@ -1,8 +1,8 @@
 # 2. Getting data
 
 RadarView reads polar volumes: all sweeps of one radar scan, with every moment the provider publishes. It
-can open local files, download from six public sources, open an "event" (a place and a UTC time range) in one
-step, and follow a radar live.
+can open local files, download from six public sources and from archives you configure yourself (custom
+sources), open an "event" (a place and a UTC time range) in one step, and follow a radar live.
 
 ## Local files
 
@@ -10,10 +10,11 @@ step, and follow a radar live.
 |---|---|---|
 | ODIM HDF5 | `PVOL` and `SCAN` objects from any provider (FMI, DMI, SMHI, DWD, MeteoGate/OPERA and others) | File ▸ Open… (⌘O), File ▸ Open Recent, drag and drop, or paths on the command line |
 | NEXRAD Level II | Archive II files (`KTLX20130520_200811_V06` with or without `.gz`, and older `…​.gz` names), real-time `.bz2` chunks, bzip2 records of Message 31 radials | File ▸ Open… (⌘O), drag and drop, or paths on the command line |
+| IRIS RAW (Vaisala/Sigmet) | RAW product files of PPI tasks, 1-byte and 2-byte data types, from the 1990s on | File ▸ Open… (⌘O), drag and drop, or paths on the command line |
 
-The Open dialog offers HDF5 files (`.h5`, `.hdf5`, `.hdf`, `.he5`) and NEXRAD Level II files: by name
+The Open dialog offers HDF5 files (`.h5`, `.hdf5`, `.hdf`, `.he5`), NEXRAD Level II files: by name
 (`KTLX20130520_200356_V06`), by extension (`.ar2v`, `.gz`, `.bz2`), or, for a file without an extension, by its
-first bytes.
+first bytes, and IRIS RAW files named `.raw` (or `.RAW…`) or without an extension, by their first bytes.
 
 DWD publishes one file per sweep and per moment. Open all files of one scan together and RadarView assembles
 them into one volume.
@@ -23,6 +24,23 @@ a value, *undetect* (measured, no echo), *nodata* (not measured, or removed by t
 *range-folded*. Velocity, Nyquist velocity, PRF and gate geometry are kept per sweep. Nothing about a scan
 strategy is assumed: FMI interleaves low-PRF and Doppler sweeps and scans some elevations twice; NEXRAD has
 split cuts and mid-volume low-level rescans (SAILS/MRLE).
+
+### IRIS RAW files
+
+IRIS writes one file per task. A volume scanned as a hybrid task is several files with the same time stamp:
+files named `<time>_<site>.<task>.raw`, where the tasks of one volume share a name and differ in a final letter
+after an underscore (`<family>_A`, `<family>_B`, …). Open them together (select them all, or drop them at once)
+and RadarView reads them as one volume, sweeps in scan order. Tasks that differ in range, gate length or PRF
+keep their own geometry and Nyquist velocity per sweep, and two scans at the same elevation stay two sweeps.
+Files named otherwise open one by one; a single file shows the sweeps it holds.
+
+- Moments: total and corrected reflectivity, velocity (and IRIS's unfolded velocity, `VRADDH`), width, ZDR,
+  KDP, ΦDP, ρHV, SQI, SNR, LDR, the vertical channel and the hydrometeor class, each in its 1-byte or 2-byte
+  form (the 2-byte one when a file has both). Other data types are listed in the sweep's attributes and left out.
+- The Nyquist velocity comes from the wavelength and PRF, multiplied for dual-PRF tasks (2:3, 3:4, 4:5).
+- Times not recorded as UTC are converted with the radar's recorded time zone.
+- RHI files are refused with "RHI scan: not supported".
+- A file cut short keeps its complete sweeps; the volume's attributes say how many bytes and sweeps are missing.
 
 ## Public sources
 
@@ -44,6 +62,117 @@ Downloads go to `~/Library/Caches/RadarView/volumes/<source>/<site>/<file name>`
 drops the least recently used files first. A download is written to a hidden part file and renamed only when
 complete, so a half-downloaded file is never read. Lightning data has its own cache under
 `~/Library/Caches/RadarView/lightning/`.
+
+## Custom sources
+
+Your own archives can be sources too: an S3-compatible object store, an SFTP server, or a folder on this Mac or a
+mounted volume. A custom source appears wherever the public ones do: in the source browser, in **File ▸ Open
+Event…** and `--open-event` by its id, in saved events, in `--fetch`, and in Claude's tools (`list_sources` marks it
+`"custom": true`). Its files are read by content, so they may be ODIM HDF5, NEXRAD Level II or any other format
+RadarView opens.
+
+Manage them in **RadarView ▸ Settings…** (⌘,) ▸ Sources: add, edit, duplicate and remove sources, and **Test** one:
+it lists one UTC day (with the settings as typed, saved or not) and reports the radars it found, the files and
+volumes of one radar, their time span and the listing time, or the error. **Reload** reads the file again.
+
+### The configuration file
+
+The sources live in `~/Library/Application Support/RadarView/sources.json` (the environment variable
+`RADARVIEW_SOURCES_FILE` names another file, for the command line or tests). The app reloads it a few seconds after it
+changes. Every value is checked: an unknown key, a wrong type or a bad value is reported with the source and the key
+(`sources[1] ("archive"): "port" must be 1–65535`), and that source is left out while the others load.
+
+```json
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "archive",
+      "name": "Our radar archive",
+      "attribution": "Example Weather Service",
+      "kind": "s3",
+      "endpoint": "https://objects.example.org",
+      "bucket": "radar-{yyyy}",
+      "credential": "archive-key",
+      "directory": "{yyyy}/{MM}/{dd}/{site}/",
+      "file": "{yyyy}{MM}{dd}{HH}{mm}_{site}.h5",
+      "earliest": "2015-01-01",
+      "cadenceMinutes": 5,
+      "sites": [{ "code": "abc", "name": "Example", "lat": 60.1, "lon": 24.9, "height": 50 }]
+    },
+    {
+      "id": "raw",
+      "name": "IRIS raw files",
+      "kind": "sftp",
+      "host": "archive.example.org",
+      "directory": "/data/radar/{yyyy}/{MM}/{dd}/{site:upper}/",
+      "file": "{yyyy}{MM}{dd}{HH}{mm}_{site:upper}.{task}.raw",
+      "group": "family"
+    }
+  ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `id` | 2–32 characters `a-z 0-9 - _`, starting with a letter; not the id of a public source. Used in events and on the command line. |
+| `name`, `shortName`, `attribution` | Shown in the browser, titles and credits. |
+| `kind` | `s3`, `sftp` or `directory`. |
+| `endpoint`, `bucket`, `addressing`, `region` | S3: the endpoint URL (https; http only for `localhost`), the bucket (may contain `{yyyy}`), `path` (default) or `virtual` addressing, the signing region (default `us-east-1`). |
+| `credential`, `environmentCredentials` | S3: the name of a key stored in the Keychain (none: anonymous); `true` to use `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN`) when they are set. |
+| `host`, `user`, `port` | SFTP: a host name or an alias of `~/.ssh/config`; user and port are optional (the ssh configuration applies). |
+| `root` | Directory: the folder that `directory` is relative to. |
+| `directory` | Where one day's files are (relative to the bucket, the SFTP login directory or `root`, or absolute for SFTP). One listing per day, or per day and radar when it contains the site. |
+| `file` | The file name, with the time and (unless `directory` has it) the site, and any literal text around them: `{yyyy}{MM}{dd}{HH}{mm}_vol_STATION={site}_SCAN={task}.h5` reads `201607011200_vol_STATION=abc_SCAN=LOW-A.h5`. |
+| `group` | `none` (default: one file is one volume), `time` (the files of one radar and time) or `family` (the same time and task family: `LOW_A` … `LOW_M` are one volume, `SCAN_A`, `SCAN_B`, `SCAN_C` another). The member letter follows `_` or `-` (`LOW-A`), unless `familySeparator` names one of `.` `_` `-`. A volume of several files (sweeps or tasks) is read as one: its sweeps are merged in scan order. |
+| `siteID` | Optional: the id a radar gets (in its volumes, the site list, events and the cache), made from its code with `{site}`, `{site:lower}` or `{site:upper}` and up to 16 lower-case letters, digits or `-`; the result is in lower case. `"xy{site:lower}"` gives the radar the archive calls `ABC` the id `xyabc`, so a radar that one archive names by a code and another by a network id is one radar in RadarView; an IRIS RAW volume of the source takes this id too (its own IRIS name is kept). Paths and file names still use the code. Default: the code in lower case. Events and the Test button accept the id or the code. |
+| `sites` | Optional table of `code`, `name`, `lat`, `lon`, `height`. Without it, RadarView lists the last few days to find the radars and adds every radar a listing has shown (remembered between sessions); their positions come from the files when they are opened. |
+| `earliest`, `latest`, `keepDays`, `cadenceMinutes` | The archive's span (`YYYY-MM-DD`) or a rolling depth in days, and the volume interval: used for the retention text and to refuse ranges outside them. |
+
+Placeholders in `bucket`, `directory` and `file` (times are UTC):
+
+| Placeholder | Meaning |
+|---|---|
+| `{yyyy}` `{MM}` `{dd}` `{HH}` `{mm}` `{ss}` | Year, month, day, hour, minute, second, zero-padded |
+| `{site}` `{site:upper}` `{site:lower}` | The site code as written in the table (or as found), in upper case, in lower case |
+| `{task}` | A scan task name (letters, digits, `_` and `-`), used by `group: family` |
+| `{any}` | Any text that is not used (a product or a version number) |
+
+Two variable-width placeholders (`{site}`, `{task}`, `{any}`) may not follow each other directly; a literal between
+them tells where one ends.
+
+### Credentials
+
+S3 keys are never in `sources.json`: it names a credential, and Settings ▸ Sources stores its access key and secret in
+your login Keychain (a generic password of RadarView, service `net.radarview.s3`). Requests are signed with AWS
+Signature Version 4 and go only to the configured endpoint; a redirect of a signed request is not followed, so the
+signature never reaches another host. A source without a key reads anonymously; when the store refuses, the message
+says so ("access denied: this source needs credentials: enter the access key and secret of "archive-key" in Settings
+▸ Sources"). Keys are not written to logs, error messages, saved events or Claude's results.
+
+SFTP uses the system's OpenSSH (`/usr/bin/sftp`) in batch mode with your `~/.ssh/config`, ssh-agent and
+`known_hosts`. RadarView never asks for or stores a password or key and never turns off host-key checking: connect
+once with `ssh` in Terminal so the host is known and your key is loaded. One connection is kept open for a minute
+(an OpenSSH control master in a private temporary folder) so that listings and downloads do not log in each time;
+sources on the same server (several trees of one archive) share it. It is closed when the app or command ends. When ssh fails, its own message is shown with a hint (for example
+"Host key verification failed … connect once with ssh in Terminal").
+
+### Limits
+
+- Listings are per UTC day: a range lists each day once (at most 62 days at a time). A folder that holds every
+  radar's files (`directory` without the site) is listed once per day for all of them, never per radar. Listings
+  of days before yesterday are kept for the session and, for S3 and SFTP sources, on disk under
+  `~/Library/Caches/RadarView/listings/`; today's and yesterday's are reused for a minute.
+- A day, a folder or a radar that is not in the archive lists as empty, not as an error: patchy archives are normal.
+  Entries that do not match the templates (other files, sub-folders) are ignored.
+- Downloads are cached like the public sources' under `~/Library/Caches/RadarView/volumes/<id>/<site>/`. Files
+  of a directory source are read in place and not copied.
+- Live mode is not available for custom sources (**Go Live** says so); load the latest volumes instead.
+- When no source is named (an event by place, or by a radar id of any source), only custom sources with a `sites`
+  table are searched, after the public ones. Name the source (`raw,ABC,2020-07-01T00:00Z,01:00`) to use one without
+  a table; a radar it does not list in recent days is then taken by its code as written.
+- A listed name is used only when it matches the `file` template; `.`, `..` and names with `/` are ignored, and a
+  downloaded file is read like any other untrusted file.
 
 ## The source browser
 

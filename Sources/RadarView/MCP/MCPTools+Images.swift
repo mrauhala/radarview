@@ -123,9 +123,9 @@ extension MCPToolbox {
 
     // MARK: Rendering
 
-    /// The keys of the volumes on screen.
+    /// The keys of the volumes on screen, and of the volumes a rotation track's window accumulates.
     var shownKeys: [String] {
-        Array(Set(model.viewports.indices.compactMap { model.loaded($0)?.key }))
+        Array(Set(model.viewports.indices.compactMap { model.loaded($0)?.key } + model.rotationWindowKeys))
     }
 
     /// Renders the model's view at `width × height` without changing what the window shows: the drawable size and
@@ -133,6 +133,7 @@ extension MCPToolbox {
     func renderScene(width: Int, height: Int) async throws -> CGImage {
         await host.prepareRender()
         await settleHailMaps()
+        await settleRotationTracks()
         let m = model
         let oldSize = m.drawableSize
         let oldRects = m.viewportRects
@@ -182,6 +183,18 @@ extension MCPToolbox {
             try? await Task.sleep(for: .milliseconds(100))
             model.scheduleHailMaps()
         }
+    }
+
+    /// Waits (at most 2 min) for the frames of the rotation tracks on screen (`ViewerModel.rotationTracksSettled`); their
+    /// volumes' analysis is waited for before (`shownKeys`), with its own limit and message.
+    func settleRotationTracks() async {
+        let deadline = Date().addingTimeInterval(120)
+        model.scheduleRotationTracks()
+        while !model.rotationTracksSettled, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            model.scheduleRotationTracks()
+        }
+        if !model.rotationViewports.isEmpty { model.rebuildDerived() }
     }
 
     func attribution() -> String? {
@@ -280,6 +293,7 @@ extension MCPToolbox {
     /// The view at `width × height` (caption included).
     func renderCaptioned(width: Int, height: Int) async throws -> CGImage {
         await settleHailMaps()   // the caption describes the maps drawn
+        await settleRotationTracks()
         let scale = MCPImaging.captionScale(width: width)
         let lines = captionLines(width: width)
         let band = MCPImaging.bandHeight(lines: lines.count, scale: scale)

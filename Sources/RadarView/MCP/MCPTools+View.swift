@@ -12,7 +12,8 @@ import RadarRender
 extension MCPToolbox {
     static let contentNames: [(name: String, kind: ViewportContentKind)] = [
         ("ppi", .ppi), ("section", .verticalSection), ("cappi", .cappi), ("max", .max), ("echo_top", .echoTop), ("vil", .vil),
-        ("3d", .volume3D), ("poh", .hail), ("mesh", .hail), ("hodograph", .hodograph),
+        ("3d", .volume3D), ("poh", .hail), ("mesh", .hail), ("rotation_low", .rotationTrack), ("rotation_mid", .rotationTrack),
+        ("hodograph", .hodograph),
     ]
     static let layoutNames = ViewportLayout.allCases.map(\.rawValue)
     static let presetNames = ["cores", "shell", "hail", "winter", "faint", "columns", "zdr", "lowrho"]
@@ -23,10 +24,16 @@ extension MCPToolbox {
         contentNames.first { $0.kind == kind }?.name ?? kind.rawValue
     }
 
-    /// A hail map is named by its product ("poh", "mesh").
+    /// A hail map is named by its product ("poh", "mesh"), a rotation track by its layer ("rotation_low", "rotation_mid").
     static func contentName(_ content: ViewportContent) -> String {
         if case .hail(let p) = content { return p.product.rawValue }
+        if case .rotationTrack(let p) = content { return "rotation_" + p.layer.rawValue }
         return contentName(content.kind)
+    }
+
+    /// The layer a content name gives a rotation track ("rotation_mid" → mid).
+    static func rotationLayer(_ name: String) -> RotationTrackLayer? {
+        name.hasPrefix("rotation_") ? RotationTrackLayer(rawValue: String(name.dropFirst("rotation_".count))) : nil
     }
 
     /// The JSON Schema of the view document.
@@ -47,7 +54,8 @@ extension MCPToolbox {
         ], description: "One colour range.")
         let viewport = Schema.object([
             "index": Schema.integer("Viewport to change (0 = first; letters A, B, C, D on screen)", minimum: 0, maximum: 3),
-            "content": Schema.string("What the viewport shows", enum: contentNames.map(\.name)),
+            "content": Schema.string("What the viewport shows (rotation_low/mid: max LLSD shear 0–2/3–6 km over the radar's "
+                                     + "volumes up to the time shown)", enum: contentNames.map(\.name)),
             "quantity": Schema.string("Quantity: DBZH, TH, VRADH (raw velocity), VRADDH (dealiased), WRADH, ZDR, RHOHV, KDP, PHIDP, "
                                       + "SRV, ASHR, RSHR, VFOLD, THMDBZH; or 'reflectivity' / 'velocity'.", maxLength: 20),
             "sweep": Schema.integer("Sweep index in file order (see sweep_summary)", minimum: 0, maximum: 60),
@@ -175,7 +183,7 @@ extension MCPToolbox {
         ([], ["summary", "time_index", "time_count", "radars", "colour_ranges_set"]),  // summary: the tool result's
         (["links"], ["cursor"]),
         (["viewports", "[]"], ["requested_quantity", "time", "gate_length_m", "colour_range", "title", "low_confidence_dimmed", "message",
-                               "tags", "vil"]),
+                               "tags", "vil", "rotation_track"]),
         (["viewports", "[]", "section"], ["length_km", "bearing_deg", "slab_operator"]),
         (["viewports", "[]", "max"], ["operator_meaning"]),
         (["viewports", "[]", "echo_top"], ["reference"]),
@@ -246,7 +254,7 @@ extension MCPToolbox {
                  Returns the whole view as one document: layout, links, each viewport's content, quantity, sweep, \
                  elevation and colour range in effect (with its source: set, adaptive or default), map centre and \
                  extent (or 3D box and camera), section line, time shown, cursor, overlays, annotations, velocity mode \
-                 and storm motion, plus each viewport's title as drawn. The same document (or a part of it) can be \
+                 and storm motion, plus each viewport's title as drawn and a rotation track's maximum and swaths. The same document (or a part of it) can be \
                  passed to set_view_state or to render_image.
                  """,
                  input: Schema.object([:]), annotations: .reading) { box, _, _ in
@@ -372,6 +380,8 @@ extension MCPToolbox {
                 v["full_coverage"] = .bool(p.region == nil)
                 v["floor_dbz"] = .rounded(Self.visibleFloor(p, quantity: state.quantity), 1)
                 o["volume3d"] = .object(v)
+            case .rotationTrack:
+                o["rotation_track"] = rotationTrackJSON(i)
             case .ppi, .hail, .hodograph:
                 break
             }
@@ -715,6 +725,11 @@ extension MCPToolbox {
 
     /// The colour range viewport `i` uses, and where it comes from.
     func colourRangeJSON(_ i: Int) -> JSONValue? {
+        if case .rotationTrack = model.viewports[safe: i]?.content, let scale = model.derived[safe: i]?.scale {
+            // A rotation track's scale is its own (fixed, m/s/km), whatever the viewport's quantity.
+            return ["min": .rounded(scale.range.lowerBound, 2), "max": .rounded(scale.range.upperBound, 2), "units": .string(scale.units),
+                    "source": "fixed", "group": "rotation_track"]
+        }
         guard let d = model.derived[safe: i], let scale = d.scale, let quantity = model.viewports[safe: i]?.quantity else { return nil }
         if case .hail(let p) = model.viewports[i].content {
             // A hail map's scale is its own (% or mm), not the reflectivity's.
@@ -748,11 +763,17 @@ extension MCPToolbox {
     /// "B VRADDH −8…8 m/s (set)" per viewport, for captions and results.
     func colourRangeTexts() -> [String] {
         model.viewports.indices.compactMap { i in
-            guard let r = colourRangeJSON(i), let q = model.viewports[i].quantity,
-                  let lo = r["min"]?.doubleValue, let hi = r["max"]?.doubleValue else { return nil }
+            guard let r = colourRangeJSON(i), let lo = r["min"]?.doubleValue, let hi = r["max"]?.doubleValue else { return nil }
             let letter = ["A", "B", "C", "D"][safe: i] ?? "\(i)"
             let fmt = abs(hi - lo) < 10 ? "%.1f" : "%.0f"
-            let name = if case .hail(let p) = model.viewports[i].content { p.product.title } else { q.name }
+            let name: String
+            switch model.viewports[i].content {
+            case .hail(let p): name = p.product.title
+            case .rotationTrack(let p): name = "ASHR track " + p.layer.title
+            default:
+                guard let q = model.viewports[i].quantity else { return nil }
+                name = q.name
+            }
             return "\(letter) \(name) " + String(format: fmt, lo) + "…" + String(format: fmt, hi) + " " + (r["units"]?.stringValue ?? "")
                 + " (" + (r["source"]?.stringValue ?? "") + ")"
         }
@@ -766,6 +787,10 @@ extension MCPToolbox {
         }
         if let name = item["content"]?.stringValue, let product = HailProduct(rawValue: name) {
             model.showHailMap(product, viewport: i)
+        } else if let name = item["content"]?.stringValue, let layer = Self.rotationLayer(name) {
+            var p = RotationTrackParameters(layer: layer)
+            if case .rotationTrack(let shown) = model.viewports[i].content { p.sense = shown.sense }
+            model.showRotationTrack(p, viewport: i)
         } else if let name = item["content"]?.stringValue, let kind = Self.contentNames.first(where: { $0.name == name })?.kind {
             model.showContent(kind, viewport: i)
         }
@@ -1056,9 +1081,11 @@ enum MCPCommandTable {
         simple("section_top_lower", .sectionTopLower), simple("section_top_higher", .sectionTopHigher),
         simple("auto_height", .autoHeight), simple("toggle_pseudo_fill", .togglePseudoFill), simple("cycle_sweep_set", .cycleSweepSet),
         word("sweep_set", ["all": .sweepSet(.all), "low_prf": .sweepSet(.coarseGates), "doppler": .sweepSet(.fineGates)]),
-        simple("echo_top", .echoTop), simple("vil", .vil), simple("hail_map", .hailMap),
+        simple("echo_top", .echoTop), simple("vil", .vil), simple("hail_map", .hailMap), simple("rotation_track", .rotationTrack),
+        simple("rotation_sense", .rotationSense),
         word("show_content", Dictionary(uniqueKeysWithValues: MCPToolbox.contentNames.map {
-            ($0.name, HailProduct(rawValue: $0.name).map { ViewerCommand.hailProduct($0) } ?? .showContent($0.kind))
+            ($0.name, HailProduct(rawValue: $0.name).map { ViewerCommand.hailProduct($0) }
+                ?? MCPToolbox.rotationLayer($0.name).map { ViewerCommand.rotationTrackLayer($0) } ?? .showContent($0.kind))
         })),
         simple("compare_sweeps", .compareSweeps), simple("sections_follow_cursor", .sectionsFollowCursor), simple("toggle_side_panels", .toggleSidePanels),
         number("max_layer", 1...4) { .maxLayer($0) },
@@ -1133,6 +1160,12 @@ enum MCPCommandTable {
         case .vil: model.toggleProduct(.vil)
         case .hailMap: model.cycleHailMap()
         case .hailProduct(let product): model.showHailMap(product, viewport: f)   // show_content poh|mesh
+        case .rotationTrack: model.cycleRotationTrack()
+        case .rotationTrackLayer(let layer):   // show_content rotation_low|rotation_mid
+            var p = RotationTrackParameters(layer: layer)
+            if case .rotationTrack(let shown) = model.viewports[safe: f]?.content { p.sense = shown.sense }
+            model.showRotationTrack(p, viewport: f)
+        case .rotationSense: model.toggleRotationSense()
         case .showContent(let kind): model.showContent(kind, viewport: f)
         case .compareSweeps: model.compareSweeps()
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()

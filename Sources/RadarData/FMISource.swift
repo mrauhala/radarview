@@ -201,6 +201,8 @@ struct S3ListingPage: Sendable, Equatable {
         var etag: String?
     }
     var objects: [Object] = []
+    /// `<CommonPrefixes><Prefix>` of a listing with a delimiter ("sub-directories"), verbatim.
+    var commonPrefixes: [String] = []
     var isTruncated = false
     var nextContinuationToken: String?
 }
@@ -264,6 +266,8 @@ final class S3ListingParser: NSObject, XMLParserDelegate {
         case ["ListBucketResult", "Contents"]:
             if let current, !current.key.isEmpty { page.objects.append(current) }
             current = nil
+        case ["ListBucketResult", "CommonPrefixes", "Prefix"]:
+            if !text.isEmpty { page.commonPrefixes.append(text) }
         case ["Error", "Code"]:
             errorCode = value
         default:

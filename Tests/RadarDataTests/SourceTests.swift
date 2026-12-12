@@ -206,7 +206,7 @@ private func stacPage(_ times: [Date], station: String = "06194") -> String {
 
 @Suite struct RegistryTests {
     @Test func builtInSources() {
-        #expect(RadarSources.all.map(\.id) == ["fmi", "dmi", "smhi", "dwd", "meteogate", "nexrad"])
+        #expect(RadarSources.builtIn.map(\.id) == ["fmi", "dmi", "smhi", "dwd", "meteogate", "nexrad"])
         #expect(RadarSources.source(id: "dmi")?.name.isEmpty == false)
     }
 }

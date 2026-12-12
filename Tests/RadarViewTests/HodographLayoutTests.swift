@@ -7,7 +7,9 @@ import Testing
 /// The hodograph viewport's layout over panel sizes: the diagrams are always there at a usable size, and no line of
 /// text lies on a diagram or another line (a 1×2 layout of a 1200×600 image once drew no diagram, only text laid over
 /// text).
-@MainActor @Suite(.timeLimit(.minutes(2)))
+/// The limit covers the wait for the main actor when the whole target runs in parallel (the suite itself takes
+/// about 2 s): 2 minutes was exceeded once the target grew.
+@MainActor @Suite(.timeLimit(.minutes(10)))
 struct HodographLayoutTests {
     /// The smallest diagram side (points) the panels below must get: rings every 10 m/s still 20 points apart at
     /// 20 m/s full scale.

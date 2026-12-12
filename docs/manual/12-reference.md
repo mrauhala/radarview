@@ -107,6 +107,10 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌥⇧H` | Hail map in a plan view: POH → MESH → back |
 | menu | POH map in a plan view (again: back) |
 | menu | MESH map in a plan view (again: back) |
+| `⌥⇧R` | Rotation track in a plan view: 0–2 km → 3–6 km → back |
+| menu | Rotation track 0–2 km in a plan view (again: back) |
+| menu | Rotation track 3–6 km in a plan view (again: back) |
+| menu | Rotation track: cyclonic ↔ anticyclonic |
 | `M` | Sections follow the cursor (MPR) |
 | menu | MAX side panels |
 | menu | MAX layer 0–12 km |
@@ -130,6 +134,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | menu | VIL |
 | menu | 3D |
 | menu | Hail map (POH, MESH) |
+| menu | Rotation track |
 
 ### 3D view
 
@@ -220,6 +225,7 @@ Quantity keys and most view keys act on the focused viewport (the one under the 
 | `⌘L` | Load the latest volume |
 | `⇧⌘L` | Load the last hour |
 | `⇧⌘S` | Save event as…: what is loaded and the view, under a name (chapter 2) |
+| `⌘,` | Settings…: custom sources (S3, SFTP, folders), their Keychain keys and a test listing (chapter 2) |
 | menu | File ▸ Saved Events: the 12 newest saved events, Manage Saved Events… (rename, duplicate, delete, note, export), Import Saved Event… |
 | `⌘?` | Keyboard & Gestures |
 
@@ -305,11 +311,17 @@ options can be combined freely; times are UTC.
 | `RadarView --open-event SPEC` | Opens the window and loads an event (the same syntax as **File ▸ Open Event…**, chapter 2), for example `fmi,fiuta+finur,2021-06-22T13:30Z,14:30`. |
 | `RadarView --open-saved "NAME"` | Opens the window with a saved event (chapter 2): its data the same way as **File ▸ Open Event…**, then its view. The name is matched without regard to case; a name that is not saved stops the run (exit status 2) and the error lists similar names. |
 | `RadarView --list-saved` | Prints the saved events, newest first (name, source and radars or local files, span, saved date, missing local files, the note's first 200 characters) and exits. Files in the folder that could not be read are named on the error output. No window opens. |
-| `RadarView --fetch SOURCE SITE FROM TO DIRECTORY` | Downloads one radar's volumes between two UTC times (`yyyyMMddHHmm`, inclusive) into a directory under their archive names, one line per file. No window. |
+| `RadarView --fetch SOURCE SITE FROM TO DIRECTORY` | Downloads one radar's volumes between two UTC times (`yyyyMMddHHmm`, inclusive) into a directory under their archive names, one line per file (every file of a multi-file volume). SOURCE may be a custom source (chapter 2). No window. |
 | `RadarView --live-demo SOURCE,SITE,SECONDS [OUTDIR] [LAYOUT]` | Live mode without a window for at most 180 s: logs every update and renders a PNG after each. |
 | `RadarView --mcp [--headless \| --attach] [--output-dir DIR] [--socket PATH]` | The MCP server for Claude (chapter 10). `RadarView --mcp --help` prints its usage. |
 | `RadarView --help` (or `-h`) | Prints the usage of every mode and option and exits. No window opens. |
 | `RadarView --version` | Prints the version and exits. |
+
+Every mode reads the custom sources of `~/Library/Application Support/RadarView/sources.json`, or of the file the
+environment variable `RADARVIEW_SOURCES_FILE` names; problems in it are printed on the error output by the
+command-line modes. `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` sign the requests of an S3
+source that sets `"environmentCredentials": true` (chapter 2). `RADARVIEW_CACHE_DIR` moves the volume cache and the
+custom sources' listing cache (`<dir>/volumes`, `<dir>/listings`) away from `~/Library/Caches/RadarView`.
 
 `--fetch`, `--live-demo` and `--mcp` must be the first argument. An unknown option or a bad value stops the run:
 `RadarView: unknown option …` (or what the value must be) and `RadarView --help lists the options.` go to the
@@ -354,7 +366,7 @@ afterwards. The cursor readout follows the pointer: a snapshot shows it when the
 | `--colour-range`, `--color-range` | QUANTITY=min,max | Your colour range for that quantity's group, as ⌥W: for example `VRADDH=-30,30` (`velocity` and `reflectivity` stand for VRADH and DBZH). Repeatable. |
 | `--cursor` | lat,lon | Pins the 4D cursor there (drawn in every viewport). |
 | `--loupe` | | Shows the gate loupe at the cursor in the focused viewport. |
-| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d`, `poh`, `mesh`, `hodograph` | Content of the focused viewport. `poh` and `mesh` are the hail maps (chapter 6): they need a freezing level (`--environment`, `--analysis freezing-level=…` or the bright band), MESH also the −20 °C level of `--environment`. With `--cursor` the probe prints the column under it. `hodograph` is the VAD of the volume, with the model's beside it when `--environment` is given (chapter 3). |
+| `--plan` | `ppi`, `cappi`, `max`, `echotop`, `vil`, `3d`, `poh`, `mesh`, `rotation`, `rotation-low`, `rotation-mid`, `hodograph` | Content of the focused viewport. `poh` and `mesh` are the hail maps (chapter 6): they need a freezing level (`--environment`, `--analysis freezing-level=…` or the bright band), MESH also the −20 °C level of `--environment`. With `--cursor` the probe prints the column under it. `rotation` and `rotation-low` are the 0–2 km rotation track and `rotation-mid` the 3–6 km one, over the volumes given (chapter 6). With `--cursor` the probe prints the track's values and times there. `hodograph` is the VAD of the volume, with the model's beside it when `--environment` is given (chapter 3). |
 | `--compare-sweeps` | N or a quantity | View ▸ Compare Sweeps: the focused PPI beside a copy of it N elevations higher (negative: lower), or showing that quantity on the same sweep; pan, zoom and time linked, elevation not (chapter 3). Leave out `--focus`. |
 | `--probe-panel` | out.png | The probe at `--cursor` as an image: each viewport's value and the differences between them. |
 | `--smooth` | | Display smoothing (never for velocity). |
@@ -470,9 +482,11 @@ The commands for every image of this manual are in [img/COMMANDS.md](img/COMMAND
 
 The `content` of a viewport in the view document (`get_view_state`, `set_view_state`, and the `view` argument of
 `render_image` and `render_animation`) is one of `ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`,
-`mesh` and `hodograph`; `poh` and `mesh` are the hail maps, and `get_view_state` names a hail view by its product.
-`run_command` takes the key commands by name, among them `hail_map` (**⌥⇧H**), `show_content` with `poh`, `mesh`
-or `hodograph`, and `compare_sweeps`. The probe panel's difference between two sweeps is also `probe`'s
+`mesh`, `rotation_low`, `rotation_mid` and `hodograph`. `poh` and `mesh` are the hail maps, and `get_view_state` names
+a hail view by its product. `rotation_low` and `rotation_mid` are the rotation tracks: their sense is in
+`settings.rotation_track`, and `get_view_state` adds the track's window, maximum and swaths. `run_command` takes the
+key commands by name, among them `hail_map` (**⌥⇧H**), `rotation_track` (**⌥⇧R**), `rotation_sense`,
+`show_content` with `poh`, `mesh`, `rotation_low`, `rotation_mid` or `hodograph`, and `compare_sweeps`. The probe panel's difference between two sweeps is also `probe`'s
 `difference` argument: B − A at a point, with both gates, or `not_comparable` with the reason (different units, a
 missing value, beams that do not overlap or touch, scans more than 5 min apart).
 
@@ -496,7 +510,7 @@ only reports (titles, statuses, counts, `colour_ranges_set`, `links.cursor`; `re
 any other unknown key is refused, `annotations` may be the list it gives (all of them, replacing those there) and
 `storm_motion` may be `"vad"`. Its `overlays.lightning.window_minutes` is 0 when the window is half the volume
 interval (the minutes in effect are in `window`), and a 3D view of the whole coverage has no `region`. `volume3d.floor_dbz` is the lowest value the 3D view shows: it moves the opacity ramp (the 3D
-window/level), not the floor height (`settings.volume3d.floor_m`), and has no effect in MIP. `render_image` and `render_animation` wait for the hail maps on screen to be computed (at most 2 min).
+window/level), not the floor height (`settings.volume3d.floor_m`), and has no effect in MIP. `render_image` and `render_animation` wait for the hail maps and rotation tracks on screen to be computed (at most 2 min).
 
 ## File formats
 
@@ -504,6 +518,7 @@ window/level), not the floor height (`settings.volume3d.floor_m`), and has no ef
 |---|---|---|
 | ODIM HDF5 (`PVOL`, `SCAN`) | yes | Any provider. DWD's per-sweep, per-moment files are assembled into volumes. |
 | NEXRAD Level II (Archive II, Message 31) | yes | Archive files with or without `.gz` (`KTLX20130520_200356_V06`) and real-time `.bz2` chunks; also without an extension, recognised by their first bytes. In the Open dialog, by drag and drop and on the command line. |
+| IRIS RAW (Vaisala/Sigmet) | yes | PPI tasks, recognised by their first bytes. Files `<time>_<site>.<task>.raw` of one hybrid task (tasks `<family>_A`, `<family>_B`, …) opened together become one volume. RHI files are refused ("RHI scan: not supported"). |
 | PNG | written | `--render-png`, `--snapshot`, the panel options, and images made by Claude. |
 | Animated loops and CSV | written | Only through Claude (`render_animation`, data tools), into the output folder. |
 
@@ -563,6 +578,9 @@ Units:
 | A Claude call returns "Not run: waited 90 s for open_event …" or "queued … behind" | The call needs volumes (or analysis) still loading, or another call is running. Nothing was changed; it says what it waits for and about how long. Claude calls it again later or works with what is loaded. |
 | ASHR is weak where `find_couplets` reports a couplet | The shear kernel (title: "LLSD 2.3 × 1.5 km at 45 km") is larger than a couplet of a few gates, and its 3×3 median removes a 1–2 gate peak. Measure such couplets with the caliper or `find_couplets`, or switch to the fine kernel (Analysis ▸ LLSD Kernel: noisier). |
 | Claude cannot attach to the window | Turn on **RadarView ▸ Allow Claude to Control This Window**, or run `--mcp --headless`. |
+| A custom source says "access denied: this source needs credentials" | The object store refuses anonymous reads. Enter the access key and secret in **Settings ▸ Sources** (they go to the Keychain), or set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for a source with `"environmentCredentials": true`. |
+| An SFTP source says the host key is not known, or sign-in failed | RadarView runs the system's `sftp` in batch mode and never answers prompts. Run `ssh HOST` once in Terminal to accept the host key and check that it signs in without a password prompt (ssh-agent, `~/.ssh/config`). |
+| A custom source is missing from the list | Its entry in `sources.json` has a problem: **Settings ▸ Sources** names the source and the key, and so do the command-line modes on the error output. |
 | The cache is large | It is capped at 20 GiB and least recently used files go first. You can delete `~/Library/Caches/RadarView/volumes/` when the app is not running. |
 
 ## Glossary
@@ -596,6 +614,7 @@ Units:
 | PVOL, SCAN | ODIM objects: a polar volume, or one scan. |
 | QVP | Quasi-vertical profile: azimuthal averages of a high sweep, stacked in time. |
 | Range folding | Echo from beyond the unambiguous range appearing at a shorter range; NEXRAD flags those gates. |
+| Rotation track | The largest azimuthal shear (ASHR) in a height layer at each point over a run of volumes: the path and strength of a rotation. |
 | Split cut | NEXRAD's pair of scans at one low elevation: a long-range surveillance scan and a Doppler scan. |
 | SAILS, MRLE | NEXRAD low-level rescans within a volume. |
 | SRV | Storm-relative velocity: radial velocity minus the storm motion's radial component. |

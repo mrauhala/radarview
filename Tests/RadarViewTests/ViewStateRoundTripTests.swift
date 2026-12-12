@@ -30,6 +30,7 @@ struct ViewStateRoundTripTests {
                     model.updateContent(.volume3D(Volume3DParameters(mode: .mip, preset: "cores")), viewport: 0)
                 }),
                 ("hodograph", R.showing([.hodograph, .ppi, .cappi, .hodograph]), { _, _ in }),
+                ("rotation tracks", R.showing([.rotationTrack, .ppi, .cappi, .rotationTrack]), R.setRotationTracks),
                 ("compare sweeps", { $0.compareSweeps() }, { _, _ in }),
                 // A viewport asked for a quantity its volume does not have (as after moving to a radar without it).
                 ("a quantity the volume lacks", { model in

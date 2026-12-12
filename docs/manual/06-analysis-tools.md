@@ -238,6 +238,115 @@ it.*
 **Failure modes.** A remaining dealiasing error becomes a line of false shear twice the kernel wide. On raw,
 aliased data every fold line is a false shear line; LLSD uses dealiased velocity whenever it is trusted.
 
+## Rotation tracks
+
+**What it computes.** For every volume, the largest ASHR in a height layer over each point of a 1 km grid; then,
+for each point, the largest of those values over a run of volumes, with the time of that volume. A mesocyclone
+that moves leaves a swath, so its path and strength over an hour show in one map. This is the MRMS rotation
+track (Smith and Elmore 2004; Miller et al. 2013), with MRMS's two layers:
+
+- **0–2 km** (low level) and **3–6 km** (mid level). Heights are measured above the radar antenna, because the
+  app has no terrain model. Around a radar on level ground this is height above the ground. Around a radar on a
+  hill or a mast, the layer lies higher above the surrounding ground by the height of the antenna above it.
+- A sweep counts at a point when its beam centre over that point lies in the layer (4/3-earth beam). Each sweep
+  contributes one gate per point: the gate of the ray containing the point's azimuth, at the range over the point.
+  ASHR is already a plane fit over about 2.5 × 0.75 km, so sampling it every 1 km misses little.
+- **Cyclonic** is the largest value (positive: counter-clockwise rotation). **Anticyclonic** is the most negative
+  value. Each sense is a separate track.
+
+**Input.** The track uses the ASHR the analysis made for each volume (see the previous section). That ASHR comes
+from dealiased velocity, with the confidence mask (**⌥⇧A**) and the LLSD kernel (Analysis ▸ LLSD Kernel) you
+chose. Changing either recomputes the tracks. Raw velocity is never used without saying so. If a volume's shear
+came from raw velocity because its dealiasing was not trusted, the caption says "velocity not dealiased in 2 of
+13 volumes": every fold line of raw velocity is a line of false shear.
+
+Some volumes scan the same elevation twice, within 0.25°: FMI's long-range scan at NI 7–8 m/s beside its Doppler
+scan at NI 48 m/s, or NEXRAD's split cuts. In that case the scan with the higher Nyquist velocity is used within
+its reach, and the other scan only beyond it. A maximum over sweeps takes the worst of them. On Kuopio,
+2009-06-28, 45 km north of the radar, the 0–2 km track over 14:00–15:30 read 12.2 m/s/km (at 15:05) without this
+rule. That value came from an island of gates of the 0.3° scan at NI 7.6 m/s, among gates the confidence mask had
+removed. With the rule the point reads 3.0 m/s/km.
+
+**Echo mask.** A gate counts only where its reflectivity (DBZH) is 20 dBZ or more; the caption says "echo ≥ 20
+dBZ". At C-band this threshold keeps a hook echo and the weak edges of a supercell, where attenuation behind a heavy
+core can lower the reflectivity by 10 dB or more. It also removes most clear-air echo from insects and birds (mostly
+below 10–15 dBZ), whose velocities produce speckled shear. A higher threshold, as in S-band practice, removes more
+dealiasing errors but also more real rotation at C-band. If a sweep has no reflectivity of its own, the mask reads
+the sweep nearest in elevation within 0.25° (the other half of a split cut). If there is none, that sweep is not
+masked, and the probe panel says so. The threshold cannot be changed.
+
+**Near the radar.** Within 10 km of the radar nothing is sampled. The azimuthal derivative of the radial velocity
+of a uniform wind is not zero: it is the wind across the beam divided by the range, 2 m/s/km at 10 km for a 20 m/s
+wind. Over a loop, its maximum would draw a ring of false rotation around the radar.
+
+**The window.** The track shown with a volume covers the radar's loaded volumes, from the first one up to the volume
+shown. Stepping forward adds volumes and stepping back removes them, so a loop shows the track growing. To set the
+span of the track, load that span (chapter 2). Each viewport keeps its own window, so two views of one radar at
+different times show different tracks.
+
+**How to use it.** **⌥⇧R** (**View ▸ Next Rotation Track**) steps the focused plan view through 0–2 km → 3–6 km →
+back to what it showed. **View ▸ Rotation Track 0–2 km** and **View ▸ Rotation Track 3–6 km** show one layer
+(choosing it again goes back). **View ▸ Anticyclonic Rotation Track** switches the focused track between the two
+senses. **View ▸ Viewport Content ▸ Rotation track** also shows the 0–2 km track. The map behaves like the other
+plan views: basemap, rings and place names, zoom and pan, the linked cursor, time stepping, loops and exported
+images. It shows one radar at a time; in a composite viewport the view says so.
+
+**Reading it.**
+
+- **Colours.** The scale runs from 4 to 16 m/s/km: red from dark (weak) to light (strong) for cyclonic tracks, blue
+  for anticyclonic ones. Above 16 m/s/km is yellow; below −16 m/s/km is cyan. A point that was sampled but stayed
+  weaker than 4 m/s/km, or had no shear value that passed the mask, gets a faint grey veil. A point that was never
+  sampled is left clear. The colour bar says "grey: sampled, weaker · clear: not sampled". The difference between
+  grey and clear matters: grey means "no rotation seen", while clear means "not looked at". Clear areas are:
+  beyond the low layer's reach, which is about 140 km for 0.3° and 120 km for 0.5°; within 10 km of the radar;
+  and, for the 3–6 km layer, near the radar, where every beam is still below 3 km.
+- **Labels.** The title reads "fikuo · ASHR · Rotation track 0–2 km". The colour-bar note gives the window and
+  the inputs: "max 14:00–15:30Z, 19 volumes · echo ≥ 20 dBZ · dealiased velocity". While volumes are still being
+  computed it adds "(3 to come)". The credit line of the window and of exported images repeats the note.
+- **The probe.** The probe line gives the accumulated value, its time and the shown volume's own value, for
+  example "ASHR 3–6 km 6.3 m/s/km · max at 15:05Z · this volume sampled, no shear value". Where nothing was
+  sampled it reads "not sampled (no beam in 0–2 km here, or no velocity)". Where the point was sampled but no
+  gate passed the mask, it reads "sampled, no shear value (echo ≥ 20 dBZ · dealiased velocity)". The probe panel
+  lists the window, the cyclonic and anticyclonic maxima with their times, how many volumes sampled the point,
+  and any volumes left out of the window, with the reason.
+- **Computation.** Tracks are computed off the main thread, one volume at a time. The window's volumes come first,
+  from the shown volume back, then the radar's later volumes, so stepping forward finds them ready. Each volume's
+  layers are kept until its shear analysis changes, up to 384 MB in all; a volume over the full ±250 km reach takes
+  about 4.5 MB. A volume that does not fit is left out of the window and named in the probe panel ("Left out:
+  14:05Z (over the memory budget)"). In a release build, the 19 Kuopio volumes from 14:00 to 15:30 go from files
+  to an image in 7–8 s, dealiasing and shear included.
+
+**Failure modes.**
+
+- **Kernel against range.** The LLSD kernel is at least 3 rays wide. With 1° rays it widens beyond about 48 km,
+  so a vortex of a given size reads weaker the farther it is from the radar. Compare tracks at similar ranges.
+- **Dealiasing errors.** An error that survives the confidence mask and the fold repair makes a false streak
+  along one radial, or a single bright spot. The maximum keeps every such error from every volume of the window,
+  so a long window collects them. Before trusting a spot, check the volume it names ("max at 15:05Z") as an ASHR
+  and VRADDH PPI.
+- **Beam height.** The low layer sees only where the lowest beam centre is below 2 km above the antenna, about
+  140 km out for 0.3°. Farther out the track is clear, not zero. Beyond about 95 km even the 0.3° beam centre is
+  above 1 km, so rotation below that height is not seen.
+- **Dotted tracks.** Volumes 5 min apart sample a mesocyclone moving at 15 m/s every 4.5 km. A small or fast
+  vortex leaves a row of dots, not a swath, and a gap between dots is not a break in the rotation.
+- **Dual-PRF errors.** On a dual-PRF sweep, a gate unfolded differently from its neighbours differs from them by
+  tens of m/s. LLSD reads that as a spot of strong shear with even stronger convergence or divergence. The largest
+  value of the Kuopio 0–2 km track over 14:00–15:30 is most likely such a spot: 16.5 m/s/km at 15:05, 48 km north
+  of the radar, from the 2.0° sweep at NI 48 m/s. There RSHR is −41 m/s/km, the dealiaser moved the gate's
+  velocity from −36.9 to −5.0 m/s, and the 0.3° Doppler sweep below reads 1.8 m/s/km. A one-point maximum with
+  RSHR several times its ASHR is suspect.
+
+**On the command line,** `--plan rotation`, `--plan rotation-low` (both 0–2 km) or `--plan rotation-mid` renders a
+rotation track in the focused viewport over the volumes given. `--cursor` prints the probe there, with the probe
+panel's lines. The render's summary line gives the window, the maximum with its place, range and time, and the
+number of swaths of 4 m/s/km or more. For Claude, the view document's `content` takes `rotation_low` and
+`rotation_mid`, and `get_view_state` summarises the track (chapter 12).
+
+*Sources.* Smith, T. M. and K. L. Elmore, 2004: The use of radial velocity derivative to diagnose rotation and
+divergence. *11th Conf. on Aviation, Range, and Aerospace*, Hyannis, AMS, P5.6. Miller, M. L., V. Lakshmanan and
+T. M. Smith, 2013: An automated method for depicting mesocyclone paths and intensities. *Wea. Forecasting*, 28,
+570–585.
+
 ## Couplet caliper
 
 **What it computes.** For a velocity couplet on one sweep: the strongest outbound and inbound gates in echo, and

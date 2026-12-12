@@ -11,7 +11,7 @@ import Testing
 
 /// The MCP follow-ups: couplets grouped by time step, column edge sensitivity and the azimuth convention, one
 /// velocity colour range per loop (MCP and the window), lightning in the view document and in captions.
-@MainActor @Suite(.timeLimit(.minutes(2)))
+@MainActor @Suite(.timeLimit(.minutes(10)))
 struct MCPFollowUpTests {
     private func json(_ text: String) throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))

@@ -421,6 +421,9 @@ extension ViewerWindowController {
         case .vil: model.toggleProduct(.vil)
         case .hailMap: model.cycleHailMap()
         case .hailProduct(let product): model.toggleHailMap(product)
+        case .rotationTrack: model.cycleRotationTrack()
+        case .rotationTrackLayer(let layer): model.toggleRotationTrack(layer)
+        case .rotationSense: model.toggleRotationSense()
         case .showContent(let kind): model.showContent(kind, viewport: f)
         case .compareSweeps: model.compareSweeps()
         case .sectionsFollowCursor: model.toggleSectionsFollowCursor()
@@ -596,7 +599,7 @@ extension ViewerWindowController: NSMenuItemValidation {
         // NEXRAD Level II files often have no extension (KTLX20130520_200356_V06): filtered by name and content.
         let filter = VolumeFileFilter()
         panel.delegate = filter
-        panel.message = "Choose ODIM HDF5 polar volumes or NEXRAD Level II files"
+        panel.message = "Choose ODIM HDF5 polar volumes, NEXRAD Level II or IRIS RAW files"
         guard let window else { return }
         panel.beginSheetModal(for: window) { [weak self] response in
             withExtendedLifetime(filter) {}
@@ -745,6 +748,19 @@ extension ViewerWindowController: NSMenuItemValidation {
         case .hailProduct(let product):
             if case .hail(let p) = model.viewports[safe: model.focused]?.content, p.product == product { item.state = .on } else { item.state = .off }
             return hasData
+        case .rotationTrack:
+            item.state = model.viewports[safe: model.focused]?.content.kind == .rotationTrack ? .on : .off
+            return hasData
+        case .rotationTrackLayer(let layer):
+            if case .rotationTrack(let p) = model.viewports[safe: model.focused]?.content, p.layer == layer { item.state = .on } else { item.state = .off }
+            return hasData
+        case .rotationSense:
+            if case .rotationTrack(let p) = model.viewports[safe: model.focused]?.content {
+                item.state = p.sense == .anticyclonic ? .on : .off
+                return true
+            }
+            item.state = .off
+            return false
         case .derived(let name):
             item.state = model.viewports[safe: model.focused]?.quantity?.name == name ? .on : .off
             return hasData
@@ -820,7 +836,7 @@ extension ViewerWindowController: NSMenuItemValidation {
     }
 }
 
-/// The Open dialog's filter: ODIM HDF5 and NEXRAD Level II files (`AppDelegate.isVolumeFile`).
+/// The Open dialog's filter: ODIM HDF5, NEXRAD Level II and IRIS RAW files (`AppDelegate.isVolumeFile`).
 final class VolumeFileFilter: NSObject, NSOpenSavePanelDelegate {
     nonisolated func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
         AppDelegate.isVolumeFile(url)

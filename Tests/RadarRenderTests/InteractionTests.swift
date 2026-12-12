@@ -95,6 +95,7 @@ import Testing
         commands += [.cyclePlaceLabels, .observerAtCursor, .clearAnnotations, .toggleLightning, .lightningWindow, .lightningAgeColours,
                      .toggleStations]
         commands += [.hailMap] + HailProduct.allCases.map { .hailProduct($0) }
+        commands += [.rotationTrack, .rotationSense] + RotationTrackLayer.allCases.map { .rotationTrackLayer($0) }
         for command in commands { #expect(KeyBindings.binding(for: command) != nil, "\(command) has no binding") }
     }
 
@@ -115,6 +116,8 @@ import Testing
         #expect(KeyBindings.command(for: .char("l")) == .vil)
         #expect(KeyBindings.command(for: .char("h", [.option, .shift])) == .hailMap)
         #expect(KeyBindings.command(for: .char("h")) != .hailMap)
+        #expect(KeyBindings.command(for: .char("r", [.option, .shift])) == .rotationTrack)
+        #expect(KeyBindings.command(for: .char("r")) == .toggleRings && KeyBindings.command(for: .char("r", .option)) == .clearCalipers)
         #expect(KeyBindings.command(for: .char("s", [.option, .shift])) == .toggleStations)
         #expect(KeyBindings.command(for: .char("s", .option)) == .toggleSmoothing)
         #expect(KeyBindings.command(for: .char("l", .command)) == .loadLatest)

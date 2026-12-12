@@ -21,7 +21,7 @@ extension MCPToolbox {
                  """,
                  input: Schema.object([
                     "sites": Schema.array(Schema.string("Radar id", maxLength: 40), "Radar ids, e.g. [\"fikuo\"]", minItems: 1, maxItems: 4),
-                    "source": Schema.string("Source id (default: national services first)", enum: Self.sourceIDs),
+                    "source": Schema.string("Source id (default: national services first)", pattern: Self.sourceIDPattern),
                     "place": Schema.string("Place to pick radars for (when sites is not given)", maxLength: 100),
                     "lat": Schema.latitude(), "lon": Schema.longitude(),
                     "start": Schema.time("Start of the event."),
@@ -359,7 +359,8 @@ extension MCPToolbox {
                         let size = ((try? FileManager.default.attributesOfItem(atPath: fetched.url.path)[.size]) as? Int) ?? reference.byteCount ?? 0
                         job.bytes += size
                         if fetched.milliseconds != nil { job.downloadedBytes += size }
-                        gpu = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: renderContext).volume
+                        gpu = try await VolumeLoader.decode(url: fetched.url, quantities: nil, context: renderContext,
+                                                            siteID: VolumeLoader.sourceSiteID(reference)).volume
                     }
                     let volume = LoadedVolume(key: reference.id, reference: reference, gpu: gpu,
                                               timings: LoadTimings(download: nil, read: t0.duration(to: .now).milliseconds, upload: 0),
@@ -488,7 +489,7 @@ extension MCPToolbox {
     /// The radars an event loads: named sites, or the nearest ones (with data for the range) to a place.
     func eventTargets(_ args: MCPArguments, interval: DateInterval) async throws -> [EventTarget] {
         let sourceFilter = args.string("source")
-        let order = SourceCatalog.preferenceOrder.filter { sourceFilter == nil || sourceFilter == $0 }
+        let order = SourceCatalog.searchOrder(named: sourceFilter)
         if let ids = args.strings("sites") {
             // Named radars: sources are asked in preference order, only until one has the radar for this range.
             var listed: [String: [RadarSite]] = [:]
@@ -636,7 +637,7 @@ extension MCPToolbox {
                  """,
                  input: Schema.object([
                     "site": Schema.string("Radar id, e.g. fivih", maxLength: 40),
-                    "source": Schema.string("Source id (default: national services first)", enum: Self.sourceIDs),
+                    "source": Schema.string("Source id (default: national services first)", pattern: Self.sourceIDPattern),
                  ], required: ["site"]),
                  annotations: ToolAnnotations(readOnly: false, destructive: false, idempotent: true, openWorld: true)) { box, args, _ in
                 try await box.startLive(args)
@@ -657,7 +658,7 @@ extension MCPToolbox {
     func startLive(_ args: MCPArguments) async throws -> ToolResult {
         guard let siteID = args.string("site") else { throw ToolFailure("site is required.") }
         let folded = SiteSearch.fold(siteID)
-        for id in SourceCatalog.preferenceOrder where args.string("source") == nil || args.string("source") == id {
+        for id in SourceCatalog.searchOrder(named: args.string("source")) {
             guard let source = RadarSources.source(id: id), let sites = await Self.sites(of: source),
                   let site = sites.first(where: { SiteSearch.fold($0.id) == folded }) else { continue }
             let plan: LiveFeedPlan

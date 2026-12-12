@@ -179,6 +179,8 @@ enum Presentation {
             return "3D volume"
         case .hail(let p):
             return p.product == .poh ? "POH (Holleman 2001)" : "MESH (Witt et al. 1998)"
+        case .rotationTrack(let p):
+            return "Rotation track " + p.layer.title + (p.sense == .anticyclonic ? " anticyclonic" : "")
         case .hodograph:
             return "Hodograph"
         }

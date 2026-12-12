@@ -112,7 +112,7 @@ extension Viewport {
         case .cappi(let parameters):
             return Cursor4D(point: camera.geoPoint(atPixel: p, centrePixel: centrePixel), height: parameters.height,
                             time: dataTime)
-        case .max, .echoTop, .vil, .hail:
+        case .max, .echoTop, .vil, .hail, .rotationTrack:
             guard inMap else { return nil }
             return Cursor4D(point: camera.geoPoint(atPixel: p, centrePixel: centrePixel), height: nil, time: dataTime)
         case .verticalSection:
@@ -127,7 +127,7 @@ extension Viewport {
     /// Where this viewport draws `cursor` (several marks for a MAX view with side panels).
     public func cursorMarks(for cursor: Cursor4D, uiScale: Double) -> [CursorMark] {
         switch content {
-        case .ppi, .cappi, .echoTop, .vil, .hail:
+        case .ppi, .cappi, .echoTop, .vil, .hail, .rotationTrack:
             return [CursorMark(pixel: camera.pixel(for: cursor.point, centrePixel: centrePixel), hasHeight: true, offPlane: 0)]
         case .max(let p):
             var marks = [CursorMark(pixel: camera.pixel(for: cursor.point, centrePixel: centrePixel), hasHeight: true,

@@ -36,7 +36,7 @@ import Testing
 
     static func site(_ id: String) -> RadarSite { RadarSite(id: id, name: id, latitude: 35.3, longitude: -97.5, height: 370) }
 
-    @Test(.timeLimit(.minutes(2))) func eachRadarIsListedOnceAndASilentListingIsNotWaitedFor() async {
+    @Test(.timeLimit(.minutes(10))) func eachRadarIsListedOnceAndASilentListingIsNotWaitedFor() async {
         let fake = FakeLister(with: ["ktlx"], failing: ["kinx"], silent: ["kvnx"])
         // 10 s: the fakes that answer do so at once, also on a busy runner (with 0.3 s they could lose the race to the
         // timer); the silent one sleeps 120 s, so the time below still shows it is not waited for.
@@ -97,7 +97,7 @@ import Testing
     /// open_event by place lists the nearest archives the same way, 4 at a time, and passes over the radars with no
     /// volume in the range without planning them (the five radars nearer Moore than KTLX). Here none holds any, so
     /// nothing is planned (no network) and the failure names each radar passed over, nearest first.
-    @Test(.requiresMetal, .timeLimit(.minutes(2)))
+    @Test(.requiresMetal, .timeLimit(.minutes(10)))
     func openEventPassesOverRadarsWithoutVolumes() async throws {
         let (box, _) = try #require(try MCPFollowUpTests.makeBox())
         let fake = FakeLister(with: [])

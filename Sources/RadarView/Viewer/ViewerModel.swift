@@ -180,6 +180,8 @@ final class ViewerModel {
     let environment: EnvironmentStore
     /// The POH and MESH maps of the loaded volumes (see ViewerModel+Hail).
     let hailMaps = HailMapStore()
+    /// The rotation tracks' per-volume layers and their accumulations (see ViewerModel+RotationTrack).
+    let rotationTracks = RotationTrackStore()
 
     init(context: RenderContext, persists: Bool = true) {
         self.context = context
@@ -198,6 +200,7 @@ final class ViewerModel {
         analysis.onVolume = { [weak self] key, gpu in self?.installAnalysed(key, gpu: gpu) }
         analysis.onCells = { [weak self] in self?.cellsChanged() }
         hailMaps.onFrame = { [weak self] key in self?.hailMapArrived(key) }
+        rotationTracks.onFrame = { [weak self] key in self?.rotationFrameArrived(key) }
         analysis.preferSoundingFreezingLevel = environment.preferences.preferSounding
         environment.onChange = { [weak self] site, changed in self?.environmentChanged(site: site, dataChanged: changed) }
         // The age badges count in 10 s steps under 5 minutes.

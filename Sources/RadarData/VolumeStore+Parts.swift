@@ -80,7 +80,8 @@ extension VolumeStore {
     /// Downloads the parts of `reference` and reads them into one volume: a single file with
     /// `ODIMReader.read`, several with `ODIMReader.readMerged` (nominal time = the reference's), NEXRAD
     /// real-time chunks with `NEXRADReader.read(chunks:)` (complete sweeps only until the end chunk). Reading runs
-    /// off the actor. Throws when no part could be fetched or read.
+    /// off the actor. An IRIS volume takes the reference's site id (`VolumeReference.sourceSiteID`). Throws when no
+    /// part could be fetched or read.
     public nonisolated func volume(for reference: VolumeReference, quantities: Set<Quantity>? = nil,
                                    maxConcurrent: Int = defaultPartConcurrency,
                                    progress: (@Sendable (Double) -> Void)? = nil) async throws -> AssembledVolume {
@@ -126,8 +127,8 @@ extension VolumeStore {
                 throw error
             }
         }.value
-        return AssembledVolume(volume: merged.volume, reference: reference, missingParts: fetched.missing,
-                               issues: merged.issues)
+        return AssembledVolume(volume: IRISReader.adoptingSiteID(reference.sourceSiteID, for: merged.volume), reference: reference,
+                               missingParts: fetched.missing, issues: merged.issues)
     }
 
     enum PartOutcome: Sendable {

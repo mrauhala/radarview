@@ -45,6 +45,7 @@ enum RenderPNGCommand {
             let model = ViewerModel(context: context, persists: false)
             model.analysis.synchronous = true
             model.hailMaps.synchronous = true
+            model.rotationTracks.synchronous = true
             let size = SIMD2(Double(options.size.x), Double(options.size.y))
             model.setDrawable(size: size, scale: options.scale)
             if options.conventionalPalettes { model.togglePalettes() }
@@ -55,15 +56,18 @@ enum RenderPNGCommand {
             var newest: RadarVolume?
             // MARK: Live (M4)
             if let event = options.openEvent { newest = try HeadlessEventLoader.add(event, to: model, context: context) }
-            for file in options.files {
+            // IRIS RAW files of one volume (same stamp, site and task family) are read together as one volume.
+            for reference in VolumeReference.localVolumes(options.files) {
                 let t0 = ContinuousClock.now
-                let volume = try ODIMReader.read(url: file)
+                let volume = reference.isMultiPart
+                    ? try ODIMReader.readMerged(urls: reference.allParts.map(\.url), nominalTime: reference.nominalTime).volume
+                    : try ODIMReader.read(url: reference.url)
                 let t1 = ContinuousClock.now
                 let gpu = try GPUVolume.upload(volume, context: context)
                 let t2 = ContinuousClock.now
                 readMs = t0.duration(to: t1).milliseconds
                 wrapMs = t1.duration(to: t2).milliseconds
-                model.add(LoadedVolume(key: file.path, reference: .local(file), gpu: gpu,
+                model.add(LoadedVolume(key: reference.isMultiPart ? reference.id : reference.url.path, reference: reference, gpu: gpu,
                                        timings: LoadTimings(download: nil, read: readMs, upload: wrapMs), attribution: nil),
                           select: false)
                 newest = volume
@@ -174,6 +178,7 @@ enum RenderPNGCommand {
                 if d.lowConfidenceDimmed { line += " — \(ViewerModel.lowConfidenceNote)" }
                 if let message = d.message { line += " — \(message)" }
                 if let frame = model.hailFrame(i) { line += " — " + frame.summary }
+                if let summary = model.rotationSummary(i) { line += " — " + summary }
                 print(line)
             }
             if let dimming = model.lowConfidenceSummary() { print(dimming) }
@@ -421,6 +426,8 @@ enum RenderPNGCommand {
     private static func applyVolumeOptions(_ options: CommandLineOptions, model: ViewerModel, focus: Int, volume: RadarVolume) {
         if let product = options.planHail {
             model.showHailMap(product, viewport: focus)
+        } else if let layer = options.planRotation {
+            model.showRotationTrack(RotationTrackParameters(layer: layer), viewport: focus)
         } else if let plan = options.plan {
             model.showContent(plan, viewport: focus)
         }
@@ -467,7 +474,7 @@ enum RenderPNGCommand {
                 if let mode = options.mode { p.panelMode = mode }
                 if let sweeps = options.sweeps { p.selection = sweeps }
                 model.updateContent(.max(p), viewport: i)
-            case .hail, .hodograph:
+            case .hail, .rotationTrack, .hodograph:
                 break
             case .echoTop, .vil:
                 if let sweeps = options.sweeps {

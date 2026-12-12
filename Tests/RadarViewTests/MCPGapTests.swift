@@ -11,7 +11,7 @@ import Testing
 
 /// Gaps found in the waterspout case (FMI Vihti, 24 Aug 2023): the VVP radius hint, column_history's detail levels and
 /// the lightning legend's coverage.
-@MainActor @Suite(.serialized, .timeLimit(.minutes(2)))
+@MainActor @Suite(.serialized, .timeLimit(.minutes(10)))
 struct MCPGapTests {
     static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Fixtures")

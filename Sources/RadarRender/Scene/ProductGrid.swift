@@ -8,7 +8,9 @@ import simd
 /// The plane is the radar's azimuthal-equidistant plane, the one `LatLon.planeCoordinates(of:)` and `GroundGrid`
 /// use: x east, y north, metres of great-circle distance from the site. Point `p` is column `p % nx`, row `p / nx`,
 /// at (`originX` + column · spacing, `originY` + row · spacing); a pixel shows the point nearest to it.
-/// NaN values draw nothing (the map beneath shows); a NaN reliability counts as reliable (no statement).
+/// NaN values draw nothing (the map beneath shows); a NaN reliability counts as reliable (no statement). Colours are
+/// blended over the map by their alpha: a scale's translucent `below` or `above` colour veils the map (a rotation
+/// track's "sampled, weaker than the scale").
 public final class ProductGrid: @unchecked Sendable {
     public let site: GeoPoint
     public let spacing: Double
@@ -85,16 +87,21 @@ public struct ProductGridLayer: Sendable {
     public var scale: ColorScale
     public var reliableAbove: Double
     public var lowReliability: LowReliabilityStyle
+    /// Drawn under the colour bar instead of the reliability note ("grey: sampled, < 3").
+    public var note: String?
 
-    public init(grid: ProductGrid, scale: ColorScale, reliableAbove: Double = 0.5, lowReliability: LowReliabilityStyle = .dim(strength: 0.7)) {
+    public init(grid: ProductGrid, scale: ColorScale, reliableAbove: Double = 0.5, lowReliability: LowReliabilityStyle = .dim(strength: 0.7),
+                note: String? = nil) {
         self.grid = grid
         self.scale = scale
         self.reliableAbove = reliableAbove
         self.lowReliability = lowReliability
+        self.note = note
     }
 
-    /// Drawn under the colour bar when the grid has a reliability: "reliability < 0.5 dimmed".
+    /// Drawn under the colour bar: `note`, else when the grid has a reliability "reliability < 0.5 dimmed".
     public var legendNote: String? {
+        if let note { return note }
         guard grid.reliability != nil else { return nil }
         let style = switch lowReliability {
         case .dim: "dimmed"

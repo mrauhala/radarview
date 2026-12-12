@@ -43,7 +43,7 @@ struct NEXRADSourceTests {
     @Test func registration() throws {
         #expect(RadarSources.source(id: "nexrad") is NEXRADSource)
         #expect(SourceCatalog.shortName("nexrad") == "NEXRAD")
-        #expect(SourceCatalog.preferenceOrder.last == "nexrad")
+        #expect(SourceCatalog.builtInPreferenceOrder.last == "nexrad")
         let retention = try #require(SourceCatalog.retention("nexrad"))
         #expect(retention.earliest(now: Date()) == Self.date(1991, 6, 5))
         #expect(SourceAttribution.text(sourceID: "nexrad", siteID: "ktlx") == "NOAA National Weather Service (NEXRAD Level II)")

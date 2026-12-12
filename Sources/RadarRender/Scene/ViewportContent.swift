@@ -4,8 +4,8 @@ import simd
 
 /// What a viewport shows. `.ppi` is drawn by the built-in PPI path; the volume views (sections, CAPPI,
 /// MAX, echo top, VIL, 3D) are drawn by a `ViewportContentEncoder` registered on the `Renderer` for their
-/// kind, or by a labelled placeholder when none is registered. A hail map is a product grid
-/// (`Viewport.productGrids`) the app computes on the CPU; the renderer draws it over the map's background.
+/// kind, or by a labelled placeholder when none is registered. A hail map and a rotation track are product grids
+/// (`Viewport.productGrids`) the app computes on the CPU; the renderer draws them over the map's background.
 public enum ViewportContent: Hashable, Sendable {
     case ppi
     case verticalSection(VerticalSectionParameters)
@@ -15,6 +15,9 @@ public enum ViewportContent: Hashable, Sendable {
     case vil(VILParameters)
     case volume3D(Volume3DParameters)
     case hail(HailParameters)
+    /// The largest LLSD azimuthal shear in a layer, accumulated over the loaded volumes of the shown radar up to the
+    /// shown time (`RotationTrack` in RadarCore): a product grid, as a hail map.
+    case rotationTrack(RotationTrackParameters)
     /// A chart of the shown volume's wind profile (`Viewport.chart`, drawn by the app): no map, no sweep.
     case hodograph
 
@@ -28,6 +31,7 @@ public enum ViewportContent: Hashable, Sendable {
         case .vil: .vil
         case .volume3D: .volume3D
         case .hail: .hail
+        case .rotationTrack: .rotationTrack
         case .hodograph: .hodograph
         }
     }
@@ -39,7 +43,7 @@ public enum ViewportContent: Hashable, Sendable {
     public var sweepSelection: SweepSelection {
         get {
             switch self {
-            case .ppi, .volume3D, .hail, .hodograph: .all
+            case .ppi, .volume3D, .hail, .rotationTrack, .hodograph: .all
             case .verticalSection(let p): p.selection
             case .cappi(let p): p.selection
             case .max(let p): p.selection
@@ -49,7 +53,7 @@ public enum ViewportContent: Hashable, Sendable {
         }
         set {
             switch self {
-            case .ppi, .volume3D, .hail, .hodograph: break
+            case .ppi, .volume3D, .hail, .rotationTrack, .hodograph: break
             case .verticalSection(var p): p.selection = newValue; self = .verticalSection(p)
             case .cappi(var p): p.selection = newValue; self = .cappi(p)
             case .max(var p): p.selection = newValue; self = .max(p)
@@ -82,19 +86,19 @@ public enum ViewportContent: Hashable, Sendable {
 }
 
 public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
-    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D, hail, hodograph
+    case ppi, verticalSection, cappi, max, echoTop, vil, volume3D, hail, rotationTrack, hodograph
 
     public var isPlanView: Bool {
         switch self {
-        case .ppi, .cappi, .max, .echoTop, .vil, .hail: true
+        case .ppi, .cappi, .max, .echoTop, .vil, .hail, .rotationTrack: true
         case .verticalSection, .volume3D, .hodograph: false
         }
     }
 
-    /// Content cut from the whole volume (drawn from `Viewport.volumeLayers`). A hail map is computed from the
-    /// whole volume too, but on the CPU and drawn as a product grid: no sweep set, no volume layer. A hodograph is a
-    /// chart (`Viewport.chart`).
-    public var isVolumeView: Bool { self != .ppi && self != .hail && self != .hodograph }
+    /// Content cut from the whole volume (drawn from `Viewport.volumeLayers`). A hail map and a rotation track are
+    /// computed from whole volumes too, but on the CPU and drawn as product grids: no sweep set, no volume layer. A
+    /// hodograph is a chart (`Viewport.chart`).
+    public var isVolumeView: Bool { self != .ppi && self != .hail && self != .rotationTrack && self != .hodograph }
 
     /// Column products computed from reflectivity whatever the viewport's quantity.
     public var needsReflectivity: Bool { self == .echoTop || self == .vil || self == .hail }
@@ -109,6 +113,7 @@ public enum ViewportContentKind: String, Hashable, Sendable, CaseIterable {
         case .vil: "VIL"
         case .volume3D: "3D"
         case .hail: "Hail map (POH, MESH)"
+        case .rotationTrack: "Rotation track"
         case .hodograph: "Hodograph"
         }
     }
@@ -410,6 +415,40 @@ public struct HailParameters: Hashable, Sendable {
 
     public init(product: HailProduct = .poh) {
         self.product = product
+    }
+}
+
+/// A height layer of the rotation tracks, metres above the radar antenna (MRMS's two layers).
+public enum RotationTrackLayer: String, Hashable, Sendable, CaseIterable {
+    /// 0–2 km.
+    case low
+    /// 3–6 km.
+    case mid
+
+    /// Bottom and top, m above the antenna.
+    public var bounds: (bottom: Double, top: Double) { self == .low ? (0, 2000) : (3000, 6000) }
+
+    /// "0–2 km".
+    public var title: String { self == .low ? "0–2 km" : "3–6 km" }
+
+    /// low → mid → nil (back to what the view showed).
+    public var next: RotationTrackLayer? { self == .low ? .mid : nil }
+}
+
+/// The sense of rotation a track shows: cyclonic (the largest, positive ASHR) or anticyclonic (the most negative).
+public enum RotationSense: String, Hashable, Sendable, CaseIterable {
+    case cyclonic
+    case anticyclonic
+}
+
+/// A rotation track: the layer and the sense shown.
+public struct RotationTrackParameters: Hashable, Sendable {
+    public var layer: RotationTrackLayer
+    public var sense: RotationSense
+
+    public init(layer: RotationTrackLayer = .low, sense: RotationSense = .cyclonic) {
+        self.layer = layer
+        self.sense = sense
     }
 }
 

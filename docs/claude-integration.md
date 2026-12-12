@@ -187,7 +187,7 @@ Analysis results carry reliability flags and beam-height and resolution context.
 | Tool | What it does |
 |---|---|
 | `get_view_state` | The whole view as one JSON document, including per viewport the colour range in effect, `low_confidence_dimmed` for views of VRADDH or SRV, (`colour_range`: min, max, units, and `source` = `set`, `adaptive`, `loop`, `nyquist` or `default`), the links, the annotations, the place-label setting and the lightning overlay (`overlays.lightning`: on, window, age colours, status, strokes in view, credit). |
-| `set_view_state` | Applies a partial view document. It can set: protocol or layout, time, and per viewport the content (`ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`, `mesh`, `hodograph`), quantity, sweep or elevation, radar or composite, map camera, section line (or `through.cell` / `through.radius_km`: through a cell's core), CAPPI height, MAX layer (`operator` `mean` is the dB mean of the gates with echo, `operator_meaning` in `get_view_state`; a composite `weighted_mean` averages reflectivity in linear Z across radars), and the 3D preset, box, camera and exaggeration. It also sets the cursor, overlays (`labels`: `dense`, `normal`, `off`; `lightning`, below; `isotherms`: the 0/−10/−20 °C lines from the environment), storm motion (also `model`: `bunkers_right`, `bunkers_left`, `mean_wind_0_6km` from the environment), the velocity options (dealiased, chained dealiasing, dimmed low-confidence gates, adaptive colour range, LLSD confidence mask, LLSD kernel `shear_kernel`: `standard` or `fine`), the freezing level for POH, `links` (`elevation`, `camera`, `time`), `colour_range` and `annotations` (below). Requests the view could not honour are listed in `notes` with the reason. |
+| `set_view_state` | Applies a partial view document. It can set: protocol or layout, time, and per viewport the content (`ppi`, `section`, `cappi`, `max`, `echo_top`, `vil`, `3d`, `poh`, `mesh`, `rotation_low`, `rotation_mid`, `hodograph`; the two rotation tracks are below), quantity, sweep or elevation, radar or composite, map camera, section line (or `through.cell` / `through.radius_km`: through a cell's core), CAPPI height, MAX layer (`operator` `mean` is the dB mean of the gates with echo, `operator_meaning` in `get_view_state`; a composite `weighted_mean` averages reflectivity in linear Z across radars), and the 3D preset, box, camera and exaggeration. It also sets the cursor, overlays (`labels`: `dense`, `normal`, `off`; `lightning`, below; `isotherms`: the 0/−10/−20 °C lines from the environment), storm motion (also `model`: `bunkers_right`, `bunkers_left`, `mean_wind_0_6km` from the environment), the velocity options (dealiased, chained dealiasing, dimmed low-confidence gates, adaptive colour range, LLSD confidence mask, LLSD kernel `shear_kernel`: `standard` or `fine`), the freezing level for POH, `links` (`elevation`, `camera`, `time`), `colour_range` and `annotations` (below). Requests the view could not honour are listed in `notes` with the reason. |
 | `go_to` | Centres the map views on a point with an extent and pins the cursor there. |
 | `set_time` | Shows a time, an index, or steps forward or back. |
 | `run_command` | One command from the keyboard table, e.g. `toggle_dealiased`, `toggle_dealias_chain`, `cycle_shear_mask`, `cycle_shear_kernel`, `next_3d_preset`, `max_layer 2`, `composite_method max`, `toggle_cells`. Commands that open windows or dialogs, start loads or need a mouse are not offered. Key-binding commands added later are refused (and logged) until they are added to the table. |
@@ -338,6 +338,29 @@ Analysis results carry reliability flags and beam-height and resolution context.
   "fine"`, title "LLSD fine …") fits 1.0 × 0.5 km (still at least 3 rays and 3 gates) without the median: on a
   synthetic vortex 1.5 km across at 45 km it reads 63 % of the true peak shear on 1° rays and 500 m gates (standard
   38 %) and 100 % on 0.5° rays and 250 m gates (standard 49 %), at the cost of noisier shear.
+- **Rotation tracks.** `content` `rotation_low` or `rotation_mid` shows a viewport's rotation track (chapter 6 of
+  the manual): the largest LLSD ASHR at 0–2 or 3–6 km above the antenna, on a 1 km grid, over the radar's loaded
+  volumes from the first to the time shown. Only gates in echo of 20 dBZ or more count, and within 10 km of the
+  radar nothing is sampled. `settings.rotation_track` gives `layer` (`low`, `mid`) and `sense`: `cyclonic` (the
+  default: the largest value) or `anticyclonic` (the most negative). A content name keeps the sense already
+  shown. `get_view_state` adds `rotation_track` to that viewport:
+  - `window`: `first`, `last`, `volumes`, `in_window`, `pending` (still being computed), `left_out` with reasons,
+    and `not_dealiased` (volumes whose shear came from raw velocity).
+  - `max`: `value` in m/s/km, its `time`, `lat`, `lon` and `range_km`; `this_volume_max` is the same for the
+    shown volume alone.
+  - `swaths`: the 8 strongest connected areas of 4 m/s/km or more (the colour scale's weak end), each with its
+    `peak`, `peak_time`, `from` and `to` (the times of its earliest and latest points), `length_km` (the distance
+    from its earliest to its latest point), `area_km2`, `lat` and `lon`. `swath_count` gives how many there are.
+
+  `probe` gives `rotation_track` at the point, one entry for each rotation-track viewport: `layer`, `window`,
+  `state` (`not sampled`, `sampled, no shear value`, `shear`, `outside the grid`, or the view's message while
+  there is no track), and, for `shear`,
+  `cyclonic` and `anticyclonic` (`value`, `time`) and `sampled_volumes`. `this_volume` gives the shown
+  volume's own value. `run_command` takes `rotation_track` (**⌥⇧R**: 0–2 km → 3–6 km → back),
+  `rotation_sense`, and `show_content` with `rotation_low` or `rotation_mid`. The colour range is fixed (`group`
+  `rotation_track`, 4–16 m/s/km). `render_image` and `render_animation` wait for the tracks on screen, at most 2
+  min. A swath is the trace of the volumes' maxima, not a damage path. A single bright point is often a
+  dealiasing error, so check the volume it names as an ASHR and VRADDH PPI before reporting it.
 - **Place labels.** `overlays.labels` is `dense`, `normal` or `off`. The built-in gazetteer names towns and
   villages in North America and Europe (GeoNames), and in Finland the National Land Survey's map names by map
   scale (villages such as Tottijärvi and Narva in Vesilahti from about a 60 km view, hamlets and lakes closer

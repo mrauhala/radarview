@@ -81,6 +81,10 @@ enum MainMenu {
         let menu = NSMenu(title: "RadarView")
         menu.addItem(item("About RadarView", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         menu.addItem(.separator())
+        let settings = item("Settings…", #selector(SettingsMenuTarget.showSettings(_:)), ",")
+        settings.target = SettingsMenuTarget.shared
+        menu.addItem(settings)
+        menu.addItem(.separator())
         let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
         let servicesMenu = NSMenu(title: "Services")
         services.submenu = servicesMenu
@@ -158,6 +162,10 @@ enum MainMenu {
         menu.addItem(command(.hailProduct(.poh), title: "POH Map"))
         menu.addItem(command(.hailProduct(.mesh), title: "MESH Map"))
         menu.addItem(command(.hailMap, title: "Next Hail Map (POH, MESH, Off)"))
+        menu.addItem(command(.rotationTrackLayer(.low), title: "Rotation Track 0–2 km"))
+        menu.addItem(command(.rotationTrackLayer(.mid), title: "Rotation Track 3–6 km"))
+        menu.addItem(command(.rotationTrack, title: "Next Rotation Track (0–2 km, 3–6 km, Off)"))
+        menu.addItem(command(.rotationSense, title: "Anticyclonic Rotation Track"))
         let sweeps = NSMenu(title: "Sweep Set")
         for selection in [SweepSelection.all, .coarseGates, .fineGates] {
             sweeps.addItem(command(.sweepSet(selection), title: selection == .all ? "All Sweeps"

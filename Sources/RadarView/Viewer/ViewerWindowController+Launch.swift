@@ -92,7 +92,7 @@ extension ViewerWindowController {
     /// No volume analysis, cell segmentation or environment fetch in progress; the hail maps on screen computed.
     private var launchWorkIdle: Bool {
         model.analysis.isIdle && !model.environment.cases.values.contains { $0.status == .planning || $0.status == .fetching }
-            && model.hailMapsSettled
+            && model.hailMapsSettled && model.rotationTracksSettled
     }
 
     /// What the window shows: the map (the renderer's current scene at the drawable size) with the window's own views

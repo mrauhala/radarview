@@ -34,6 +34,7 @@ struct SavedViewRoundTripTests {
         "analysis": "a store (its view settings: analysis.settings, analysis.userFreezingLevel)",
         "environment": "a store (its view settings: environment.preferences.isotherms and .panel)",
         "hailMaps": "a store (computed maps)",
+        "rotationTracks": "a store (computed tracks)",
         "viewports[*].savedContent": "what E / L replaced, for pressing it again",
         "radars[*].id": "the data", "radars[*].name": "the data", "radars[*].latitude": "the data", "radars[*].longitude": "the data",
         "radars[*].label": "the data",
@@ -270,6 +271,12 @@ struct SavedViewRoundTripTests {
         model.setCamera(Camera(centre: GeoPoint(latitude: 64.6, longitude: 26.8), metresPerPixel: 220), viewport: 3)
     }
 
+    /// A rotation track with every parameter away from its default, in viewport 3.
+    static func setRotationTracks(_ box: MCPToolbox, _ model: ViewerModel) throws {
+        model.showRotationTrack(RotationTrackParameters(layer: .mid, sense: .anticyclonic), viewport: 3)
+        model.setCamera(Camera(centre: GeoPoint(latitude: 64.6, longitude: 26.8), metresPerPixel: 220), viewport: 3)
+    }
+
     /// The paths of `leaves` whose value is not the reference's (or that the reference does not have).
     static func changed(_ leaves: [String: Leaf], from reference: [String: Leaf]) -> Set<String> {
         Set(leaves.compactMap { path, leaf in reference[path].map { leaf.matches($0) } == true ? nil : normalized(path) })
@@ -292,6 +299,8 @@ struct SavedViewRoundTripTests {
             // A hodograph in a slot; and two sweeps compared (1 × 2, B one elevation up, elevation unlinked).
             ("hodograph", Self.showing([.hodograph, .ppi, .cappi, .hodograph]), { _, _ in }),
             ("compare sweeps", { $0.compareSweeps() }, { _, _ in }),
+            // Rotation tracks: the default (0–2 km, cyclonic) and every parameter set (3–6 km, anticyclonic).
+            ("rotation tracks", Self.showing([.rotationTrack, .ppi, .cappi, .rotationTrack]), Self.setRotationTracks),
         ]
         for pass in passes {
             let (box, model) = Self.model(s)

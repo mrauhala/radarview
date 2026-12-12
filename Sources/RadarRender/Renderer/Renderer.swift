@@ -348,9 +348,9 @@ public final class Renderer {
         } else if let drawer = drawer(for: viewport) {
             drewContent = drawer.encodeContent(viewport, index: index, pass: pass)
         } else {
-            // A hail map is its product grid (drawn below with the plan view's grids); while there is none, the
-            // viewport's message or hint says why.
-            drewContent = kind == .hail
+            // A hail map or a rotation track is its product grid (drawn below with the plan view's grids); while there
+            // is none, the viewport's message or hint says why.
+            drewContent = kind == .hail || kind == .rotationTrack
         }
         if !drewContent, !kind.isPlanView { encodePlaceholderBackground(viewport, pass: pass) }
         if kind.isPlanView {

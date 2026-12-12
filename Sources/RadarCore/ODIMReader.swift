@@ -18,19 +18,21 @@ import Foundation
 public enum ODIMReader {
 
     /// Reads a polar volume or single scan. `quantities == nil` loads every quantity.
-    /// NEXRAD Level II files (recognised by their first bytes) are handed to `NEXRADReader`.
-    /// `fillRays`: padding rays are repaired by default (`ODIMFillRays`).
+    /// NEXRAD Level II and IRIS RAW files (recognised by their first bytes) are handed to `NEXRADReader` and
+    /// `IRISReader`. `fillRays`: padding rays are repaired by default (`ODIMFillRays`).
     public static func read(url: URL, quantities: Set<Quantity>? = nil,
                             fillRays: FillRayHandling = .repair) throws -> RadarVolume {
         if NEXRADReader.isLevelII(url: url) { return try NEXRADReader.read(url: url, quantities: quantities) }
+        if IRISReader.isIRIS(url: url) { return try IRISReader.read(url: url, quantities: quantities) }
         return try load(name: url.path, quantities: quantities, fillRays: fillRays) { try H5File.open(path: url.path) }
     }
 
     /// Reads a polar volume or single scan from an in-memory HDF5 file image (not copied).
-    /// NEXRAD Level II data is handed to `NEXRADReader`.
+    /// NEXRAD Level II and IRIS RAW data are handed to `NEXRADReader` and `IRISReader`.
     public static func read(data: Data, quantities: Set<Quantity>? = nil,
                             fillRays: FillRayHandling = .repair) throws -> RadarVolume {
         if NEXRADReader.isLevelII(data: data) { return try NEXRADReader.read(data: data, quantities: quantities) }
+        if IRISReader.isIRIS(data: data) { return try IRISReader.read(data: data, quantities: quantities) }
         let name = "<in-memory image>"
         return try data.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress, bytes.count > 0 else { throw ODIMError.cannotOpen(name) }
@@ -43,8 +45,10 @@ public enum ODIMReader {
         }
     }
 
-    /// Metadata only: sweeps with empty `moments`, plus which quantities each sweep has.
+    /// Metadata only: sweeps with empty `moments`, plus which quantities each sweep has. IRIS RAW files are
+    /// handed to `IRISReader`.
     public static func readMetadata(url: URL) throws -> (volume: RadarVolume, quantitiesBySweep: [[Quantity]]) {
+        if IRISReader.isIRIS(url: url) { return try IRISReader.readMetadata(url: url) }
         let record = try HDF5.withLock {
             let file = try H5File.open(path: url.path)
             return try ODIMWalker.walk(file.id, name: url.path, mode: .metadata, decoder: nil)
@@ -60,9 +64,13 @@ public enum ODIMReader {
     /// Files are walked one after another under the HDF5 lock (libhdf5 is not thread-safe) while every
     /// moment already collected is inflated and converted in parallel outside it. A file that cannot be read
     /// is reported in `MergedVolume.issues` and skipped; the call throws only if no file can be read.
+    /// When any file is IRIS RAW, `IRISReader.readMerged` reads the set (the tasks of a hybrid task).
     public static func readMerged(urls: [URL], quantities: Set<Quantity>? = nil,
                                   nominalTime: Date? = nil, fillRays: FillRayHandling = .repair) throws -> MergedVolume {
         guard !urls.isEmpty else { throw ODIMError.noSweeps("no files to merge") }
+        if urls.contains(where: IRISReader.isIRIS(url:)) {
+            return try IRISReader.readMerged(urls: urls, quantities: quantities, nominalTime: nominalTime)
+        }
         let decoder = ConcurrentDecoder()
         var records: [Result<FileRecord, any Error>] = []
         records.reserveCapacity(urls.count)

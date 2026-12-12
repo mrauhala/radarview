@@ -51,5 +51,6 @@ fragment float4 productGridFragment(ProductGridVertexOut in [[stage_in]],
             }
         }
     }
-    return colour;
+    // Premultiplied for the pipeline's blending: opaque colours replace the map, a translucent extend colour veils it.
+    return float4(colour.rgb * colour.a, colour.a);
 }

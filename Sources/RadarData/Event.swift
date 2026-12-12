@@ -7,7 +7,8 @@ import RadarModel
 
 /// What to open: a place or radar and a UTC time range.
 public struct EventRequest: Sendable, Hashable, Codable {
-    /// Source id ("fmi", "dmi", "smhi", "dwd", "meteogate", "nexrad"), or nil / "any" for the nearest radar of any source.
+    /// Source id ("fmi", "dmi", "smhi", "dwd", "meteogate", "nexrad", or a custom source's), or nil / "any" for the nearest
+    /// radar of any source.
     public var source: String?
     /// A radar id ("fiuta"), a radar name ("Utajärvi"), a place name ("Oulu") or "lat lon" in degrees.
     public var place: String
@@ -74,7 +75,8 @@ public enum EventError: Error, LocalizedError, CustomStringConvertible, Sendable
         case .badTime(let text):
             "Event: cannot read the time \"\(text)\" (use 2021-06-21T11:30Z, 202106211130, 11:50 or now-1h; UTC)"
         case .emptyRange: "Event: the end is before the start"
-        case .unknownSource(let id): "Event: unknown source \"\(id)\" (fmi, dmi, smhi, dwd, meteogate, nexrad or any)"
+        case .unknownSource(let id):
+            "Event: unknown source \"\(id)\" (" + RadarSources.all.map(\.id).joined(separator: ", ") + " or any)"
         case let .unknownPlace(place, suggestions):
             "Event: no radar or place called \"\(place)\""
                 + (suggestions.isEmpty ? "" : " (did you mean \(suggestions.joined(separator: ", "))?)")
@@ -240,7 +242,7 @@ public enum EventPlanner {
             return DWDSource(configuration: dwdConfiguration(options: options))
         }
         guard let id = request.source else {
-            return SourceCatalog.preferenceOrder.compactMap { id in sources.first { $0.id == id } }.map(configured)
+            return SourceCatalog.implicitOrder.compactMap { id in sources.first { $0.id == id } }.map(configured)
         }
         guard let source = sources.first(where: { $0.id == id }) else { throw EventError.unknownSource(id) }
         return [configured(source)]
@@ -272,6 +274,10 @@ public enum EventPlanner {
         }
         for (source, sites) in catalogue {
             if let site = sites.first(where: { SiteSearch.fold($0.name) == query }) { return (source, site, label(site), nil) }
+        }
+        // A named custom source without a site table: its radar as written (its listings decide whether it exists).
+        if sources.count == 1, let custom = sources.first as? CustomRadarSource, let site = custom.assumedSite(place) {
+            return (custom, site, label(site), nil)
         }
         // 3. Coordinates, 4. a named place: the nearest radar.
         let radars = catalogue.flatMap { entry in entry.sites.map { (sourceID: entry.source.id, site: $0) } }
