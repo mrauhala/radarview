@@ -461,7 +461,7 @@ TROMBI_CACHE = Path.home() / "Library" / "Caches" / "RadarView" / "volumes" / "f
 def fmi_reachable():
     try:
         request = urllib.request.Request("https://opendata.fmi.fi/wfs?service=WFS&request=GetCapabilities", method="HEAD",
-                                         headers={"User-Agent": "RadarView/0.2.1"})
+                                         headers={"User-Agent": "RadarView/0.2.2"})
         with urllib.request.urlopen(request, timeout=8):
             return True
     except Exception:

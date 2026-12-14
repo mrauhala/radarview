@@ -460,7 +460,7 @@ nothing personal. A result outside the networks says so: no coverage is not "no 
 ## Safety and privacy
 
 - **Data access.** The server only downloads public radar data from the providers RadarView already supports.
-  It uses the same cache and the generic User-Agent `RadarView/0.2.1`. Nothing personal is sent.
+  It uses the same cache and the generic User-Agent `RadarView/0.2.2`. Nothing personal is sent.
 - **Files.** The server writes only into the output folder.
   - File names from Claude are limited to `[A-Za-z0-9._-]` with an allowed extension. Paths, `..`, hidden
     names, symlinks and directories are refused, and files are written atomically.

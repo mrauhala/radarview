@@ -334,7 +334,7 @@ local files, their paths. RadarView never sends it anywhere.
       }
     ]
   },
-  "writer" : "RadarView 0.2.1"
+  "writer" : "RadarView 0.2.2"
 }
 ```
 
