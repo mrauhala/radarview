@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RadarView flyer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap">
+<style>
+@page{size:1240px 1754px;margin:0}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#101216}
+a{color:#7fd3ff}a:hover{color:#b6e6ff}
+</style>
+</head>
+<body>
+<div style="width: 1240px; height: 1754px; box-sizing: border-box; padding: 56px 64px; background: #101216; color: #eef1f5; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column; gap: 26px">
+
+<div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 40px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 15px; letter-spacing: 0.18em; text-transform: uppercase; color: #7fd3ff; font-weight: 600">Weather radar volume viewer for macOS</div>
+<h1 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 92px; line-height: 0.95; letter-spacing: -0.02em">RadarView</h1>
+</div>
+<p style="margin: 0; max-width: 520px; font-size: 21px; line-height: 1.4; color: #c3cad4">Interrogate radar volumes in 2D and 3D the way a radiologist reads a scan: linked views, one shared cursor, and every pixel traceable to the gate that was measured.</p>
+</div>
+
+<div style="display: flex; gap: 32px; align-items: stretch">
+<img src="img/quad.jpg" alt="Four linked views of a bow echo: PPI, CAPPI, vertical section and 3D" style="width: 704px; height: 370px; flex: none; object-fit: cover; border-radius: 6px; display: block">
+<div style="display: flex; flex-direction: column; gap: 16px; justify-content: center">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 30px; line-height: 1.15; font-weight: 700">Four views, one cursor</h2>
+<p style="margin: 0; font-size: 17px; line-height: 1.45; color: #c3cad4">PPI, CAPPI, vertical section and 3D of the same storm, linked in latitude, longitude, height and time. Point at a core in any view and the others follow.</p>
+<p style="margin: 0; font-size: 17px; line-height: 1.45; color: #c3cad4">Sections, CAPPIs and column products are sampled from the polar data on the GPU, so gaps between elevations and the cone of silence stay visible instead of being smoothed away.</p>
+<div style="font-size: 14px; color: #98a2b0">Bow echo over northern Finland, 22 June 2021, Utajärvi radar.</div>
+</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/zdr3d.jpg" alt="3D reflectivity shell coloured by differential reflectivity" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">3D you can cut open</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">Volume rendering, maximum projection and isosurfaces, with clip planes and a storm-sized box. Here a reflectivity shell is coloured by ZDR.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/cells.jpg" alt="Storm-relative velocity with a tracked cell outline and a rotation measurement" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">Measure, don't eyeball</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">Dealiased and storm-relative velocity, a rotation caliper and rotation tracks, cell tracking, VAD winds and a hodograph. Low-confidence velocity is dimmed in every view.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/multi.jpg" alt="Two radars, their composite and a 3D composite" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">Several radars, one storm</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">2D and 3D composites sampled from each radar's own beams, with layers that show which radar saw what, and how high.</p>
+</div>
+</div>
+
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/moore.jpg" alt="Hook echo of the Moore, Oklahoma supercell on NEXRAD" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">Europe and the US</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">FMI, SMHI, DMI, DWD, MeteoGate and NEXRAD Level II, archive or live, plus your own archives over S3, SFTP or local folders. Here: Moore, Oklahoma, 20 May 2013.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/lightning.jpg" alt="Reflectivity and velocity with lightning strokes and an observer's sight lines" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">Lightning and sight lines</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">Overlay lightning strokes, ground and cloud, and draw an eyewitness's bearings and range rings to match a report to the storm. A velocity scale of ±8 m/s shows weak convergence lines.</p>
+</div>
+<div style="display: flex; flex-direction: column; gap: 10px">
+<img src="img/isotherms.jpg" alt="Vertical section of a hail storm with the 0, -10 and -20 degree isotherms drawn across it" style="width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 6px; display: block">
+<h2 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700">Hail, with the atmosphere</h2>
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">Model profiles and soundings put the 0, −10 and −20 °C levels on the storm. Probability of hail, MESH and FMI's hail index follow, each with its reliability.</p>
+</div>
+</div>
+
+<div style="box-sizing: border-box; border: 1px solid #2c323c; border-radius: 6px; padding: 18px 24px; display: flex; gap: 32px; align-items: center; background: #161a20">
+<h2 style="margin: 0; flex: none; width: 270px; font-family: 'Space Grotesk', sans-serif; font-size: 23px; font-weight: 700; color: #7fd3ff">Ask Claude to investigate</h2>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<p style="margin: 0; font-size: 15.5px; line-height: 1.45; color: #c3cad4">A built-in MCP server lets Claude find the right radars for a tornado or hail report, load the volumes, measure, and return images and loops with the caveats attached.</p>
+<div style="font-family: ui-monospace, Menlo, monospace; font-size: 13px; line-height: 1.5; color: #98a2b0">find_radars · open_event · find_couplets · cell_track · environment · render_animation</div>
+</div>
+</div>
+
+<div style="margin-top: auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; border-top: 1px solid #2c323c; padding-top: 22px">
+<div style="display: flex; flex-direction: column; gap: 4px"><div style="font-family: 'Space Grotesk', sans-serif; font-size: 34px; font-weight: 700">~1 ms</div><div style="font-size: 14px; color: #98a2b0">per frame for a PPI at 7680×3240</div></div>
+<div style="display: flex; flex-direction: column; gap: 4px"><div style="font-family: 'Space Grotesk', sans-serif; font-size: 34px; font-weight: 700">6 sources</div><div style="font-size: 14px; color: #98a2b0">ODIM HDF5, IRIS RAW and NEXRAD</div></div>
+<div style="display: flex; flex-direction: column; gap: 4px"><div style="font-family: 'Space Grotesk', sans-serif; font-size: 34px; font-weight: 700">~1 min</div><div style="font-size: 14px; color: #98a2b0">from scan to screen in live mode</div></div>
+<div style="display: flex; flex-direction: column; gap: 4px"><div style="font-family: 'Space Grotesk', sans-serif; font-size: 34px; font-weight: 700">Metal</div><div style="font-size: 14px; color: #98a2b0">native on Apple silicon, Swift and AppKit</div></div>
+</div>
+<div style="font-size: 12px; color: #7d8794">Open source under the MIT licence: <a href="https://github.com/mrauhala/radarview">github.com/mrauhala/radarview</a>. Radar and lightning data: Finnish Meteorological Institute open data (CC BY 4.0), NOAA National Weather Service. Isotherms: ERA5 (CC BY 4.0), contains modified Copernicus Climate Change Service information. Map: © OpenStreetMap contributors, Overture Maps Foundation, Natural Earth, GeoNames (CC BY 4.0). Place names: © Maanmittauslaitos (CC BY 4.0). Analysis output supports a specialist's judgement and is not a warning product.</div>
+</div>
+</body>
+</html>

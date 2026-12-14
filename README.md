@@ -213,6 +213,7 @@ Scripts/bundle.sh release        # build/RadarView.app, linked against Homebrew'
 | `Scripts/bundle.sh [debug\|release]` | `build/RadarView.app`, signed ad hoc. |
 | `Scripts/package.sh [version]` | A distributable zip with the libraries bundled. |
 | `Scripts/manual-pdf.sh` | The manual as a PDF. |
+| `Scripts/flyer-pdf.sh` | The flyer as a PDF. |
 | `Scripts/mcp-smoke.py --binary PATH` | An end-to-end test of the MCP server. Needs the local radar files. |
 
 Most radar test files are large and are not committed. Tests that need a missing file are skipped. The worked
@@ -237,6 +238,7 @@ so they run only locally. Pushing a tag `v*` builds the bundle and publishes a r
 | `Tools/basemap-tool` | Builds the built-in basemap from open map data. |
 | `Tests`, `Fixtures` | Tests and the committed part of the test data. |
 | `docs/manual` | The user manual. |
+| `docs/flyer` | A one-page flyer: [PDF](docs/flyer/RadarView-flyer.pdf). |
 | `DESIGN.md` | Architecture and design decisions. |
 
 The project is a Swift 6 package (strict concurrency) with three system-library targets: HDF5, libdeflate, and
