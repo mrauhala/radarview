@@ -17,8 +17,14 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="${RADARVIEW_SCRATCH:-$root/.build-app}"
 cd "$root"
 
-swift build --scratch-path "$scratch" -c "$config" --product RadarView
-bin="$(swift build --scratch-path "$scratch" -c "$config" --show-bin-path)"
+# The Swift Build system compiles the Metal shaders; the older native one copies their sources instead. Where it is
+# not yet the default it is asked for by name.
+system=()
+if swift build --help 2>/dev/null | grep -q swiftbuild; then
+    system=(--build-system swiftbuild)
+fi
+swift build --scratch-path "$scratch" -c "$config" ${system[@]+"${system[@]}"} --product RadarView
+bin="$(swift build --scratch-path "$scratch" -c "$config" ${system[@]+"${system[@]}"} --show-bin-path)"
 
 app="$root/build/RadarView.app"
 rm -rf "$app"
