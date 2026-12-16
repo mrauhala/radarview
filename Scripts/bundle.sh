@@ -36,8 +36,9 @@ if [ "$found" -eq 0 ]; then
     exit 1
 fi
 # The basemaps: the coarse file, the fine tier of place names (read after the first frame) and the high-detail
-# coast and lake tiles (memory-mapped at run time).
-for file in basemap.bin basemap-places.bin basemap-detail.bin; do
+# coast and lake tiles (memory-mapped at run time). The compiled Metal library: a toolchain that does not compile the
+# shaders leaves it out, and the app then stops at launch.
+for file in basemap.bin basemap-places.bin basemap-detail.bin default.metallib; do
     if ! find "$app/Contents/Resources" -name "$file" -size +0 | grep -q .; then
         echo "error: $file missing from the app bundle" >&2
         exit 1
