@@ -18,10 +18,10 @@ scratch="${RADARVIEW_SCRATCH:-$root/.build-app}"
 cd "$root"
 
 # The Swift Build system compiles the Metal shaders; the older native one copies their sources instead. Where it is
-# not yet the default it is asked for by name.
+# not yet the default it is asked for by name, and for this machine only (it otherwise builds for Intel as well).
 system=()
 if swift build --help 2>/dev/null | grep -q swiftbuild; then
-    system=(--build-system swiftbuild)
+    system=(--build-system swiftbuild --arch arm64)
 fi
 swift build --scratch-path "$scratch" -c "$config" ${system[@]+"${system[@]}"} --product RadarView
 bin="$(swift build --scratch-path "$scratch" -c "$config" ${system[@]+"${system[@]}"} --show-bin-path)"
